@@ -33,6 +33,7 @@ from . import (
     gcp_ejecucion,
     gcp_preview,
     gcp_storage,
+    gobierno_claves,
     imagen,
     memoria,
     observabilidad,
@@ -54,6 +55,8 @@ def token_csrf_actual() -> str:
 
 
 def _es_contexto_navegador(request: Request) -> bool:
+    if gobierno_claves.extraer_clave_virtual_headers(request.headers):
+        return False
     if (os.getenv("OR27_REQUIRE_CSRF") or "") == "1":
         return True
     return any(h in request.headers for h in ("sec-fetch-site", "origin", "cookie")) or ("token" in request.query_params)
@@ -69,6 +72,7 @@ async def lifespan(app):
     memoria.iniciar()
     eventos.asegurar_tabla_sqlite()
     finops.asegurar_tabla_finops()
+    gobierno_claves.asegurar_tablas_gobierno()
     despachador = cola.DespachadorDurable(ejecutar, workers=2)
     despachador.iniciar()
     try:
@@ -163,6 +167,22 @@ class PoliticaFinOpsSolicitud(BaseModel):
     diario_proyecto_max_api_usd: float | None = Field(default=None, gt=0, le=5000)
     mensual_global_max_api_usd: float | None = Field(default=None, gt=0, le=50000)
     restablecer: bool = False
+
+
+class EmisionClaveVirtualSolicitud(BaseModel):
+    nombre: str = Field(min_length=2, max_length=120)
+    tenant_id: str = Field(min_length=2, max_length=80)
+    allowed_models: list[str] = Field(default_factory=list, max_length=50)
+    rpm_limit: int = Field(default=60, ge=1, le=10000)
+    tpm_limit: int = Field(default=250000, ge=1000, le=50000000)
+    max_daily_usd: float = Field(default=15.0, gt=0, le=50000)
+    modo_finops: Literal["simulacion_paralela", "aplicacion_activa"] = "simulacion_paralela"
+    ttl_dias: float | None = Field(default=90.0, gt=0, le=3650)
+
+
+class RotacionClaveVirtualSolicitud(BaseModel):
+    ventana_gracia_s: float = Field(default=3600.0, ge=0, le=604800)
+    ttl_dias: float | None = Field(default=90.0, gt=0, le=3650)
 
 
 class ResolucionGate(BaseModel):
@@ -354,6 +374,90 @@ def finops_showback(formato: Literal["json", "csv"] = "json", dias: int = 30, te
     return salida
 
 
+def _resolver_contexto_clave_virtual(request: Request, *, preferencia_modelo: str = "") -> dict | None:
+    raw_vk = gobierno_claves.extraer_clave_virtual_headers(request.headers)
+    if not raw_vk:
+        return None
+    origen = request.client.host if request.client else "api"
+    try:
+        return gobierno_claves.autenticar_clave_virtual(
+            raw_vk,
+            modelo_solicitado=preferencia_modelo,
+            recurso=request.url.path,
+            origen=origen,
+        )
+    except gobierno_claves.ErrorGobiernoClave as exc:
+        raise HTTPException(exc.codigo_http, str(exc)) from exc
+
+
+def _vincular_clave_virtual_a_tarea(tid: str, vk: dict | None, *, modo_finops: str = "", presupuesto_max_usd: float | None = None) -> None:
+    if not vk and not modo_finops and presupuesto_max_usd is None:
+        return
+    t_creada = db.obtener(tid)
+    if vk:
+        t_creada["flujo"]["tenant_id"] = vk["tenant_id"]
+        t_creada["flujo"]["virtual_key_id"] = vk["id"]
+        t_creada["flujo"]["virtual_key_prefix"] = vk["key_prefix"]
+        if vk["allowed_models"]:
+            t_creada["flujo"]["allowed_models"] = list(vk["allowed_models"])
+        t_creada["flujo"]["modo_finops"] = modo_finops or vk["modo_finops"]
+        t_creada["flujo"].setdefault("presupuesto", {})["diario_proyecto_max_api_usd"] = float(vk["max_daily_usd"])
+    elif modo_finops:
+        t_creada["flujo"]["modo_finops"] = modo_finops
+    if presupuesto_max_usd is not None:
+        t_creada["flujo"].setdefault("presupuesto", {})["tarea_max_api_usd"] = float(presupuesto_max_usd)
+    db.actualizar(t_creada)
+
+
+@app.get("/api/gobierno/claves")
+def gobierno_listar_claves(tenant_id: str = ""):
+    return {"claves": gobierno_claves.listar_claves_virtuales(tenant_id=tenant_id)}
+
+
+@app.post("/api/gobierno/claves")
+def gobierno_emitir_clave(body: EmisionClaveVirtualSolicitud):
+    try:
+        return gobierno_claves.emitir_clave_virtual(
+            nombre=body.nombre,
+            tenant_id=body.tenant_id,
+            allowed_models=body.allowed_models,
+            rpm_limit=body.rpm_limit,
+            tpm_limit=body.tpm_limit,
+            max_daily_usd=body.max_daily_usd,
+            modo_finops=body.modo_finops,
+            ttl_dias=body.ttl_dias,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/gobierno/claves/{key_id}/rotar")
+def gobierno_rotar_clave(key_id: str, body: RotacionClaveVirtualSolicitud):
+    try:
+        return gobierno_claves.rotar_clave_virtual(
+            key_id,
+            ventana_gracia_s=body.ventana_gracia_s,
+            ttl_dias=body.ttl_dias,
+        )
+    except KeyError as exc:
+        raise HTTPException(404, "Virtual API Key no encontrada.") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.delete("/api/gobierno/claves/{key_id}")
+def gobierno_revocar_clave(key_id: str):
+    try:
+        return gobierno_claves.revocar_clave_virtual(key_id)
+    except KeyError as exc:
+        raise HTTPException(404, "Virtual API Key no encontrada.") from exc
+
+
+@app.get("/api/gobierno/gcp-api-keys")
+def gobierno_auditar_gcp_keys():
+    return gobierno_claves.auditar_gcp_api_keys()
+
+
 @app.get("/api/capacidades")
 def capacidades():
     return dict(
@@ -416,7 +520,8 @@ def tareas(limit: int | None = None, offset: int = 0, status: str | None = None)
 
 
 @app.post("/api/tareas")
-def crear(body: Solicitud):
+def crear(request: Request, body: Solicitud):
+    vk = _resolver_contexto_clave_virtual(request, preferencia_modelo=body.preferencia)
     mensaje, legado = desempaquetar(body.mensaje)
     mensaje = validar_solicitud(mensaje, body.preferencia)
     if body.archivos and legado:
@@ -433,13 +538,12 @@ def crear(body: Solicitud):
         preferencia=body.preferencia if modo != "imagen" else "",
         archivos=archivos,
     )
-    if body.modo_finops or body.presupuesto_max_usd is not None:
-        t_creada = db.obtener(tid)
-        if body.modo_finops:
-            t_creada["flujo"]["modo_finops"] = body.modo_finops
-        if body.presupuesto_max_usd is not None:
-            t_creada["flujo"].setdefault("presupuesto", {})["tarea_max_api_usd"] = float(body.presupuesto_max_usd)
-        db.actualizar(t_creada)
+    _vincular_clave_virtual_a_tarea(
+        tid,
+        vk,
+        modo_finops=body.modo_finops,
+        presupuesto_max_usd=body.presupuesto_max_usd,
+    )
     return encolar(tid)
 
 
@@ -477,6 +581,7 @@ def _leer_upload_streaming(upload: UploadFile, max_bytes: int) -> bytes:
 
 @app.post("/api/tareas/universal")
 def crear_universal(
+    request: Request,
     mensaje: str = Form(...),
     preferencia: str = Form(""),
     modo: str = Form("auto"),
@@ -486,6 +591,7 @@ def crear_universal(
     archivos: list[UploadFile] = File(default=[]),
 ):
     """Componedor universal en streaming multipart/form-data (código, documentos, tablas, ZIP, imágenes, audio/video)."""
+    vk = _resolver_contexto_clave_virtual(request, preferencia_modelo=preferencia)
     mensaje = validar_solicitud(mensaje, preferencia)
     if modo not in ("auto", "texto", "imagen", "audio", "ejecutar"):
         raise HTTPException(400, "Modo de ejecución inválido.")
@@ -570,13 +676,12 @@ def crear_universal(
         archivos=archivos_texto,
         adjuntos_binarios=adjuntos_binarios,
     )
-    if carril != "auto" or adjuntos_binarios or modo_finops:
+    if carril != "auto" or adjuntos_binarios:
         t_creada = db.obtener(tid)
         if carril != "auto":
             t_creada["flujo"]["carril_preferido"] = carril
-        if modo_finops:
-            t_creada["flujo"]["modo_finops"] = modo_finops
         db.actualizar(t_creada)
+    _vincular_clave_virtual_a_tarea(tid, vk, modo_finops=modo_finops)
     return encolar(tid)
 
 

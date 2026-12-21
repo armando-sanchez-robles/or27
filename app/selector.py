@@ -4,7 +4,7 @@ import os
 import time
 from dataclasses import replace
 
-from . import cola, estado, eventos, finops, proveedores
+from . import cola, estado, eventos, finops, gobierno_claves, proveedores
 from .contratos import validar
 from .proveedores import Fallo, RUTAS
 
@@ -23,6 +23,7 @@ def candidatos(
     *,
     permitir_cli_argv=True,
     forzar_tier_economico=False,
+    allowed_models=(),
 ):
     stats = estado.metricas(rol)
     familias = {RUTAS[a].familia for a in autores if a in RUTAS}
@@ -33,6 +34,12 @@ def candidatos(
         if not r.binario or r.clave in descartados or r.clave in autores:
             continue
         if not permitir_cli_argv and r.cli in proveedores.CLIS_ARGV_PROMPT:
+            continue
+        if allowed_models and not (
+            gobierno_claves.modelo_permitido_por_lista(r.clave, allowed_models)
+            or gobierno_claves.modelo_permitido_por_lista(r.canonico, allowed_models)
+            or gobierno_claves.modelo_permitido_por_lista(r.modelo, allowed_models)
+        ):
             continue
         nombres = (r.modelo, r.clave, r.canonico)
         fijo = elegido in nombres
@@ -97,6 +104,7 @@ class Selector:
             rol, autores, self.descartados, set(evitar) | previos, preferencia,
             permitir_cli_argv=self.permitir_cli_argv,
             forzar_tier_economico=pol_finops["forzar_tier_economico"],
+            allowed_models=tuple(flujo_tarea.get("allowed_models") or ()),
         )
         errores = []
         ultimo = None

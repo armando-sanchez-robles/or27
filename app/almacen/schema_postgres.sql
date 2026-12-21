@@ -162,6 +162,28 @@ CREATE TABLE IF NOT EXISTS orquestador.cost_ledger (
 CREATE INDEX IF NOT EXISTS cost_ledger_task_idx ON orquestador.cost_ledger (task_id, id);
 CREATE INDEX IF NOT EXISTS cost_ledger_created_idx ON orquestador.cost_ledger (created DESC, tenant_id);
 
+-- Registro de Virtual API Keys multi-tenant (solo prefijo + HMAC-SHA256 con pepper de Secret Manager)
+CREATE TABLE IF NOT EXISTS orquestador.virtual_api_keys (
+    id TEXT PRIMARY KEY,
+    key_prefix TEXT NOT NULL,
+    key_hmac_sha256 TEXT NOT NULL UNIQUE,
+    nombre TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    allowed_models JSONB NOT NULL DEFAULT '[]'::jsonb,
+    rpm_limit INTEGER NOT NULL DEFAULT 60,
+    tpm_limit INTEGER NOT NULL DEFAULT 250000,
+    max_daily_usd DOUBLE PRECISION NOT NULL DEFAULT 15.0,
+    modo_finops TEXT NOT NULL DEFAULT 'simulacion_paralela',
+    status TEXT NOT NULL DEFAULT 'active',
+    replaced_by TEXT NOT NULL DEFAULT '',
+    grace_until DOUBLE PRECISION,
+    expires_at DOUBLE PRECISION,
+    last_used_at DOUBLE PRECISION,
+    created DOUBLE PRECISION NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS virtual_api_keys_tenant_idx ON orquestador.virtual_api_keys (tenant_id, status);
+
 -- Cola durable de trabajos con leases, heartbeats, reintentos y cancelación real
 CREATE TABLE IF NOT EXISTS orquestador.jobs (
     id TEXT PRIMARY KEY,
@@ -256,6 +278,7 @@ BEGIN
             'orquestador.tasks, orquestador.messages, orquestador.turns, '
             'orquestador.snapshots, orquestador.snapshot_revisions, '
             'orquestador.decisions, orquestador.jobs, '
+            'orquestador.virtual_api_keys, '
             'memoria.chunks, memoria.consultas, memoria.meta TO %I',
             rol_runtime
         );

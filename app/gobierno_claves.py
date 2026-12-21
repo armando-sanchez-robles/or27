@@ -1,0 +1,680 @@
+"""Gobierno de API Keys a escala: Broker multi-tenant de Virtual API Keys (HMAC-SHA256) e inspector GCP API Keys v2."""
+from datetime import datetime, timezone
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+from . import estado as db, finops, secretos_gcp
+from .almacen import es_postgres
+from .seguridad_gcp import ErrorSeguridadGCP, PROYECTO_AUTORIZADO, cargar_config_gcp, credenciales_gcp
+
+PREFIJO_VIRTUAL_KEY = "or27_vk_"
+MAX_EDAD_CLAVE_GCP_DIAS = 90
+_TABLAS_GOB_LISTAS: set[str] = set()
+_GOB_LOCK = threading.Lock()
+_CALLBACKS_AUDITORIA: list = []
+
+
+class ErrorGobiernoClave(PermissionError):
+    def __init__(self, codigo_http: int, mensaje: str, *, motivo: str = "auth_error", key_prefix: str = ""):
+        super().__init__(mensaje)
+        self.codigo_http = int(codigo_http)
+        self.motivo = motivo
+        self.key_prefix = key_prefix
+
+
+def registrar_hook_auditoria(fn) -> None:
+    if fn not in _CALLBACKS_AUDITORIA:
+        _CALLBACKS_AUDITORIA.append(fn)
+
+
+def _emitir_auditoria(**evento) -> None:
+    for fn in list(_CALLBACKS_AUDITORIA):
+        try:
+            fn(**evento)
+        except Exception:
+            pass
+
+
+def asegurar_tablas_gobierno() -> None:
+    clave_db = "postgres" if es_postgres() else f"sqlite:{db.DB}"
+    with _GOB_LOCK:
+        if clave_db in _TABLAS_GOB_LISTAS:
+            return
+        if es_postgres():
+            from .almacen import postgres
+
+            with postgres.conexion_pg() as conn:
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS orquestador.virtual_api_keys (
+                        id TEXT PRIMARY KEY,
+                        key_prefix TEXT NOT NULL,
+                        key_hmac_sha256 TEXT NOT NULL UNIQUE,
+                        nombre TEXT NOT NULL,
+                        tenant_id TEXT NOT NULL,
+                        allowed_models JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        rpm_limit INTEGER NOT NULL DEFAULT 60,
+                        tpm_limit INTEGER NOT NULL DEFAULT 250000,
+                        max_daily_usd DOUBLE PRECISION NOT NULL DEFAULT 15.0,
+                        modo_finops TEXT NOT NULL DEFAULT 'simulacion_paralela',
+                        status TEXT NOT NULL DEFAULT 'active',
+                        replaced_by TEXT NOT NULL DEFAULT '',
+                        grace_until DOUBLE PRECISION,
+                        expires_at DOUBLE PRECISION,
+                        last_used_at DOUBLE PRECISION,
+                        created DOUBLE PRECISION NOT NULL
+                    )"""
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS virtual_api_keys_tenant_idx ON orquestador.virtual_api_keys (tenant_id, status)"
+                )
+        else:
+            db.DB.parent.mkdir(parents=True, exist_ok=True)
+            with db.conexion() as conn:
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS virtual_api_keys (
+                        id TEXT PRIMARY KEY,
+                        key_prefix TEXT NOT NULL,
+                        key_hmac_sha256 TEXT NOT NULL UNIQUE,
+                        nombre TEXT NOT NULL,
+                        tenant_id TEXT NOT NULL,
+                        allowed_models TEXT NOT NULL DEFAULT '[]',
+                        rpm_limit INTEGER NOT NULL DEFAULT 60,
+                        tpm_limit INTEGER NOT NULL DEFAULT 250000,
+                        max_daily_usd REAL NOT NULL DEFAULT 15.0,
+                        modo_finops TEXT NOT NULL DEFAULT 'simulacion_paralela',
+                        status TEXT NOT NULL DEFAULT 'active',
+                        replaced_by TEXT NOT NULL DEFAULT '',
+                        grace_until REAL,
+                        expires_at REAL,
+                        last_used_at REAL,
+                        created REAL NOT NULL
+                    )"""
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS virtual_api_keys_tenant_idx ON virtual_api_keys (tenant_id, status)"
+                )
+        _TABLAS_GOB_LISTAS.add(clave_db)
+
+
+def calcular_hmac_clave(raw_key: str, *, gestor_secretos: secretos_gcp.GestorSecretosGCP | None = None) -> tuple[str, str]:
+    pepper, fuente = secretos_gcp.obtener_pepper_hmac_claves(gestor=gestor_secretos)
+    digest = hmac.new(pepper, raw_key.encode("utf-8"), hashlib.sha256).hexdigest()
+    return digest, fuente
+
+
+def extraer_prefijo_seguro(raw_key: str) -> str:
+    limpia = (raw_key or "").strip()
+    if limpia.startswith(PREFIJO_VIRTUAL_KEY) and len(limpia) >= 18:
+        return limpia[:16]
+    return "desconocido"
+
+
+def _normalizar_fila_vk(fila: dict) -> dict:
+    modelos = fila.get("allowed_models")
+    if isinstance(modelos, str):
+        try:
+            modelos = json.loads(modelos)
+        except ValueError:
+            modelos = []
+    if not isinstance(modelos, list):
+        modelos = []
+    return {
+        "id": fila["id"],
+        "key_prefix": fila["key_prefix"],
+        "nombre": fila["nombre"],
+        "tenant_id": fila["tenant_id"],
+        "allowed_models": [str(x) for x in modelos if str(x).strip()],
+        "rpm_limit": int(fila["rpm_limit"] or 60),
+        "tpm_limit": int(fila["tpm_limit"] or 250000),
+        "max_daily_usd": float(fila["max_daily_usd"] or 15.0),
+        "modo_finops": fila["modo_finops"] or "simulacion_paralela",
+        "status": fila["status"],
+        "replaced_by": fila.get("replaced_by") or "",
+        "grace_until": fila.get("grace_until"),
+        "expires_at": fila.get("expires_at"),
+        "last_used_at": fila.get("last_used_at"),
+        "created": float(fila["created"]),
+    }
+
+
+def modelo_permitido_por_lista(modelo: str, allowed_models: list[str] | tuple[str, ...]) -> bool:
+    if not allowed_models:
+        return True
+    objetivo = (modelo or "").strip().casefold()
+    if not objetivo:
+        return True
+    corto = objetivo.split(":", 1)[-1]
+    for patron in allowed_models:
+        p = str(patron or "").strip().casefold()
+        if not p:
+            continue
+        if p.endswith("*"):
+            base = p[:-1]
+            if objetivo.startswith(base) or corto.startswith(base):
+                return True
+        elif objetivo == p or corto == p or p in (objetivo, corto):
+            return True
+    return False
+
+
+def emitir_clave_virtual(
+    *,
+    nombre: str,
+    tenant_id: str,
+    allowed_models: list[str] | None = None,
+    rpm_limit: int = 60,
+    tpm_limit: int = 250_000,
+    max_daily_usd: float = 15.0,
+    modo_finops: str = "simulacion_paralela",
+    ttl_dias: float | None = 90.0,
+    actor: str = "admin_local",
+    ahora_ts: float | None = None,
+    gestor_secretos: secretos_gcp.GestorSecretosGCP | None = None,
+) -> dict:
+    """Emite una Virtual API Key devolviendo el secreto en claro UNA SOLA VEZ y persistiendo solo su HMAC-SHA256."""
+    asegurar_tablas_gobierno()
+    nombre_limpio = (nombre or "").strip()[:120]
+    tenant_limpio = re.sub(r"[^A-Za-z0-9_.:-]+", "-", (tenant_id or "").strip())[:80].strip("-")
+    if not nombre_limpio or not tenant_limpio:
+        raise ValueError("nombre y tenant_id son obligatorios para emitir una Virtual API Key.")
+    if modo_finops not in finops.MODOS_FINOPS_VALIDOS:
+        raise ValueError(f"modo_finops inválido: {modo_finops!r}")
+
+    ahora = time.time() if ahora_ts is None else float(ahora_ts)
+    key_id = uuid.uuid4().hex
+    etiqueta_pref = secrets.token_hex(4)
+    cuerpo_secreto = secrets.token_urlsafe(32)
+    raw_key = f"{PREFIJO_VIRTUAL_KEY}{etiqueta_pref}_{cuerpo_secreto}"
+    key_prefix = f"{PREFIJO_VIRTUAL_KEY}{etiqueta_pref}"
+    hmac_hex, fuente_pepper = calcular_hmac_clave(raw_key, gestor_secretos=gestor_secretos)
+
+    lista_modelos = [str(m).strip() for m in (allowed_models or []) if str(m).strip()]
+    expira = (ahora + float(ttl_dias) * 86400.0) if ttl_dias is not None and float(ttl_dias) > 0 else None
+    rpm = max(1, min(10_000, int(rpm_limit)))
+    tpm = max(1_000, min(50_000_000, int(tpm_limit)))
+    tope_usd = max(0.05, min(50_000.0, float(max_daily_usd)))
+
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            conn.execute(
+                """INSERT INTO orquestador.virtual_api_keys (
+                    id, key_prefix, key_hmac_sha256, nombre, tenant_id, allowed_models,
+                    rpm_limit, tpm_limit, max_daily_usd, modo_finops, status, expires_at, created
+                ) VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, 'active', %s, %s)""",
+                (
+                    key_id,
+                    key_prefix,
+                    hmac_hex,
+                    nombre_limpio,
+                    tenant_limpio,
+                    json.dumps(lista_modelos),
+                    rpm,
+                    tpm,
+                    tope_usd,
+                    modo_finops,
+                    expira,
+                    ahora,
+                ),
+            )
+    else:
+        with db.conexion() as conn:
+            conn.execute(
+                """INSERT INTO virtual_api_keys (
+                    id, key_prefix, key_hmac_sha256, nombre, tenant_id, allowed_models,
+                    rpm_limit, tpm_limit, max_daily_usd, modo_finops, status, expires_at, created
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)""",
+                (
+                    key_id,
+                    key_prefix,
+                    hmac_hex,
+                    nombre_limpio,
+                    tenant_limpio,
+                    json.dumps(lista_modelos),
+                    rpm,
+                    tpm,
+                    tope_usd,
+                    modo_finops,
+                    expira,
+                    ahora,
+                ),
+            )
+
+    _emitir_auditoria(
+        action="virtual_key_issued",
+        outcome="allow",
+        actor=actor,
+        tenant_id=tenant_limpio,
+        key_id=key_id,
+        key_prefix=key_prefix,
+        resource=f"pepper:{fuente_pepper}",
+        detail={"allowed_models": lista_modelos, "rpm_limit": rpm, "tpm_limit": tpm, "modo_finops": modo_finops},
+        created=ahora,
+    )
+    return {
+        "id": key_id,
+        "api_key": raw_key,  # Único momento en que se devuelve la llave completa
+        "key_prefix": key_prefix,
+        "pepper_source": fuente_pepper,
+        "nombre": nombre_limpio,
+        "tenant_id": tenant_limpio,
+        "allowed_models": lista_modelos,
+        "rpm_limit": rpm,
+        "tpm_limit": tpm,
+        "max_daily_usd": tope_usd,
+        "modo_finops": modo_finops,
+        "status": "active",
+        "expires_at": expira,
+        "created": ahora,
+    }
+
+
+def listar_claves_virtuales(*, tenant_id: str = "") -> list[dict]:
+    """Lista metadatos de llaves virtuales jamás exponiendo hashes ni valores secretos."""
+    asegurar_tablas_gobierno()
+    tenant = (tenant_id or "").strip()
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            if tenant:
+                filas = conn.execute(
+                    "SELECT * FROM orquestador.virtual_api_keys WHERE tenant_id = %s ORDER BY created DESC",
+                    (tenant,),
+                ).fetchall()
+            else:
+                filas = conn.execute("SELECT * FROM orquestador.virtual_api_keys ORDER BY created DESC").fetchall()
+            return [_normalizar_fila_vk(dict(r)) for r in filas]
+    with db.conexion() as conn:
+        if tenant:
+            filas = conn.execute(
+                "SELECT * FROM virtual_api_keys WHERE tenant_id = ? ORDER BY created DESC",
+                (tenant,),
+            ).fetchall()
+        else:
+            filas = conn.execute("SELECT * FROM virtual_api_keys ORDER BY created DESC").fetchall()
+        return [_normalizar_fila_vk(dict(r)) for r in filas]
+
+
+def obtener_clave_virtual(key_id: str) -> dict:
+    asegurar_tablas_gobierno()
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            fila = conn.execute("SELECT * FROM orquestador.virtual_api_keys WHERE id = %s", (key_id,)).fetchone()
+    else:
+        with db.conexion() as conn:
+            fila = conn.execute("SELECT * FROM virtual_api_keys WHERE id = ?", (key_id,)).fetchone()
+    if not fila:
+        raise KeyError(f"Virtual API Key no encontrada: {key_id}")
+    return _normalizar_fila_vk(dict(fila))
+
+
+def rotar_clave_virtual(
+    key_id: str,
+    *,
+    ventana_gracia_s: float = 3600.0,
+    ttl_dias: float | None = 90.0,
+    actor: str = "admin_local",
+    ahora_ts: float | None = None,
+    gestor_secretos: secretos_gcp.GestorSecretosGCP | None = None,
+) -> dict:
+    """Rotación dual sin caída: deja la llave saliente en rotating_grace durante ventana_gracia_s y emite la nueva."""
+    actual = obtener_clave_virtual(key_id)
+    if actual["status"] == "revoked":
+        raise ValueError("No se puede rotar una Virtual API Key ya revocada.")
+    ahora = time.time() if ahora_ts is None else float(ahora_ts)
+    nueva = emitir_clave_virtual(
+        nombre=actual["nombre"],
+        tenant_id=actual["tenant_id"],
+        allowed_models=actual["allowed_models"],
+        rpm_limit=actual["rpm_limit"],
+        tpm_limit=actual["tpm_limit"],
+        max_daily_usd=actual["max_daily_usd"],
+        modo_finops=actual["modo_finops"],
+        ttl_dias=ttl_dias,
+        actor=actor,
+        ahora_ts=ahora,
+        gestor_secretos=gestor_secretos,
+    )
+    gracia_hasta = ahora + max(0.0, float(ventana_gracia_s))
+    nuevo_estado = "rotating_grace" if gracia_hasta > ahora else "revoked"
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            conn.execute(
+                """UPDATE orquestador.virtual_api_keys
+                   SET status = %s, replaced_by = %s, grace_until = %s
+                   WHERE id = %s""",
+                (nuevo_estado, nueva["id"], gracia_hasta, key_id),
+            )
+    else:
+        with db.conexion() as conn:
+            conn.execute(
+                """UPDATE virtual_api_keys
+                   SET status = ?, replaced_by = ?, grace_until = ?
+                   WHERE id = ?""",
+                (nuevo_estado, nueva["id"], gracia_hasta, key_id),
+            )
+    _emitir_auditoria(
+        action="virtual_key_rotated",
+        outcome="allow",
+        actor=actor,
+        tenant_id=actual["tenant_id"],
+        key_id=key_id,
+        key_prefix=actual["key_prefix"],
+        resource=f"replaced_by:{nueva['key_prefix']}",
+        detail={"grace_until": gracia_hasta, "new_key_id": nueva["id"]},
+        created=ahora,
+    )
+    return {
+        "outgoing_key_id": key_id,
+        "outgoing_key_prefix": actual["key_prefix"],
+        "outgoing_status": nuevo_estado,
+        "grace_until": gracia_hasta,
+        "new_key": nueva,
+    }
+
+
+def revocar_clave_virtual(key_id: str, *, actor: str = "admin_local", ahora_ts: float | None = None) -> dict:
+    actual = obtener_clave_virtual(key_id)
+    ahora = time.time() if ahora_ts is None else float(ahora_ts)
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            conn.execute(
+                "UPDATE orquestador.virtual_api_keys SET status = 'revoked', grace_until = %s WHERE id = %s",
+                (ahora, key_id),
+            )
+    else:
+        with db.conexion() as conn:
+            conn.execute(
+                "UPDATE virtual_api_keys SET status = 'revoked', grace_until = ? WHERE id = ?",
+                (ahora, key_id),
+            )
+    _emitir_auditoria(
+        action="virtual_key_revoked",
+        outcome="allow",
+        actor=actor,
+        tenant_id=actual["tenant_id"],
+        key_id=key_id,
+        key_prefix=actual["key_prefix"],
+        resource="virtual_api_keys",
+        detail={},
+        created=ahora,
+    )
+    return obtener_clave_virtual(key_id)
+
+
+def autenticar_clave_virtual(
+    raw_key: str,
+    *,
+    modelo_solicitado: str = "",
+    recurso: str = "/api/tareas",
+    origen: str = "api",
+    ahora_ts: float | None = None,
+    gestor_secretos: secretos_gcp.GestorSecretosGCP | None = None,
+) -> dict:
+    """Valida una Virtual API Key por HMAC-SHA256, expiración, ventana de gracia de rotación y lista blanca de modelos."""
+    asegurar_tablas_gobierno()
+    limpia = (raw_key or "").strip()
+    ahora = time.time() if ahora_ts is None else float(ahora_ts)
+    pref = extraer_prefijo_seguro(limpia)
+
+    if not limpia.startswith(PREFIJO_VIRTUAL_KEY) or "_" not in limpia[len(PREFIJO_VIRTUAL_KEY) :]:
+        _emitir_auditoria(
+            action="virtual_key_auth",
+            outcome="deny",
+            actor=origen,
+            tenant_id="",
+            key_id="",
+            key_prefix=pref,
+            resource=recurso,
+            detail={"reason": "invalid_format"},
+            created=ahora,
+        )
+        raise ErrorGobiernoClave(401, "Formato de Virtual API Key inválido.", motivo="invalid_format", key_prefix=pref)
+
+    hmac_buscado, _ = calcular_hmac_clave(limpia, gestor_secretos=gestor_secretos)
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            fila = conn.execute(
+                "SELECT * FROM orquestador.virtual_api_keys WHERE key_prefix = %s",
+                (pref,),
+            ).fetchall()
+    else:
+        with db.conexion() as conn:
+            fila = conn.execute(
+                "SELECT * FROM virtual_api_keys WHERE key_prefix = ?",
+                (pref,),
+            ).fetchall()
+
+    coincidencia = None
+    for candidata in fila:
+        d_cand = dict(candidata)
+        if hmac.compare_digest(str(d_cand.get("key_hmac_sha256") or ""), hmac_buscado):
+            coincidencia = d_cand
+            break
+
+    if coincidencia is None:
+        _emitir_auditoria(
+            action="virtual_key_auth",
+            outcome="deny",
+            actor=origen,
+            tenant_id="",
+            key_id="",
+            key_prefix=pref,
+            resource=recurso,
+            detail={"reason": "hmac_mismatch"},
+            created=ahora,
+        )
+        raise ErrorGobiernoClave(401, "Virtual API Key inválida o desconocida.", motivo="hmac_mismatch", key_prefix=pref)
+
+    info = _normalizar_fila_vk(coincidencia)
+    if info["status"] == "revoked":
+        _emitir_auditoria(
+            action="virtual_key_auth",
+            outcome="deny",
+            actor=origen,
+            tenant_id=info["tenant_id"],
+            key_id=info["id"],
+            key_prefix=info["key_prefix"],
+            resource=recurso,
+            detail={"reason": "revoked"},
+            created=ahora,
+        )
+        raise ErrorGobiernoClave(401, "La Virtual API Key fue revocada.", motivo="revoked", key_prefix=info["key_prefix"])
+
+    if info["status"] == "rotating_grace" and info["grace_until"] is not None and ahora > float(info["grace_until"]):
+        _emitir_auditoria(
+            action="virtual_key_auth",
+            outcome="deny",
+            actor=origen,
+            tenant_id=info["tenant_id"],
+            key_id=info["id"],
+            key_prefix=info["key_prefix"],
+            resource=recurso,
+            detail={"reason": "rotation_grace_expired"},
+            created=ahora,
+        )
+        raise ErrorGobiernoClave(
+            401,
+            "La ventana de gracia de rotación de esta Virtual API Key expiró; utiliza la llave rotada vigente.",
+            motivo="rotation_grace_expired",
+            key_prefix=info["key_prefix"],
+        )
+
+    if info["expires_at"] is not None and ahora > float(info["expires_at"]):
+        _emitir_auditoria(
+            action="virtual_key_auth",
+            outcome="deny",
+            actor=origen,
+            tenant_id=info["tenant_id"],
+            key_id=info["id"],
+            key_prefix=info["key_prefix"],
+            resource=recurso,
+            detail={"reason": "expired"},
+            created=ahora,
+        )
+        raise ErrorGobiernoClave(401, "La Virtual API Key ha expirado.", motivo="expired", key_prefix=info["key_prefix"])
+
+    if modelo_solicitado and not modelo_permitido_por_lista(modelo_solicitado, info["allowed_models"]):
+        _emitir_auditoria(
+            action="virtual_key_auth",
+            outcome="deny",
+            actor=origen,
+            tenant_id=info["tenant_id"],
+            key_id=info["id"],
+            key_prefix=info["key_prefix"],
+            resource=f"model:{modelo_solicitado}",
+            detail={"reason": "model_not_allowed", "allowed_models": info["allowed_models"]},
+            created=ahora,
+        )
+        raise ErrorGobiernoClave(
+            403,
+            f"El modelo {modelo_solicitado!r} no está autorizado por la lista blanca allowed_models de esta Virtual API Key.",
+            motivo="model_not_allowed",
+            key_prefix=info["key_prefix"],
+        )
+
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            conn.execute("UPDATE orquestador.virtual_api_keys SET last_used_at = %s WHERE id = %s", (ahora, info["id"]))
+    else:
+        with db.conexion() as conn:
+            conn.execute("UPDATE virtual_api_keys SET last_used_at = ? WHERE id = ?", (ahora, info["id"]))
+
+    info["last_used_at"] = ahora
+    _emitir_auditoria(
+        action="virtual_key_auth",
+        outcome="allow",
+        actor=origen,
+        tenant_id=info["tenant_id"],
+        key_id=info["id"],
+        key_prefix=info["key_prefix"],
+        resource=f"{recurso}:{modelo_solicitado or 'auto'}",
+        detail={"status": info["status"]},
+        created=ahora,
+    )
+    return info
+
+
+def extraer_clave_virtual_headers(headers) -> str:
+    """Extrae Virtual API Key desde X-OR27-Virtual-Key o Authorization: Bearer or27_vk_..."""
+    directa = (headers.get("x-or27-virtual-key") or "").strip()
+    if directa:
+        return directa
+    auth = (headers.get("authorization") or "").strip()
+    if auth.lower().startswith("bearer "):
+        cand = auth[7:].strip()
+        if cand.startswith(PREFIJO_VIRTUAL_KEY):
+            return cand
+    return ""
+
+
+def _listar_gcp_api_keys_en_vivo(project_id: str) -> list[dict]:
+    from google.auth.transport.requests import Request
+
+    creds = credenciales_gcp(scopes=("https://www.googleapis.com/auth/cloud-platform",))
+    creds.refresh(Request())
+    url = f"https://apikeys.googleapis.com/v2/projects/{urllib.parse.quote(project_id)}/locations/global/keys"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {creds.token}"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        datos = json.loads(resp.read().decode("utf-8") or "{}")
+    return list(datos.get("keys") or [])
+
+
+def auditar_gcp_api_keys(*, keys_fetcher=None, ahora_ts: float | None = None) -> dict:
+    """Audita las API Keys salientes del proyecto GCP exigiendo restricciones de API, IP/App y rotación <=90 días."""
+    ahora = time.time() if ahora_ts is None else float(ahora_ts)
+    try:
+        project_id = cargar_config_gcp().project_id if keys_fetcher is None else PROYECTO_AUTORIZADO
+        raw_keys = (keys_fetcher or _listar_gcp_api_keys_en_vivo)(project_id)
+        accesible = True
+        error_msg = ""
+    except (ErrorSeguridadGCP, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        raw_keys = []
+        accesible = False
+        project_id = PROYECTO_AUTORIZADO
+        error_msg = str(exc)[:240]
+
+    hallazgos = []
+    evaluadas = []
+    for k in raw_keys:
+        uid = str(k.get("uid") or str(k.get("name") or "").rsplit("/", 1)[-1])
+        display = str(k.get("displayName") or uid)
+        restr = k.get("restrictions") if isinstance(k.get("restrictions"), dict) else {}
+        api_targets = restr.get("apiTargets") or []
+        tiene_red_o_app = any(
+            bool(restr.get(campo))
+            for campo in (
+                "serverKeyRestrictions",
+                "browserKeyRestrictions",
+                "androidKeyRestrictions",
+                "iosKeyRestrictions",
+            )
+        )
+        create_str = str(k.get("createTime") or "")
+        edad_dias = 0.0
+        if create_str:
+            try:
+                dt = datetime.fromisoformat(create_str.replace("Z", "+00:00"))
+                edad_dias = max(0.0, (ahora - dt.astimezone(timezone.utc).timestamp()) / 86400.0)
+            except ValueError:
+                edad_dias = 0.0
+
+        problemas = []
+        if not restr:
+            problemas.append("API_KEY_SIN_RESTRICCIONES")
+        else:
+            if not api_targets:
+                problemas.append("SIN_RESTRICCION_API_TARGETS")
+            if not tiene_red_o_app:
+                problemas.append("SIN_RESTRICCION_IP_O_APLICACION")
+        if edad_dias > MAX_EDAD_CLAVE_GCP_DIAS:
+            problemas.append("ROTACION_VENCIDA_MAS_90_DIAS")
+
+        item = {
+            "uid": uid,
+            "display_name": display,
+            "api_targets": [str(t.get("service") or "") for t in api_targets if isinstance(t, dict)],
+            "tiene_restriccion_red_o_app": tiene_red_o_app,
+            "edad_dias": round(edad_dias, 1),
+            "cumple_politica": len(problemas) == 0,
+            "hallazgos": problemas,
+        }
+        evaluadas.append(item)
+        if problemas:
+            hallazgos.append(item)
+
+    return {
+        "project_id": project_id,
+        "api_accesible": accesible,
+        "total_gcp_api_keys": len(evaluadas),
+        "claves_conformes": sum(1 for x in evaluadas if x["cumple_politica"]),
+        "claves_con_riesgo": len(hallazgos),
+        "cumple_postura_zero_unrestricted_keys": accesible and len(hallazgos) == 0,
+        "claves": evaluadas,
+        "nota": (
+            "OR27 opera con IAM / OIDC sin requerir GCP API Keys estáticas (0 llaves abiertas es la postura óptima)."
+            if accesible and len(evaluadas) == 0
+            else error_msg
+        ),
+    }

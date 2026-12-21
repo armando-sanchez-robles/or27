@@ -1,8 +1,14 @@
 """Suite de verificación offline para Etapa 6.2 (Secret Manager, Virtual API Keys, Impersonation y Auditoría)."""
+import os
+from pathlib import Path
 import secrets
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from . import secretos_gcp
+from fastapi.testclient import TestClient
+
+from . import estado as db, eventos, finops, gobierno_claves, memoria, proveedores, secretos_gcp, selector, server
 
 
 class TransporteSecretManagerEnMemoria:
@@ -94,6 +100,124 @@ class VerificarGobiernoClaves(unittest.TestCase):
         with self.assertRaises(secretos_gcp.ErrorSecretManagerGCP) as ctx:
             gestor.obtener_bytes("or27-vk-hmac-pepper")
         self.assertNotIn(valor_v3.decode("ascii"), str(ctx.exception))
+
+    def test_02_virtual_api_keys_hmac_allowlist_rotacion_dual_sin_caida_e_inspector_gcp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with (
+                patch.object(db, "DB", base / "gov_t2.sqlite"),
+                patch.object(db, "TASKS", base / "tareas"),
+                patch.dict(os.environ, {"OR27_DB_BACKEND": "sqlite", "OR27_EMBEDDINGS": "0"}, clear=False),
+            ):
+                db.iniciar()
+                memoria.iniciar()
+                eventos.asegurar_tabla_sqlite()
+                finops.asegurar_tabla_finops()
+                gobierno_claves.asegurar_tablas_gobierno()
+
+                # 1) Emisión HMAC: base de datos solo guarda key_prefix + HMAC-SHA256, nunca raw_key
+                emitida = gobierno_claves.emitir_clave_virtual(
+                    nombre="App Finanzas LatAm",
+                    tenant_id="finanzas-latam",
+                    allowed_models=["gemini-3-flash*", "claude-haiku-5-5"],
+                    rpm_limit=30,
+                    tpm_limit=120_000,
+                    max_daily_usd=8.0,
+                    ahora_ts=2000.0,
+                )
+                raw_1 = emitida["api_key"]
+                self.assertTrue(raw_1.startswith("or27_vk_"))
+                with db.conexion() as conn:
+                    fila_raw = dict(conn.execute("SELECT * FROM virtual_api_keys WHERE id = ?", (emitida["id"],)).fetchone())
+                self.assertNotEqual(fila_raw["key_hmac_sha256"], raw_1)
+                self.assertNotIn(raw_1, json.dumps(fila_raw) if "json" in globals() else repr(fila_raw))
+
+                # 2) Autenticación válida + bloqueo 403 cuando pide un modelo fuera de allowed_models
+                ok_info = gobierno_claves.autenticar_clave_virtual(
+                    raw_1,
+                    modelo_solicitado="agy:gemini-3-flash-preview",
+                    ahora_ts=2010.0,
+                )
+                self.assertEqual(ok_info["tenant_id"], "finanzas-latam")
+
+                with self.assertRaises(gobierno_claves.ErrorGobiernoClave) as err_mod:
+                    gobierno_claves.autenticar_clave_virtual(
+                        raw_1,
+                        modelo_solicitado="agy:claude-opus-5-5-high",
+                        ahora_ts=2015.0,
+                    )
+                self.assertEqual(err_mod.exception.codigo_http, 403)
+
+                # 3) Rotación dual sin caída: durante la ventana de gracia (3600s) funcionan tanto saliente como entrante;
+                # una vez vencida la gracia, la llave saliente es rechazada con HTTP 401
+                rot = gobierno_claves.rotar_clave_virtual(emitida["id"], ventana_gracia_s=3600.0, ahora_ts=3000.0)
+                raw_2 = rot["new_key"]["api_key"]
+                self.assertEqual(
+                    gobierno_claves.autenticar_clave_virtual(raw_1, ahora_ts=4500.0)["status"],
+                    "rotating_grace",
+                )
+                self.assertEqual(
+                    gobierno_claves.autenticar_clave_virtual(raw_2, ahora_ts=4500.0)["status"],
+                    "active",
+                )
+                with self.assertRaises(gobierno_claves.ErrorGobiernoClave) as err_gracia:
+                    gobierno_claves.autenticar_clave_virtual(raw_1, ahora_ts=6605.0)
+                self.assertEqual(err_gracia.exception.codigo_http, 401)
+
+                # 4) Revocación inmediata e integración HTTP con FastAPI
+                gobierno_claves.revocar_clave_virtual(rot["new_key"]["id"], ahora_ts=6700.0)
+                with self.assertRaises(gobierno_claves.ErrorGobiernoClave):
+                    gobierno_claves.autenticar_clave_virtual(raw_2, ahora_ts=6701.0)
+
+                client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+                tok = client.get("/api/sesion").json()["csrf_token"]
+                r_new = client.post(
+                    "/api/gobierno/claves",
+                    headers={"X-OR27-Token": tok},
+                    json={
+                        "nombre": "Microservicio Riesgos",
+                        "tenant_id": "riesgos-corp",
+                        "allowed_models": ["gemini-*"],
+                    },
+                )
+                self.assertEqual(r_new.status_code, 200)
+                vk_http = r_new.json()["api_key"]
+                # Llave revocada devuelve 401 al crear tarea
+                r_denegada = client.post(
+                    "/api/tareas",
+                    headers={"Authorization": f"Bearer {raw_2}"},
+                    json={"mensaje": "Prueba con llave revocada"},
+                )
+                self.assertEqual(r_denegada.status_code, 401)
+                # Selector respeta allowed_models vinculado al tenant
+                p_opus = proveedores.Ruta("agy", "1.6.1", "claude-opus-5-5-high", "claude", "claude-opus-5-5-high", {"plan": 1}, ("agy",))
+                p_gem = proveedores.Ruta("agy", "1.6.1", "gemini-3-flash-preview", "gemini", "gemini-3-flash-preview", {"plan": 2}, ("agy",))
+                with patch.dict(proveedores.RUTAS, {p_opus.clave: p_opus, p_gem.clave: p_gem}, clear=True):
+                    cands = selector.candidatos("plan", (), set(), allowed_models=("gemini-*",))
+                    self.assertEqual([c[1].clave for c in cands], [p_gem.clave])
+                self.assertTrue(vk_http.startswith("or27_vk_"))
+
+        # 5) Inspector de GCP API Keys v2 detecta llaves abiertas, sin IP/app o con >90 días
+        ahora_iso_ts = 1_800_000_000.0
+        aud = gobierno_claves.auditar_gcp_api_keys(
+            ahora_ts=ahora_iso_ts,
+            keys_fetcher=lambda _proj: [
+                {"uid": "k-abierta", "displayName": "Llave legacy sin restricciones", "createTime": "2025-01-01T00:00:00Z"},
+                {
+                    "uid": "k-segura",
+                    "displayName": "Llave restringida",
+                    "createTime": "2027-01-10T00:00:00Z",
+                    "restrictions": {
+                        "apiTargets": [{"service": "generativelanguage.googleapis.com"}],
+                        "serverKeyRestrictions": {"allowedIps": ["203.0.113.10"]},
+                    },
+                },
+            ],
+        )
+        self.assertEqual(aud["total_gcp_api_keys"], 2)
+        self.assertEqual(aud["claves_conformes"], 1)
+        self.assertEqual(aud["claves_con_riesgo"], 1)
+        self.assertFalse(aud["cumple_postura_zero_unrestricted_keys"])
 
 
 if __name__ == "__main__":
