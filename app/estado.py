@@ -47,6 +47,8 @@ def guardar(path, texto):
 def conexion():
     db = sqlite3.connect(DB, timeout=15)
     db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    db.execute("PRAGMA busy_timeout=15000")
     try:
         with db:
             yield db
@@ -58,6 +60,8 @@ def iniciar():
     DB.parent.mkdir(parents=True, exist_ok=True)
     TASKS.mkdir(parents=True, exist_ok=True)
     with conexion() as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
         db.execute("""CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, request TEXT, status TEXT,
             stage TEXT, plan TEXT, review TEXT, error TEXT, created REAL, updated REAL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, task_id TEXT, stage TEXT,

@@ -111,7 +111,8 @@ def cargar_secreto(ruta=None):
 
 def entorno_modelo(base=None, config_dir=None):
     entorno = dict(os.environ if base is None else base)
-    prefijos = ("azure_", "arm_", "msi_", "imds_", "identity_", "tf_var_arm_", "or27_azure_")
+    prefijos = ("azure_", "arm_", "msi_", "imds_", "identity_", "tf_var_arm_", "or27_azure_",
+                "pg", "postgres", "database_url", "or27_db_")
     for clave in list(entorno):
         if clave.casefold().startswith(prefijos):
             entorno.pop(clave, None)

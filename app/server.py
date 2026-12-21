@@ -95,13 +95,42 @@ def archivos_proyecto(items):
     return list(archivos.values())
 
 
+def _sha256_archivo(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(65536):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def desempaquetar(mensaje):
     marca = "\nEl proyecto se entrega como datos;"
     if marca not in mensaje:
         return mensaje, []
-    solicitud = mensaje.split(marca, 1)[0]
-    patron = re.compile(r"\n--- ARCHIVO DEL PROYECTO: ([^\n]+) ---\n(.*?)\n--- FIN ARCHIVO: \1 ---\n", re.S)
-    archivos = [ArchivoProyecto(ruta=r, contenido=c) for r, c in patron.findall(mensaje)]
+    solicitud, resto = mensaje.split(marca, 1)
+    inicio_prefijo = "\n--- ARCHIVO DEL PROYECTO: "
+    inicio_sufijo = " ---\n"
+    archivos = []
+    pos = 0
+    while True:
+        idx = resto.find(inicio_prefijo, pos)
+        if idx == -1:
+            break
+        ruta_inicio = idx + len(inicio_prefijo)
+        ruta_fin = resto.find(inicio_sufijo, ruta_inicio)
+        if ruta_fin == -1:
+            break
+        ruta = resto[ruta_inicio:ruta_fin]
+        if "\n" in ruta:
+            pos = ruta_inicio
+            continue
+        cierre = f"\n--- FIN ARCHIVO: {ruta} ---\n"
+        contenido_inicio = ruta_fin + len(inicio_sufijo)
+        contenido_fin = resto.find(cierre, contenido_inicio)
+        if contenido_fin == -1:
+            break
+        archivos.append(ArchivoProyecto(ruta=ruta, contenido=resto[contenido_inicio:contenido_fin]))
+        pos = contenido_fin + len(cierre)
     if not archivos:
         raise HTTPException(400, "El paquete textual del proyecto está incompleto.")
     return solicitud, archivos
@@ -160,10 +189,22 @@ def ficha(ficha: str):
 
 
 @app.get("/api/tareas")
-def tareas():
+def tareas(limit: int | None = None, offset: int = 0, status: str | None = None):
+    if offset < 0:
+        raise HTTPException(400, "offset no puede ser negativo.")
+    if limit is not None and not 1 <= limit <= 500:
+        raise HTTPException(400, "limit debe estar entre 1 y 500.")
+    sql = "SELECT id,request,status,stage,created,updated,veredicto FROM tasks"
+    params = []
+    if status:
+        sql += " WHERE status=?"
+        params.append(status)
+    sql += " ORDER BY created DESC"
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
     with db.conexion() as conn:
-        return [dict(x) for x in conn.execute(
-            "SELECT id,request,status,stage,created,updated,veredicto FROM tasks ORDER BY created DESC")]
+        return [dict(x) for x in conn.execute(sql, params)]
 
 
 @app.post("/api/tareas")
@@ -235,7 +276,7 @@ def archivo_revisado(tid, path):
         raise HTTPException(404, "Ruta inválida.")
     if not file.is_file():
         raise HTTPException(404, "Archivo no encontrado.")
-    if t["flujo"] and hashlib.sha256(file.read_bytes()).hexdigest() != t["flujo"]["entregas"][path]["sha256"]:
+    if t["flujo"] and _sha256_archivo(file) != t["flujo"]["entregas"][path]["sha256"]:
         raise HTTPException(409, "El archivo cambió después de la revisión. La versión revisada se conserva en registros.")
     return file
 
@@ -257,7 +298,7 @@ def evidencia(tid: str, turno: int, ronda: int, origen: str, path: str):
             if item.get("ruta") != path or not resultado.get("directorio"):
                 continue
             archivo = destino(db.TASKS / tid / resultado["directorio"], path)
-            if not archivo.is_file() or hashlib.sha256(archivo.read_bytes()).hexdigest() != item.get("sha256"):
+            if not archivo.is_file() or _sha256_archivo(archivo) != item.get("sha256"):
                 raise HTTPException(409, "La evidencia cambió o no está disponible.")
             return FileResponse(archivo, filename=archivo.name, media_type="application/octet-stream")
     raise HTTPException(404, "Evidencia no encontrada.")
@@ -310,7 +351,7 @@ def archivo_turno(tid: str, turno: int, path: str):
         if path not in manifest["entregas"]:
             info = {"sha256": manifest["proyecto"][path]}
             file = destino(db.TASKS / tid / "proyecto" / "base", path)
-            if not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest() != info["sha256"]:
+            if not file.is_file() or _sha256_archivo(file) != info["sha256"]:
                 raise HTTPException(409, "El archivo inicial cambió o no está disponible.")
             return FileResponse(file, filename=file.name, media_type="application/octet-stream")
         info = manifest["entregas"][path]
@@ -321,7 +362,7 @@ def archivo_turno(tid: str, turno: int, path: str):
         file = destino(base, path)
     except (KeyError, Fallo):
         raise HTTPException(404, "Archivo de turno no encontrado.")
-    if not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest() != info["sha256"]:
+    if not file.is_file() or _sha256_archivo(file) != info["sha256"]:
         raise HTTPException(409, "El archivo histórico cambió o no está disponible.")
     return FileResponse(file, filename=file.name, media_type="application/octet-stream")
 
