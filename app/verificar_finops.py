@@ -198,6 +198,136 @@ class VerificarFinOps(unittest.TestCase):
                 self.assertIn("gen_ai.client.token.usage", nombres_m)
                 self.assertIn("gen_ai.client.operation.duration", nombres_m)
 
+    def test_05_presupuestos_simulacion_paralela_no_limita_ultra_y_aplicacion_activa_degrada_y_corta(self):
+        import base64
+
+        finops.restablecer_politica_finops()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                with (
+                    patch.object(db, "DB", base / "finops_t5.sqlite"),
+                    patch.object(db, "TASKS", base / "tareas"),
+                    patch.dict(os.environ, {"OR27_DB_BACKEND": "sqlite", "OR27_EMBEDDINGS": "0"}, clear=False),
+                ):
+                    db.iniciar()
+                    memoria.iniciar()
+                    eventos.asegurar_tabla_sqlite()
+                    finops.asegurar_tabla_finops()
+
+                    # Perfiles multi-familia: frontier vs económico en Claude y Gemini
+                    p_opus = proveedores.Ruta("agy", "1.6.1", "claude-opus-5-5-high", "claude", "claude-opus-5-5-high", {"plan": 1, "codigo": 1, "revision": 1}, ("agy",))
+                    p_haiku = proveedores.Ruta("agy", "1.6.1", "claude-haiku-5-5", "claude", "claude-haiku-5-5", {"plan": 5, "codigo": 5, "revision": 5}, ("agy",))
+                    p_carbon = proveedores.Ruta("agy", "1.6.1", "gemini-4-carbon-high", "gemini", "gemini-4-carbon-high", {"plan": 2, "codigo": 2, "revision": 1}, ("agy",))
+                    p_flash = proveedores.Ruta("agy", "1.6.1", "gemini-3-flash-preview", "gemini", "gemini-3-flash-preview", {"plan": 6, "codigo": 6, "revision": 6}, ("agy",))
+                    mapa_rutas = {r.clave: r for r in (p_opus, p_haiku, p_carbon, p_flash)}
+
+                    # A) Modo por defecto simulacion_paralela: aunque supere 150% del presupuesto equivalente,
+                    # NO degrada Opus 5.5 ni bloquea la llamada, pero sí emite señal FINOPS_SIM_WOULD_STOP_100
+                    tid_sim = db.crear("Tarea pesada con Google AI Ultra 20x")
+                    t_sim = db.obtener(tid_sim)
+                    t_sim["flujo"]["presupuesto"] = {"tarea_max_api_usd": 1.0}
+                    db.actualizar(t_sim)
+                    finops.registrar_uso_y_costo(
+                        task_id=tid_sim,
+                        proveedor_cli="agy",
+                        modelo="claude-opus-5-5-high",
+                        familia="claude",
+                        token_source="exact",
+                        input_tokens=100_000,
+                        output_tokens=40_000,  # $0.50 + $1.00 = $1.50 > $1.00 (150%)
+                    )
+                    pol_sim = finops.evaluar_politica_presupuesto(tid_sim, flujo=t_sim["flujo"], emitir_senales=True)
+                    self.assertEqual(pol_sim["modo_finops"], "simulacion_paralela")
+                    self.assertTrue(pol_sim["permitido"])
+                    self.assertFalse(pol_sim["forzar_tier_economico"])
+                    self.assertEqual(pol_sim["accion_simulada"], "corte_duro_100")
+                    self.assertEqual(pol_sim["accion_efectiva"], "permitir_ultra_sin_limite")
+
+                    def _ok_plan(ruta, prompt, schema):
+                        proveedores.guardar_uso_ultima_llamada({"input_tokens": 500, "output_tokens": 120})
+                        return (
+                            {"limite": "", "criterios": ["C1"], "pasos": [{"titulo": "P1", "instruccion": "I", "tipo": "texto", "rutas": ["a.txt"]}]},
+                            ruta.canonico,
+                            None,
+                        )
+
+                    with (
+                        patch.dict(proveedores.RUTAS, mapa_rutas, clear=True),
+                        patch.object(proveedores, "invocar", side_effect=_ok_plan),
+                    ):
+                        _, perfil_elegido_sim, _ = selector.Selector(t_sim).pedir("Plan Ultra", "plan", "Prompt", contratos.PLAN, lambda x: x)
+                    self.assertEqual(perfil_elegido_sim, p_opus.clave, "En simulacion_paralela jamás debe degradar Opus 5.5")
+
+                    # B) Modo opt-in aplicacion_activa (Demo Enterprise):
+                    # Al 85% degrada de Opus -> Haiku en producción y en revisión elige Gemini Flash (conservando familia independiente!)
+                    tid_enf = db.crear("Demo Enterprise enforcement FinOps")
+                    t_enf = db.obtener(tid_enf)
+                    t_enf["flujo"]["modo_finops"] = "aplicacion_activa"
+                    t_enf["flujo"]["presupuesto"] = {"tarea_max_api_usd": 1.0}
+                    db.actualizar(t_enf)
+                    finops.registrar_uso_y_costo(
+                        task_id=tid_enf,
+                        proveedor_cli="agy",
+                        modelo="claude-opus-5-5-high",
+                        familia="claude",
+                        token_source="exact",
+                        input_tokens=70_000,
+                        output_tokens=20_000,  # $0.35 + $0.50 = $0.85 (85% -> degradacion_80)
+                    )
+                    with patch.dict(proveedores.RUTAS, mapa_rutas, clear=True):
+                        pol_85 = finops.evaluar_politica_presupuesto(tid_enf, flujo=t_enf["flujo"], emitir_senales=True)
+                        self.assertTrue(pol_85["permitido"])
+                        self.assertTrue(pol_85["forzar_tier_economico"])
+                        self.assertEqual(pol_85["accion_efectiva"], "degradar_modelo_80")
+
+                        cands_plan = selector.candidatos("plan", (), set(), forzar_tier_economico=True)
+                        self.assertEqual(cands_plan[0][1].clave, p_haiku.clave)
+
+                        # Si el autor fue Claude (p_haiku), el revisor DEBE seguir siendo familia independiente (Gemini) Y económico (Flash, no Carbon)!
+                        cands_rev = selector.candidatos("revision", {p_haiku.clave}, set(), forzar_tier_economico=True)
+                        self.assertEqual(cands_rev[0][1].familia, "gemini")
+                        self.assertEqual(cands_rev[0][1].clave, p_flash.clave)
+
+                    # C) Al llegar al 100% en aplicacion_activa: corte duro síncrono ANTES de invocar al modelo
+                    finops.registrar_uso_y_costo(
+                        task_id=tid_enf,
+                        proveedor_cli="agy",
+                        modelo="claude-opus-5-5-high",
+                        familia="claude",
+                        token_source="exact",
+                        input_tokens=40_000,
+                        output_tokens=10_000,  # +$0.45 => $1.30 >= $1.00 (130% -> tope_duro_100)
+                    )
+                    llamadas = []
+                    with (
+                        patch.dict(proveedores.RUTAS, mapa_rutas, clear=True),
+                        patch.object(proveedores, "invocar", side_effect=lambda *a, **k: llamadas.append(1)),
+                    ):
+                        with self.assertRaises(proveedores.Fallo) as ctx_err:
+                            selector.Selector(t_enf).pedir("Paso bloqueado", "plan", "Prompt", contratos.PLAN, lambda x: x)
+                    self.assertEqual(ctx_err.exception.codigo, "presupuesto")
+                    self.assertIn("PRESUPUESTO_COSTO_AGOTADO", str(ctx_err.exception))
+                    self.assertEqual(llamadas, [], "El corte duro al 100% no debe invocar al proveedor")
+
+                    # D) Receptor de alertas Pub/Sub de Cloud Billing Budgets
+                    msg_b64 = base64.b64encode(
+                        json.dumps(
+                            {
+                                "budgetDisplayName": "OR27 Creditos Mensuales",
+                                "costAmount": 920.5,
+                                "budgetAmount": 1800.0,
+                                "alertThresholdExceeded": 0.5,
+                                "currencyCode": "MXN",
+                            }
+                        ).encode("utf-8")
+                    ).decode("ascii")
+                    alerta = finops.procesar_alerta_cloud_billing_pubsub({"message": {"data": msg_b64}})
+                    self.assertEqual(alerta["budget_name"], "OR27 Creditos Mensuales")
+                    self.assertAlmostEqual(alerta["threshold_exceeded"], 0.5)
+        finally:
+            finops.restablecer_politica_finops()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import estado as db
-from . import autonomia, cola, compuertas, ejecucion, estrategias, eventos, memoria, observabilidad, proveedores, verificacion
+from . import autonomia, cola, compuertas, ejecucion, estrategias, eventos, finops, memoria, observabilidad, proveedores, verificacion
 from .contratos import (PLAN, ENTREGA, REVISION, REVISION_REQUISITOS, MAX_TEXTO, destino, exigir,
                         revisar_plan, revisar_archivos, revisar_dictamen, revisar_dictamen_requisitos,
                         sintaxis_python, solo_txt)
@@ -481,6 +481,8 @@ def ejecutar(tid):
                                 "codigo_independiente": verificacion.contenido(t)}
                     dictaminar(t, selector, generados, contexto, archivos, completo, independiente, fallido)
                 costo_acum = sum(float(e.get("cost") or 0.0) for e in db.eventos_tarea(tid))
+                if finops.obtener_politica_finops(flow)["modo_finops"] == "aplicacion_activa":
+                    costo_acum = max(costo_acum, finops.resumen_costo_tarea(tid)["api_equivalente_usd"])
                 estado_conv = detector.registrar_ronda(
                     flow["ronda"],
                     generados,
@@ -547,5 +549,5 @@ def ejecutar(tid):
         for paso in t["plan"]:
             if paso["estado"] == "ejecutando":
                 paso["estado"] = "error"
-        bloqueada = isinstance(exc, Fallo) and exc.codigo == "bloqueada"
+        bloqueada = isinstance(exc, Fallo) and exc.codigo in ("bloqueada", "presupuesto")
         db.actualizar(t, status="bloqueada" if bloqueada else "error", stage="Detenida", error=mensaje, snapshot=True)

@@ -14,7 +14,16 @@ def configurado(rol):
     return os.getenv("OR27_" + nombre + "_MODEL", "")
 
 
-def candidatos(rol, autores, descartados, evitar=(), preferencia="", *, permitir_cli_argv=True):
+def candidatos(
+    rol,
+    autores,
+    descartados,
+    evitar=(),
+    preferencia="",
+    *,
+    permitir_cli_argv=True,
+    forzar_tier_economico=False,
+):
     stats = estado.metricas(rol)
     familias = {RUTAS[a].familia for a in autores if a in RUTAS}
     elegido = preferencia or configurado(rol)
@@ -38,12 +47,15 @@ def candidatos(rol, autores, descartados, evitar=(), preferencia="", *, permitir
             peso += 6 * (data["errores"] + data["rechazados"]) / n
             peso -= 1.5 * data["aprobados"] / n
             motivo += f" Historial de {n} intentos, {data['errores']} errores y {data['aprobados']} aprobaciones."
-        if fijo or alt:
+        if (fijo or alt) and not forzar_tier_economico:
             peso = -2 if fijo else -1
             motivo = "Preferencia configurada para el rol." if fijo else "Alternativa configurada."
+        rango_tier = finops.rango_tier_modelo(r.canonico or r.modelo, familia=r.familia) if forzar_tier_economico else 0
+        if forzar_tier_economico and rango_tier == 0:
+            motivo += " Degradación FinOps activa (80% presupuesto): perfil económico seleccionado."
         if familias:
             motivo += " Familia independiente." if r.familia not in familias else " Otro modelo de la misma familia."
-        orden.append(((r.familia in familias, r.clave in evitar, peso, r.clave), r, motivo))
+        orden.append(((r.familia in familias, rango_tier, r.clave in evitar, peso, r.clave), r, motivo))
     return sorted(orden, key=lambda x: x[0])
 
 
@@ -55,11 +67,36 @@ class Selector:
         self.permitir_cli_argv = permitir_cli_argv
 
     def pedir(self, etapa, rol, prompt, schema, comprobar, autores=(), evitar=(), step=None):
-        preferencia = self.tarea["flujo"].get("preferencia", "") if rol not in ("plan", "revision") else ""
+        flujo_tarea = self.tarea.setdefault("flujo", {})
+        turno_act = estado.turno_actual(self.tarea)
+        pol_finops = finops.evaluar_politica_presupuesto(
+            self.tarea["id"],
+            tenant_id=str(flujo_tarea.get("tenant_id") or "personal"),
+            flujo=flujo_tarea,
+            emitir_senales=True,
+            turno=turno_act,
+        )
+        flujo_tarea["finops_estado"] = {
+            "modo_finops": pol_finops["modo_finops"],
+            "estado_umbral": pol_finops["estado_umbral"],
+            "accion_simulada": pol_finops["accion_simulada"],
+            "accion_efectiva": pol_finops["accion_efectiva"],
+            "nivel_critico": pol_finops["nivel_critico"],
+            "ratio_max": pol_finops["ratio_max"],
+        }
+        if not pol_finops["permitido"]:
+            raise Fallo(
+                "presupuesto",
+                f"Tope duro FinOps alcanzado ({pol_finops['nivel_critico']}: "
+                f"${pol_finops['gasto_nivel_critico_usd']:.4f} / ${pol_finops['limite_nivel_critico_usd']:.2f} USD "
+                f"en modo aplicacion_activa). PRESUPUESTO_COSTO_AGOTADO.",
+            )
+        preferencia = flujo_tarea.get("preferencia", "") if rol not in ("plan", "revision") else ""
         previos = estado.fallos_previos(self.tarea["id"], etapa)
         opciones = candidatos(
             rol, autores, self.descartados, set(evitar) | previos, preferencia,
             permitir_cli_argv=self.permitir_cli_argv,
+            forzar_tier_economico=pol_finops["forzar_tier_economico"],
         )
         errores = []
         ultimo = None

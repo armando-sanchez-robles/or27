@@ -1,5 +1,7 @@
 """Motor FinOps para IA (especificación FOCUS): tarificación desde catálogo versionado externo sin precios fijos en código."""
+from datetime import datetime, timezone
 from functools import lru_cache
+import base64
 import json
 import math
 import os
@@ -12,6 +14,8 @@ from . import estado as db, eventos
 from .almacen import es_postgres
 
 ESCALA_MILLON = 1_000_000
+MODOS_FINOPS_VALIDOS = frozenset({"simulacion_paralela", "aplicacion_activa"})
+ORDEN_TIER_ECONOMICO = {"economico": 0, "standard": 1, "frontier": 2}
 CAMPOS_TARIFA_MODELO = (
     "familia",
     "tier_economico",
@@ -94,6 +98,22 @@ def validar_catalogo_precios(datos: dict) -> dict:
         val = float(mult)
         if not math.isfinite(val) or val <= 0:
             raise ErrorCatalogoFinOps(f"Multiplicador regional inválido para {reg!r}.")
+
+    pres = datos["presupuestos_defecto"]
+    if not isinstance(pres, dict) or pres.get("modo_predeterminado") not in MODOS_FINOPS_VALIDOS:
+        raise ErrorCatalogoFinOps("presupuestos_defecto.modo_predeterminado inválido.")
+    for campo_pres in (
+        "umbral_alerta_temprana_ratio",
+        "umbral_degradacion_modelo_ratio",
+        "umbral_tope_duro_ratio",
+        "tarea_max_api_usd",
+        "diario_proyecto_max_api_usd",
+        "mensual_global_max_api_usd",
+        "creditos_mensuales_gcp_usd",
+    ):
+        val = float(pres.get(campo_pres, -1))
+        if not math.isfinite(val) or val <= 0:
+            raise ErrorCatalogoFinOps(f"presupuestos_defecto.{campo_pres} debe ser > 0.")
 
     return datos
 
@@ -655,3 +675,357 @@ def registrar_uso_y_costo(
             actor=f"{proveedor_cli}:{modelo}",
         )
     return registro
+
+
+_POLITICA_LOCK = threading.Lock()
+_POLITICA_RUNTIME: dict = {}
+_SENALES_EMITIDAS: set[tuple[str, str, str]] = set()
+_ULTIMA_ALERTA_BILLING: dict = {}
+
+
+def inicio_dia_utc_ts(ahora_ts: float | None = None) -> float:
+    base = datetime.fromtimestamp(time.time() if ahora_ts is None else float(ahora_ts), tz=timezone.utc)
+    return base.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def inicio_mes_utc_ts(ahora_ts: float | None = None) -> float:
+    base = datetime.fromtimestamp(time.time() if ahora_ts is None else float(ahora_ts), tz=timezone.utc)
+    return base.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def gasto_periodo_usd(*, desde_ts: float, hasta_ts: float | None = None, tenant_id: str | None = None) -> dict:
+    """Agrega consumo desde cost_ledger en una ventana temporal opcionalmente filtrada por tenant/proyecto."""
+    asegurar_tabla_finops()
+    fin = float(hasta_ts) if hasta_ts is not None else (time.time() + 60)
+    tenant = (tenant_id or "").strip()
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            if tenant:
+                fila = conn.execute(
+                    """SELECT
+                        COUNT(*) AS ops,
+                        COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens), 0) AS tokens,
+                        COALESCE(SUM(api_equivalente_usd), 0) AS api_eq,
+                        COALESCE(SUM(gcp_bruto_usd), 0) AS gcp_bruto,
+                        COALESCE(SUM(desembolso_neto_usd), 0) AS neto,
+                        COALESCE(SUM(ahorro_ultra_usd), 0) AS ahorro
+                       FROM orquestador.cost_ledger
+                       WHERE created >= %s AND created <= %s AND tenant_id = %s""",
+                    (float(desde_ts), fin, tenant),
+                ).fetchone()
+            else:
+                fila = conn.execute(
+                    """SELECT
+                        COUNT(*) AS ops,
+                        COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens), 0) AS tokens,
+                        COALESCE(SUM(api_equivalente_usd), 0) AS api_eq,
+                        COALESCE(SUM(gcp_bruto_usd), 0) AS gcp_bruto,
+                        COALESCE(SUM(desembolso_neto_usd), 0) AS neto,
+                        COALESCE(SUM(ahorro_ultra_usd), 0) AS ahorro
+                       FROM orquestador.cost_ledger
+                       WHERE created >= %s AND created <= %s""",
+                    (float(desde_ts), fin),
+                ).fetchone()
+    else:
+        with db.conexion() as conn:
+            if tenant:
+                fila = conn.execute(
+                    """SELECT
+                        COUNT(*) AS ops,
+                        COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens), 0) AS tokens,
+                        COALESCE(SUM(api_equivalente_usd), 0) AS api_eq,
+                        COALESCE(SUM(gcp_bruto_usd), 0) AS gcp_bruto,
+                        COALESCE(SUM(desembolso_neto_usd), 0) AS neto,
+                        COALESCE(SUM(ahorro_ultra_usd), 0) AS ahorro
+                       FROM cost_ledger
+                       WHERE created >= ? AND created <= ? AND tenant_id = ?""",
+                    (float(desde_ts), fin, tenant),
+                ).fetchone()
+            else:
+                fila = conn.execute(
+                    """SELECT
+                        COUNT(*) AS ops,
+                        COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens), 0) AS tokens,
+                        COALESCE(SUM(api_equivalente_usd), 0) AS api_eq,
+                        COALESCE(SUM(gcp_bruto_usd), 0) AS gcp_bruto,
+                        COALESCE(SUM(desembolso_neto_usd), 0) AS neto,
+                        COALESCE(SUM(ahorro_ultra_usd), 0) AS ahorro
+                       FROM cost_ledger
+                       WHERE created >= ? AND created <= ?""",
+                    (float(desde_ts), fin),
+                ).fetchone()
+    return {
+        "operaciones": int(fila["ops"] or 0),
+        "total_tokens": int(fila["tokens"] or 0),
+        "api_equivalente_usd": round(float(fila["api_eq"] or 0.0), 8),
+        "gcp_bruto_usd": round(float(fila["gcp_bruto"] or 0.0), 8),
+        "desembolso_neto_usd": round(float(fila["neto"] or 0.0), 8),
+        "ahorro_ultra_usd": round(float(fila["ahorro"] or 0.0), 8),
+    }
+
+
+def configurar_politica_finops(
+    *,
+    modo_finops: str | None = None,
+    tarea_max_api_usd: float | None = None,
+    diario_proyecto_max_api_usd: float | None = None,
+    mensual_global_max_api_usd: float | None = None,
+) -> dict:
+    """Actualiza en memoria el modo FinOps global (por defecto simulacion_paralela; opt-in aplicacion_activa)."""
+    with _POLITICA_LOCK:
+        if modo_finops is not None:
+            if modo_finops not in MODOS_FINOPS_VALIDOS:
+                raise ValueError(f"modo_finops inválido: {modo_finops!r}")
+            _POLITICA_RUNTIME["modo_finops"] = modo_finops
+        for clave, val in (
+            ("tarea_max_api_usd", tarea_max_api_usd),
+            ("diario_proyecto_max_api_usd", diario_proyecto_max_api_usd),
+            ("mensual_global_max_api_usd", mensual_global_max_api_usd),
+        ):
+            if val is not None:
+                num = float(val)
+                if not math.isfinite(num) or num <= 0.0:
+                    raise ValueError(f"{clave} debe ser un número positivo.")
+                _POLITICA_RUNTIME[clave] = num
+    return obtener_politica_finops()
+
+
+def restablecer_politica_finops() -> dict:
+    with _POLITICA_LOCK:
+        _POLITICA_RUNTIME.clear()
+        _SENALES_EMITIDAS.clear()
+    return obtener_politica_finops()
+
+
+def _numero_positivo(*candidatos_num, respaldo: float) -> float:
+    for item in candidatos_num:
+        if item in (None, ""):
+            continue
+        try:
+            val = float(item)
+            if math.isfinite(val) and val > 0.0:
+                return val
+        except (TypeError, ValueError):
+            continue
+    return float(respaldo)
+
+
+def obtener_politica_finops(flujo: dict | None = None, *, catalogo: dict | None = None) -> dict:
+    cat = catalogo or cargar_catalogo_precios()
+    base = cat["presupuestos_defecto"]
+    flujo_d = flujo if isinstance(flujo, dict) else {}
+    pres_flujo = flujo_d.get("presupuesto") if isinstance(flujo_d.get("presupuesto"), dict) else {}
+    with _POLITICA_LOCK:
+        rt = dict(_POLITICA_RUNTIME)
+
+    modo_resuelto = base["modo_predeterminado"]
+    for candidato_modo in (
+        flujo_d.get("modo_finops"),
+        rt.get("modo_finops"),
+        (os.getenv("OR27_FINOPS_MODO") or "").strip(),
+    ):
+        if candidato_modo in MODOS_FINOPS_VALIDOS:
+            modo_resuelto = candidato_modo
+            break
+
+    tarea_max = _numero_positivo(
+        pres_flujo.get("tarea_max_api_usd"),
+        pres_flujo.get("max_costo_usd"),
+        rt.get("tarea_max_api_usd"),
+        os.getenv("OR27_FINOPS_TAREA_MAX_USD"),
+        respaldo=float(base["tarea_max_api_usd"]),
+    )
+    diario_max = _numero_positivo(
+        pres_flujo.get("diario_proyecto_max_api_usd"),
+        rt.get("diario_proyecto_max_api_usd"),
+        os.getenv("OR27_FINOPS_DIARIO_MAX_USD"),
+        respaldo=float(base["diario_proyecto_max_api_usd"]),
+    )
+    mensual_max = _numero_positivo(
+        pres_flujo.get("mensual_global_max_api_usd"),
+        rt.get("mensual_global_max_api_usd"),
+        os.getenv("OR27_FINOPS_MENSUAL_MAX_USD"),
+        respaldo=float(base["mensual_global_max_api_usd"]),
+    )
+    return {
+        "modo_finops": modo_resuelto,
+        "limita_ultra_en_vivo": modo_resuelto == "aplicacion_activa",
+        "umbral_alerta_temprana_ratio": float(base["umbral_alerta_temprana_ratio"]),
+        "umbral_degradacion_modelo_ratio": float(base["umbral_degradacion_modelo_ratio"]),
+        "umbral_tope_duro_ratio": float(base["umbral_tope_duro_ratio"]),
+        "tarea_max_api_usd": tarea_max,
+        "diario_proyecto_max_api_usd": diario_max,
+        "mensual_global_max_api_usd": mensual_max,
+        "creditos_mensuales_gcp_usd": float(base["creditos_mensuales_gcp_usd"]),
+    }
+
+
+def rango_tier_modelo(modelo: str, *, familia: str = "", catalogo: dict | None = None) -> int:
+    _, tarifa = resolver_tarifa_modelo(modelo, familia=familia, catalogo=catalogo)
+    return ORDEN_TIER_ECONOMICO.get(tarifa["tier_economico"], 1)
+
+
+def evaluar_politica_presupuesto(
+    task_id: str = "",
+    *,
+    tenant_id: str = "personal",
+    flujo: dict | None = None,
+    emitir_senales: bool = False,
+    turno: int = 1,
+    ahora_ts: float | None = None,
+    catalogo: dict | None = None,
+) -> dict:
+    """Evalúa presupuestos (tarea, diario por tenant y mensual global) en simulación paralela o aplicación activa."""
+    cat = catalogo or cargar_catalogo_precios()
+    pol = obtener_politica_finops(flujo, catalogo=cat)
+    tenant = (tenant_id or (flujo or {}).get("tenant_id") or "personal").strip() or "personal"
+    ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
+
+    gasto_tarea = resumen_costo_tarea(task_id)["api_equivalente_usd"] if task_id else 0.0
+    gasto_hoy = gasto_periodo_usd(desde_ts=inicio_dia_utc_ts(ts_ref), hasta_ts=ts_ref + 60, tenant_id=tenant)["api_equivalente_usd"]
+    gasto_mes = gasto_periodo_usd(desde_ts=inicio_mes_utc_ts(ts_ref), hasta_ts=ts_ref + 60, tenant_id=None)["api_equivalente_usd"]
+
+    niveles = {
+        "tarea": {
+            "gasto_usd": gasto_tarea,
+            "limite_usd": pol["tarea_max_api_usd"],
+            "restante_usd": round(max(0.0, pol["tarea_max_api_usd"] - gasto_tarea), 6),
+            "ratio": round(gasto_tarea / pol["tarea_max_api_usd"], 6),
+        },
+        "diario_proyecto": {
+            "gasto_usd": gasto_hoy,
+            "limite_usd": pol["diario_proyecto_max_api_usd"],
+            "restante_usd": round(max(0.0, pol["diario_proyecto_max_api_usd"] - gasto_hoy), 6),
+            "ratio": round(gasto_hoy / pol["diario_proyecto_max_api_usd"], 6),
+        },
+        "mensual_global": {
+            "gasto_usd": gasto_mes,
+            "limite_usd": pol["mensual_global_max_api_usd"],
+            "restante_usd": round(max(0.0, pol["mensual_global_max_api_usd"] - gasto_mes), 6),
+            "ratio": round(gasto_mes / pol["mensual_global_max_api_usd"], 6),
+        },
+    }
+    nivel_critico = max(niveles, key=lambda k: niveles[k]["ratio"])
+    ratio_max = niveles[nivel_critico]["ratio"]
+
+    if ratio_max >= pol["umbral_tope_duro_ratio"]:
+        estado_umbral = "tope_duro_100"
+        accion_simulada = "corte_duro_100"
+    elif ratio_max >= pol["umbral_degradacion_modelo_ratio"]:
+        estado_umbral = "degradacion_80"
+        accion_simulada = "degradar_modelo_80"
+    elif ratio_max >= pol["umbral_alerta_temprana_ratio"]:
+        estado_umbral = "alerta_50"
+        accion_simulada = "alerta_temprana_50"
+    else:
+        estado_umbral = "normal"
+        accion_simulada = "permitir"
+
+    modo = pol["modo_finops"]
+    senal = ""
+    if modo == "aplicacion_activa":
+        if estado_umbral == "tope_duro_100":
+            permitido = False
+            forzar_economico = True
+            accion_efectiva = "corte_duro_100"
+            senal = "FINOPS_ENFORCED_HARD_STOP_100"
+        elif estado_umbral == "degradacion_80":
+            permitido = True
+            forzar_economico = True
+            accion_efectiva = "degradar_modelo_80"
+            senal = "FINOPS_ENFORCED_DOWNGRADE_80"
+        elif estado_umbral == "alerta_50":
+            permitido = True
+            forzar_economico = False
+            accion_efectiva = "alerta_temprana_50"
+            senal = "FINOPS_BUDGET_WARN_50"
+        else:
+            permitido = True
+            forzar_economico = False
+            accion_efectiva = "permitir"
+    else:
+        # Modo predeterminado simulacion_paralela: NUNCA bloquea ni degrada Google AI Ultra 20x ni créditos GCP
+        permitido = True
+        forzar_economico = False
+        accion_efectiva = "permitir_ultra_sin_limite"
+        if estado_umbral == "tope_duro_100":
+            senal = "FINOPS_SIM_WOULD_STOP_100"
+        elif estado_umbral == "degradacion_80":
+            senal = "FINOPS_SIM_WOULD_DOWNGRADE_80"
+        elif estado_umbral == "alerta_50":
+            senal = "FINOPS_SIM_ALERTA_50"
+
+    if emitir_senales and task_id and senal:
+        llave_senal = (task_id, modo, senal)
+        emitir = False
+        with _POLITICA_LOCK:
+            if llave_senal not in _SENALES_EMITIDAS:
+                _SENALES_EMITIDAS.add(llave_senal)
+                emitir = True
+        if emitir:
+            eventos.BUS.emitir(
+                task_id,
+                "DIAGNOSTIC_SIGNAL",
+                {
+                    "signal": senal,
+                    "modo_finops": modo,
+                    "nivel_critico": nivel_critico,
+                    "ratio_presupuesto": ratio_max,
+                    "gasto_usd": niveles[nivel_critico]["gasto_usd"],
+                    "limite_usd": niveles[nivel_critico]["limite_usd"],
+                    "accion_simulada": accion_simulada,
+                    "accion_efectiva": accion_efectiva,
+                },
+                turno=int(turno or 1),
+            )
+
+    return {
+        "modo_finops": modo,
+        "tenant_id": tenant,
+        "permitido": permitido,
+        "forzar_tier_economico": forzar_economico,
+        "estado_umbral": estado_umbral,
+        "accion_simulada": accion_simulada,
+        "accion_efectiva": accion_efectiva,
+        "senal": senal,
+        "nivel_critico": nivel_critico,
+        "ratio_max": ratio_max,
+        "gasto_nivel_critico_usd": niveles[nivel_critico]["gasto_usd"],
+        "limite_nivel_critico_usd": niveles[nivel_critico]["limite_usd"],
+        "niveles": niveles,
+        "politica": pol,
+    }
+
+
+def procesar_alerta_cloud_billing_pubsub(payload_pubsub: dict) -> dict:
+    """Decodifica notificaciones Pub/Sub de Google Cloud Billing Budgets sin bloquear cuotas Ultra 20x."""
+    if not isinstance(payload_pubsub, dict):
+        raise ValueError("Payload de Cloud Billing Budgets inválido.")
+    if "message" in payload_pubsub and isinstance(payload_pubsub["message"], dict):
+        raw_b64 = payload_pubsub["message"].get("data") or ""
+        decodificado = base64.b64decode(raw_b64).decode("utf-8") if raw_b64 else "{}"
+        datos = json.loads(decodificado)
+        atributos = payload_pubsub["message"].get("attributes") or {}
+    else:
+        datos = payload_pubsub
+        atributos = {}
+
+    alerta = {
+        "budget_name": str(datos.get("budgetDisplayName") or atributos.get("budgetId") or "or27-gcp-budget"),
+        "cost_amount": float(datos.get("costAmount") or 0.0),
+        "budget_amount": float(datos.get("budgetAmount") or 0.0),
+        "threshold_exceeded": float(datos.get("alertThresholdExceeded") or 0.0),
+        "currency_code": str(datos.get("currencyCode") or "MXN"),
+        "received_at": time.time(),
+    }
+    with _POLITICA_LOCK:
+        _ULTIMA_ALERTA_BILLING.clear()
+        _ULTIMA_ALERTA_BILLING.update(alerta)
+    return alerta
+
+
+def ultima_alerta_cloud_billing() -> dict:
+    with _POLITICA_LOCK:
+        return dict(_ULTIMA_ALERTA_BILLING)
