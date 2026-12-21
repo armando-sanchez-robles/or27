@@ -1010,6 +1010,8 @@ function drawTask(data) {
   $("resume").hidden = !data.reanudable || !["error", "interrumpida"].includes(data.status);
   $("retry").hidden = !["error", "interrumpida", "rechazada", "incierta", "bloqueada"].includes(data.status);
   $("edit").hidden = running(data);
+  $("exportOtelLink").href = `/api/tareas/${encodeURIComponent(data.id)}/otel`;
+  $("exportOtelLink").download = `or27-otel-${data.id}.json`;
 
   drawSteps(data.plan || []);
   $("criteria").hidden = !flow.criterios?.length;
@@ -1178,9 +1180,15 @@ async function refresh() {
 async function loadCatalog() {
   const activeRoute = routeId;
   try {
-    const data = await api("inventario");
+    const [data, health] = await Promise.all([api("inventario"), api("salud").catch(() => null)]);
     if (activeRoute !== routeId) return;
     inventory = data;
+    if (health) {
+      label("healthApproval", `${((health.tareas?.tasa_aprobacion || 0) * 100).toFixed(1)} % (${health.tareas?.total_muestra || 0} tareas)`);
+      label("healthAbstain", `${((health.tareas?.tasa_abstencion_incierto || 0) * 100).toFixed(1)} %`);
+      label("healthLatency", `${health.modelos?.latencia_p50_s || 0}s / ${health.modelos?.latencia_p95_s || 0}s`);
+      label("healthStrategies", `${(health.estrategias || []).length} plugins · ${health.finops_gcp?.proyecto || "GCP"}`);
+    }
     drawCatalog();
     $("catalog").hidden = false;
   } catch (error) {

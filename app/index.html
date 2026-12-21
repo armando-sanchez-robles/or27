@@ -212,6 +212,7 @@
             <button class="action" id="resume" type="button" hidden>Reanudar tarea</button>
             <button class="outline" id="retry" type="button" hidden>Nuevo intento</button>
             <button class="outline" id="edit" type="button" hidden>Duplicar / Editar</button>
+            <a class="outline smallBtn" id="exportOtelLink" href="#" download="or27-otel-trace.json">Traza OpenTelemetry (.json)</a>
           </div>
 
           <div id="request" class="userBubble" hidden></div>
@@ -339,8 +340,14 @@
         </section>
 
         <section id="catalog" hidden aria-labelledby="inventoryTitle">
-          <h1 id="inventoryTitle">Inventario de IA · Google AI Ultra 20x y Reservas</h1>
+          <h1 id="inventoryTitle">Inventario IA Ultra y Panel de Salud OpenTelemetry</h1>
           <p id="inventorySummary"></p>
+          <div id="healthPanel" class="telemetryStrip" aria-label="Panel de salud y confiabilidad">
+            <div class="teleItem"><span class="teleLabel">Tasa de aprobación</span><strong id="healthApproval">—</strong></div>
+            <div class="teleItem"><span class="teleLabel">Abstención honesta (INCIERTO)</span><strong id="healthAbstain">—</strong></div>
+            <div class="teleItem"><span class="teleLabel">Latencia Modelos (p50 / p95)</span><strong id="healthLatency">—</strong></div>
+            <div class="teleItem"><span class="teleLabel">Estrategias / FinOps GCP</span><strong id="healthStrategies">—</strong></div>
+          </div>
           <div class="filters">
             <label><svg aria-hidden="true"><use href="#i-search"/></svg><input id="search" type="search" placeholder="Buscar CLI, familia (Gemini 4, Claude 5.5) o capacidad" aria-label="Buscar CLI, modelo o capacidad"></label>
             <select id="availability" aria-label="Filtrar por disponibilidad">

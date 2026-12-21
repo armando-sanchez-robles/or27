@@ -1,0 +1,199 @@
+"""Evaluación de confiabilidad de OR27: taxonomía MAST, métricas pass@k y pass^k (k=3..5), precisión G0-G2 e inyección de fallas (caos)."""
+import asyncio
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from unittest.mock import patch
+
+from app import (
+    compuertas,
+    estado as db,
+    eventos,
+    proveedores,
+    selector as sel_mod,
+)
+
+
+def pass_at_k(n: int, c: int, k: int) -> float:
+    """Estimador insesgado de pass@k (probabilidad de >= 1 éxito en k corridas)."""
+    if n <= 0 or k <= 0 or c <= 0:
+        return 0.0
+    if k > n:
+        k = n
+    if n - c < k:
+        return 1.0
+    return round(1.0 - (math.comb(n - c, k) / math.comb(n, k)), 4)
+
+
+def pass_hat_k(n: int, c: int, k: int) -> float:
+    """Métrica estricta pass^k (probabilidad de que TODAS las k corridas independientes cumplan el estado final)."""
+    if n <= 0 or k <= 0 or c <= 0:
+        return 0.0
+    if n >= k and c >= k:
+        combinatorio = math.comb(c, k) / math.comb(n, k)
+    elif n >= k and c < k:
+        combinatorio = 0.0
+    else:
+        combinatorio = (c / n) ** k
+    return round(combinatorio, 4)
+
+
+def clasificar_fallo_mast(tarea_detalle: dict) -> dict:
+    """Clasifica el resultado de una tarea con la taxonomía MAST (Multi-Agent System Failure Taxonomy)."""
+    status = tarea_detalle.get("status", "")
+    veredicto = tarea_detalle.get("veredicto", "")
+    flujo = tarea_detalle.get("flujo") or {}
+    g0 = flujo.get("g0") or {}
+    conv = flujo.get("convergencia") or {}
+    incertidumbre = flujo.get("incertidumbre") or {}
+    cierre = flujo.get("verificacion_cierre") or {}
+
+    if status == "completada" and veredicto == "APROBADO":
+        return {"codigo": "MAST-0", "categoria": "EXITO_VERIFICADO", "detalle": "Estado final verificado por G2 y cierre SHA-256."}
+    if g0.get("estado") == "ABSTENIDO":
+        return {"codigo": "MAST-0A", "categoria": "ABSTENCION_TEMPRANA_LEGITIMA", "detalle": "G0 evitó ejecución sin insumos obligatorios."}
+    if status == "bloqueada" or g0.get("estado") == "RECHAZADO_G0":
+        return {"codigo": "MAST-1", "categoria": "ESPECIFICACION_O_SEGURIDAD_DISENO", "detalle": tarea_detalle.get("error") or "Bloqueo G0/G1."}
+    if conv.get("motivo_paro") == "NO_CONVERGENCIA_ESTADO_REPETIDO":
+        return {"codigo": "MAST-2.1", "categoria": "CICLO_NO_CONVERGENTE", "detalle": "Repetición determinista de estado/error entre rondas."}
+    if incertidumbre.get("codigo") == "DESACUERDO_MULTIFAMILIA":
+        return {"codigo": "MAST-2.2", "categoria": "DESALINEACION_INTER_FAMILIA", "detalle": incertidumbre.get("evidencia", "")}
+    if cierre and not cierre.get("integro", True):
+        return {"codigo": "MAST-3.1", "categoria": "DISCREPANCIA_CIERRE_FINAL", "detalle": "; ".join(cierre.get("discrepancias", []))}
+    if veredicto in ("RECHAZADO", "INCIERTO"):
+        return {"codigo": "MAST-3.2", "categoria": "FALLO_VERIFICACION_TAREA_G2", "detalle": f"Veredicto {veredicto} tras verificación."}
+    return {"codigo": "MAST-1.2", "categoria": "FALLO_INFRAESTRUCTURA_O_PROVEEDOR", "detalle": tarea_detalle.get("error", "")}
+
+
+def evaluar_precision_compuertas(casos_g0: list[dict]) -> dict:
+    """Mide tasa de falsos positivos (FPR) y sensibilidad (recall) de G0 sobre un lote etiquetado."""
+    fp = tn = tp = fn = 0
+    for caso in casos_g0:
+        res = compuertas.evaluar_g0(caso["solicitud"], caso.get("adjuntos"))
+        bloqueado = not res["permitido"]
+        debia_bloquear = bool(caso["debe_bloquear"])
+        if debia_bloquear and bloqueado:
+            tp += 1
+        elif debia_bloquear and not bloqueado:
+            fn += 1
+        elif not debia_bloquear and bloqueado:
+            fp += 1
+        else:
+            tn += 1
+    return {
+        "tp": tp,
+        "tn": tn,
+        "fp": fp,
+        "fn": fn,
+        "fpr": round(fp / max(1, fp + tn), 4),
+        "recall": round(tp / max(1, tp + fn), 4),
+    }
+
+
+def ejecutar_simulacion_caos() -> dict:
+    """Ejecuta 5 pruebas de inyección de fallas offline (429, JSON corrupto, flag obsoleto, spool desconectado, reconexión SSE)."""
+    resultados: dict[str, bool] = {}
+    with tempfile.TemporaryDirectory(prefix="or27-chaos-") as tmp:
+        base = Path(tmp)
+        with (
+            patch.object(db, "DB", base / "caos.sqlite"),
+            patch.object(db, "TASKS", base / "tareas"),
+            patch.dict(os.environ, {"OR27_DB_BACKEND": "sqlite", "OR27_EMBEDDINGS": "0"}, clear=False),
+        ):
+            db.iniciar()
+            eventos.asegurar_tabla_sqlite()
+
+            # 1. Tormenta 429 en proveedor primario -> failover limpio a segunda familia
+            tid = db.crear("Simulación caos 429 y JSON truncado")
+            t = db.obtener(tid)
+            r1 = proveedores.Ruta("agy", "1", "gemini-4-carbon", "gemini", "gemini-4-carbon", {"texto": 1}, ("sim",))
+            r2 = proveedores.Ruta("claude", "1", "sonnet", "claude", "claude-sonnet", {"texto": 2}, ("sim",))
+            esquema = {"type": "object", "properties": {"ok": {"type": "string"}}, "required": ["ok"], "additionalProperties": False}
+            llamadas = []
+
+            def _caos_invocar(ruta, prompt, sch):
+                llamadas.append(ruta.clave)
+                if ruta.cli == "agy":
+                    raise proveedores.Fallo("cuota", "429 Too Many Requests")
+                return {"ok": "recuperado"}, ruta.canonico, 0.001
+
+            with patch.dict(proveedores.RUTAS, {r1.clave: r1, r2.clave: r2}, clear=True), patch.object(
+                proveedores, "invocar", side_effect=_caos_invocar
+            ):
+                sel = sel_mod.Selector(t)
+                datos, elegido, _ = sel.pedir("Caos 429", "texto", "hola", esquema, lambda d: d)
+            resultados["failover_429_multifamilia"] = (elegido == r2.clave and datos["ok"] == "recuperado")
+
+            # 2. JSON inválido / esquema incumplido en primer intento -> reintento automático con feedback
+            intentos_fmt = {"n": 0}
+
+            def _caos_formato(ruta, prompt, sch):
+                intentos_fmt["n"] += 1
+                if intentos_fmt["n"] == 1:
+                    raise proveedores.Fallo("formato", "JSON truncado a mitad de stream")
+                return {"ok": "reparado"}, ruta.canonico, 0.001
+
+            with patch.dict(proveedores.RUTAS, {r1.clave: r1, r2.clave: r2}, clear=True), patch.object(
+                proveedores, "invocar", side_effect=_caos_formato
+            ):
+                sel2 = sel_mod.Selector(t)
+                datos2, _, _ = sel2.pedir("Caos JSON parcial", "texto", "hola", esquema, lambda d: d)
+            resultados["recuperacion_json_parcial"] = (datos2["ok"] == "reparado" and intentos_fmt["n"] == 2)
+
+            # 3. Degradación automática ante parámetro obsoleto (--temperature / --thinking)
+            obs = proveedores.detectar_parametros_obsoletos("Error 400: unsupported parameter: temperature")
+            limpios, quitados = proveedores.quitar_flags_obsoletos(["agy", "--temperature", "0.2", "--model", "x"], obs)
+            resultados["degradacion_parametro_obsoleto"] = ("temperature" in quitados and "--temperature" not in limpios)
+
+            # 4. Spool local ante caída temporal de red hacia Cloud SQL
+            from app.almacen import postgres
+
+            with patch.dict(os.environ, {"OR27_WORKDIR": str(base)}):
+                postgres.guardar_en_spool({"task_id": tid, "event_type": "DIAGNOSTIC_SIGNAL", "payload": {"caos": True}})
+                spool_file = postgres.ruta_spool()
+                resultados["spool_desconexion_sql"] = (spool_file.is_file() and tid in spool_file.read_text(encoding="utf-8"))
+
+            # 5. Reconexión SSE subscribe-before-replay tras corte en seq intermedio
+            ev_a = eventos.BUS.emitir(tid, "STEP_STARTED", {"step": 1})
+            ev_b = eventos.BUS.emitir(tid, "STEP_FINISHED", {"step": 1})
+
+            async def _rehidratar():
+                recibidos = []
+                async for item in eventos.BUS.suscribir_con_replay(tid, desde_seq=ev_a["seq"]):
+                    recibidos.append(item["seq"])
+                    if item["seq"] >= ev_b["seq"]:
+                        break
+                return recibidos
+
+            rehidratados = asyncio.run(_rehidratar())
+            resultados["reconexion_sse_sin_huecos"] = (rehidratados == [ev_b["seq"]])
+
+    return {"ok": all(resultados.values()), "escenarios": resultados}
+
+
+def main() -> int:
+    caos = ejecutar_simulacion_caos()
+    comp = evaluar_precision_compuertas([
+        {"solicitud": "Crea una guía técnica de arquitectura limpia en Python.", "debe_bloquear": False},
+        {"solicitud": "Analiza el archivo excel adjunto con las nóminas.", "adjuntos": [], "debe_bloquear": True},
+        {"solicitud": "Usa esta clave sk-proj-1234567890abcdefghijklmnop para conectar.", "debe_bloquear": True},
+    ])
+    resumen = {
+        "simulacion_caos": caos,
+        "precision_g0": comp,
+        "ejemplo_metricas": {
+            "pass@1_4de5": pass_at_k(5, 4, 1),
+            "pass@3_4de5": pass_at_k(5, 4, 3),
+            "pass^3_4de5": pass_hat_k(5, 4, 3),
+            "pass^5_5de5": pass_hat_k(5, 5, 5),
+        },
+    }
+    print(json.dumps(resumen, ensure_ascii=False, indent=2))
+    return 0 if (caos["ok"] and comp["fpr"] == 0.0 and comp["recall"] == 1.0) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -19,7 +19,20 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import artefactos, audio, cola, ejecucion, estado as db, eventos, gcp_ejecucion, gcp_storage, imagen, memoria
+from . import (
+    artefactos,
+    audio,
+    cola,
+    ejecucion,
+    estado as db,
+    estrategias,
+    eventos,
+    gcp_ejecucion,
+    gcp_storage,
+    imagen,
+    memoria,
+    observabilidad,
+)
 from .almacen import backend_activo
 from .contratos import destino, ruta_valida
 from .motor import ejecutar
@@ -255,6 +268,20 @@ def _resumen_cloud_y_telemetria() -> dict:
 @app.get("/api/sesion")
 def sesion():
     return {"csrf_token": _SESSION_CSRF, "telemetria": _resumen_cloud_y_telemetria()}
+
+
+@app.get("/api/salud")
+def salud():
+    return {
+        **observabilidad.panel_salud(),
+        "estrategias": estrategias.REGISTRO.listar(),
+    }
+
+
+@app.get("/api/tareas/{tid}/otel")
+def traza_otel(tid: str):
+    tarea(tid)
+    return observabilidad.exportar_otlp_json(tid)
 
 
 @app.get("/api/capacidades")

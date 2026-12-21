@@ -1,0 +1,52 @@
+name: OR27 CD · Publicar Runner Políglota en Artifact Registry (OIDC)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "runner/polyglot/**"
+      - "runner/python/**"
+      - "app/artefactos.py"
+      - "app/ejecucion_contratos.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  GCP_PROJECT_ID: or27-lab-2026
+  GCP_REGION: us-central1
+  AR_REPO: or27-runners
+  CLOUD_RUN_JOB: or27-polyglot-runner
+
+jobs:
+  build-and-deploy-runner:
+    if: ${{ vars.GCP_WIF_PROVIDER != '' && vars.GCP_DEPLOY_SA != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Autenticar en Google Cloud vía Workload Identity Federation (sin llaves JSON)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - name: Configurar Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Compilar y publicar imagen por digest inmutable @sha256
+        run: |
+          IMAGE_TAG="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPO}/polyglot:${GITHUB_SHA}"
+          cp runner/polyglot/Dockerfile ./Dockerfile
+          gcloud builds submit . --tag="${IMAGE_TAG}" --project="${GCP_PROJECT_ID}" --quiet
+          DIGEST=$(gcloud artifacts docker images describe "${IMAGE_TAG}" --project="${GCP_PROJECT_ID}" --format="value(image_summary.digest)")
+          IMMUTABLE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPO}/polyglot@${DIGEST}"
+          gcloud run jobs update "${CLOUD_RUN_JOB}" \
+            --image="${IMMUTABLE}" \
+            --region="${GCP_REGION}" \
+            --project="${GCP_PROJECT_ID}" \
+            --quiet

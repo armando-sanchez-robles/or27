@@ -1,0 +1,43 @@
+name: OR27 CI · Verificación Offline, UI y Caos
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-windows-and-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout código
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Instalar FFmpeg e insumos de verificación offline
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg sqlite3
+          python -m pip install --upgrade pip
+          python -m pip install fastapi uvicorn pydantic httpx python-multipart pillow openpyxl numpy ruff
+
+      - name: Validar sintaxis UI (ui.js)
+        run: node --check app/ui.js
+
+      - name: Ejecutar simulación de caos y confiabilidad MAST / pass^k
+        run: python -X utf8 -B -m evaluacion.confiabilidad_mast
+
+      - name: Ejecutar batería completa de suites offline de OR27
+        run: python -X utf8 -B -m app.ejecutar_pruebas

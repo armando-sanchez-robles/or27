@@ -1,6 +1,6 @@
 [project]
 name = "or27"
-version = "4.1.0"
+version = "4.2.0"
 description = "Orquestador local multi-modelo con verificación independiente y ejecución aislada."
 requires-python = ">=3.13"
 
@@ -22,5 +22,6 @@ suites_offline = [
     "app.verificar_fase2",
     "app.verificar_fase3",
     "app.verificar_fase4",
+    "app.verificar_fase5",
     "evaluacion.verificar_azure",
 ]

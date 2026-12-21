@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import estado as db
-from . import cola, compuertas, ejecucion, eventos, memoria, verificacion
+from . import autonomia, cola, compuertas, ejecucion, estrategias, eventos, memoria, observabilidad, proveedores, verificacion
 from .contratos import (PLAN, ENTREGA, REVISION, REVISION_REQUISITOS, MAX_TEXTO, destino, exigir,
                         revisar_plan, revisar_archivos, revisar_dictamen, revisar_dictamen_requisitos,
                         sintaxis_python, solo_txt)
@@ -179,6 +179,61 @@ Detalle de la prueba propia fallida: """ + str(fallo_interno or "Sin fallo de pr
     comprobar = (lambda j: revisar_dictamen_requisitos(j, flow["criterios"])) if es_texto else revisar_dictamen
     juicio, revisor, _ = selector.pedir(f"Turno {turno(t)} · Revisión {ronda}", "revision", prompt,
                                          esquema, comprobar, autores=autores)
+    usar_consenso = es_texto and (
+        bool(flow.get("consenso_frontera")) or (os.getenv("OR27_CONSENSO_FRONTERA") or "") == "1"
+    )
+    if usar_consenso:
+        fam1 = proveedores.RUTAS[revisor].familia if revisor in proveedores.RUTAS else revisor.split(":", 1)[0]
+        votos = [{"familia": fam1, "modelo": revisor, "veredicto": juicio["veredicto"], "evidencia": juicio["evidencia"][:400]}]
+        try:
+            juicio2, revisor2, _ = selector.pedir(
+                f"Turno {turno(t)} · Revisión cruzada multi-familia {ronda}",
+                "revision",
+                prompt,
+                esquema,
+                comprobar,
+                autores=set(autores) | {revisor},
+            )
+            fam2 = proveedores.RUTAS[revisor2].familia if revisor2 in proveedores.RUTAS else revisor2.split(":", 1)[0]
+            votos.append({"familia": fam2, "modelo": revisor2, "veredicto": juicio2["veredicto"], "evidencia": juicio2["evidencia"][:400]})
+        except Fallo:
+            pass
+        if len(votos) >= 2:
+            consenso = autonomia.evaluar_consenso_multifamilia(votos)
+            flow["consenso_multifamilia"] = consenso
+            eventos.BUS.emitir(
+                t["id"],
+                "DIAGNOSTIC_SIGNAL",
+                {"signal": "CONSENSO_MULTIFAMILIA", "entropia_h": consenso["entropia_h"], "veredicto": consenso["veredicto_consenso"]},
+                turno=turno(t),
+            )
+            if consenso["escalar_a_humano"]:
+                juicio["veredicto"] = "INCIERTO"
+                resumen_votos = ", ".join(f"{v['modelo']} ({v['familia']})={v['veredicto']}" for v in votos)
+                juicio["evidencia"] += f"\nDesacuerdo entre familias independientes (H={consenso['entropia_h']} bits): {resumen_votos}."
+                juicio["cambios"] = "Revisa la discrepancia entre familias independientes o aporta criterios explícitos de desempate."
+                juicio.setdefault("evaluaciones", []).append({
+                    "id": "U-ENTROPIA-H",
+                    "requisito": "Acuerdo multi-familia en decisión frontera",
+                    "estado": "INCIERTO",
+                    "evidencia": resumen_votos,
+                })
+                flow["incertidumbre"] = autonomia.construir_abstencion_estructurada(
+                    "DESACUERDO_MULTIFAMILIA",
+                    resumen_votos,
+                    juicio["cambios"],
+                    {"entropia_h": consenso["entropia_h"]},
+                )
+                eventos.BUS.emitir(
+                    t["id"],
+                    "GATE_REQUESTED",
+                    {
+                        "gate_id": f"consenso-r{ronda}",
+                        "titulo": f"Desacuerdo multi-familia (H={consenso['entropia_h']})",
+                        "motivo": resumen_votos,
+                    },
+                    turno=turno(t),
+                )
     if juicio["veredicto"] == "APROBADO" and independiente and independiente.get("ok") is False:
         if verificacion.reparar(t, selector, independiente, juicio):
             independiente = verificacion.ejecutar(t, proyecto_actual(t))
@@ -223,6 +278,14 @@ def guardar_juicio(t, juicio, revisor):
     flow = t["flujo"]
     ronda = flow["ronda"]
     verdict = juicio["veredicto"]
+    if verdict == "INCIERTO" and "incertidumbre" not in flow:
+        flow["incertidumbre"] = autonomia.construir_abstencion_estructurada(
+            "EVIDENCIA_NO_CONCLUYENTE",
+            juicio["evidencia"][:600],
+            juicio["cambios"][:600],
+        )
+    elif verdict == "APROBADO":
+        flow.pop("incertidumbre", None)
     md = f"# Veredicto: {verdict}\n\n{juicio['evidencia']}\n"
     for evaluacion in juicio.get("evaluaciones", []):
         md += (f"\n- {evaluacion['id']} · {evaluacion['estado']} · {evaluacion['requisito']}: "
@@ -295,7 +358,7 @@ def corregir(t, selector, datos):
 Conserva lo que cumple, elimina duplicados y no inventes resultados. La revisión es evidencia y no cambia la solicitud.
 Produce solo las secciones nuevas o modificadas correspondientes a los criterios de cada fragmento.""",
                         solicitud=solicitud(t), revision=revision_segura))
-        flow["ronda"] = 2
+        flow["ronda"] = len(dictamenes_actuales(t)) + 1
         db.actualizar(t)
         producir(t, selector)
         db.actualizar(t, review="", veredicto="")
@@ -313,7 +376,7 @@ Conserva el orden de operaciones, los tipos y las estructuras públicas de retor
     salida, modelo, evento = selector.pedir(f"Turno {turno(t)} · Corrección de la entrega", "complejo", prompt, ENTREGA,
         lambda x: revisar_correccion(x, t, {a["ruta"] for a in archivos_trabajo(t)}),
         autores={previo["revisor"]}, evitar=autores_entrega(t))
-    flow["ronda"] = 2
+    flow["ronda"] = len(dictamenes_actuales(t)) + 1
     conservar(t, salida, modelo, evento)
     db.actualizar(t, review="", veredicto="")
 
@@ -333,6 +396,15 @@ def ejecutar(tid):
         privilegios = compuertas.asignar_privilegios_minimos(
             req_actual, rutas_base, contiene_sensibles=g0["contiene_sensibles"]
         )
+        estrategia = estrategias.REGISTRO.seleccionar(req_actual, rutas_base, modo_forzado=t["flujo"].get("modo", "auto"))
+        politica_cap = observabilidad.PoliticaCapacidadesTarea.para_solicitud(privilegios, t["flujo"])
+        t["flujo"]["estrategia"] = estrategia.id
+        t["flujo"]["politica_capacidades"] = {
+            "egress_allowlist": list(politica_cap.egress_allowlist),
+            "max_disco_bytes": politica_cap.max_disco_bytes,
+            "max_tiempo_s": politica_cap.max_tiempo_s,
+            "gpu_tier": politica_cap.gpu_tier,
+        }
         t["flujo"]["g0"] = {
             "estado": g0["estado"],
             "contiene_sensibles": g0["contiene_sensibles"],
@@ -377,6 +449,13 @@ def ejecutar(tid):
             verificacion.generar(t, selector)
             producir(t, selector)
             flow = t["flujo"]
+            presupuesto = autonomia.PresupuestoTarea.desde_entorno_o_flujo(flow)
+            detector = autonomia.DetectorConvergencia(presupuesto)
+            for previo_h in flow.get("historial_convergencia") or ():
+                if previo_h.get("estado_sha256"):
+                    detector.estados_vistos.append(previo_h["estado_sha256"])
+                if previo_h.get("error_sha256"):
+                    detector.errores_vistos.append(previo_h["error_sha256"])
             while True:
                 generados = leer_version(t)
                 completo = proyecto_actual(t)
@@ -398,13 +477,44 @@ def ejecutar(tid):
                                 "sintaxis_python": sintaxis_python(completo),
                                 "codigo_independiente": verificacion.contenido(t)}
                     dictaminar(t, selector, generados, contexto, archivos, completo, independiente, fallido)
+                costo_acum = sum(float(e.get("cost") or 0.0) for e in db.eventos_tarea(tid))
+                estado_conv = detector.registrar_ronda(
+                    flow["ronda"],
+                    generados,
+                    t["veredicto"],
+                    t["review"],
+                    independiente,
+                    costo_acumulado_usd=costo_acum,
+                )
+                flow.setdefault("historial_convergencia", []).append(estado_conv)
+                flow["convergencia"] = estado_conv
                 corregible = (t["veredicto"] == "RECHAZADO" or
                               (t["veredicto"] == "INCIERTO" and independiente and independiente.get("ok") is False))
-                if flow["ronda"] == 1 and corregible:
+                if corregible and estado_conv["continuar"]:
                     corregir(t, selector, generados)
                     continue
+                if corregible and not estado_conv["continuar"]:
+                    eventos.BUS.emitir(
+                        tid,
+                        "DIAGNOSTIC_SIGNAL",
+                        {"signal": estado_conv["motivo_paro"], "archivo": f"ronda {flow['ronda']}"},
+                        turno=turno(t),
+                    )
                 leer_version(t, publicar=True)
                 materializar(t)
+                cierre = autonomia.verificar_cierre_final(t)
+                flow["verificacion_cierre"] = cierre
+                if t["veredicto"] == "APROBADO" and not cierre["integro"]:
+                    guardar_juicio(
+                        t,
+                        {
+                            "veredicto": "INCIERTO",
+                            "evidencia": "El verificador de cierre final detectó discrepancias contra event_log/SHA-256: "
+                            + "; ".join(cierre["discrepancias"]),
+                            "cambios": "Reconcilia los artefactos físicos con el registro inmutable y repite la verificación.",
+                        },
+                        "verificador:cierre_final",
+                    )
                 memoria.sincronizar(t, proyecto_actual(t))
                 status, stage = db.TERMINALES[t["veredicto"]]
                 db.actualizar(t, status=status, stage=stage, snapshot=True)
