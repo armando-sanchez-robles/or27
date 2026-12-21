@@ -4,8 +4,11 @@ from datetime import datetime, timedelta, timezone
 import io
 import json
 import math
-import msvcrt
 import os
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 from pathlib import Path, PurePosixPath
 import re
 import shlex
@@ -524,7 +527,10 @@ def _adquirir_bloqueo(plazo=None):
         while True:
             try:
                 archivo.seek(0)
-                msvcrt.locking(archivo.fileno(), msvcrt.LK_NBLCK, 1)
+                if os.name == "nt":
+                    msvcrt.locking(archivo.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(archivo.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return archivo
             except OSError:
                 if time.monotonic() >= fin:
@@ -540,7 +546,10 @@ def _liberar_bloqueo(archivo):
         return
     try:
         archivo.seek(0)
-        msvcrt.locking(archivo.fileno(), msvcrt.LK_UNLCK, 1)
+        if os.name == "nt":
+            msvcrt.locking(archivo.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(archivo.fileno(), fcntl.LOCK_UN)
     except OSError:
         pass
     finally:

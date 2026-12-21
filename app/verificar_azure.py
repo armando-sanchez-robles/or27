@@ -288,14 +288,19 @@ class PruebasAzure(unittest.TestCase):
         self.assertFalse(recursos._ACTIVOS)
 
     def test_bloqueo_compartido_entre_procesos(self):
-        codigo = """import msvcrt, os, time
+        codigo = """import os, time
 f = open(os.environ['OR27_AZURE_LOCK'], 'a+b')
 f.seek(0, 2)
 if f.tell() == 0:
     f.write(b'0')
     f.flush()
 f.seek(0)
-msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+if os.name == 'nt':
+    import msvcrt
+    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+else:
+    import fcntl
+    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 print('listo', flush=True)
 time.sleep(10)
 """
