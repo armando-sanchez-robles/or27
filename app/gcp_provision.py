@@ -123,8 +123,12 @@ def _asegurar_bucket(project_number: str, control_email: str) -> str:
         "rule": [
             {
                 "action": {"type": "Delete"},
-                "condition": {"age": 7, "matchesPrefix": ["staging/", "tmp/"]},
-            }
+                "condition": {"age": 1, "matchesPrefix": ["staging/", "tmp/"]},
+            },
+            {
+                "action": {"type": "Delete"},
+                "condition": {"age": 7, "matchesPrefix": ["previews/"]},
+            },
         ]
     }
     with tempfile.TemporaryDirectory(prefix="or27-gcs-") as tmp:

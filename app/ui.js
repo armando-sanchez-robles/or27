@@ -27,11 +27,11 @@ function current(link, active) {
 
 const tones = {
   completada: "ok", completado: "ok", correcto: "ok", APROBADO: "ok",
-  pendiente: "wait", interrumpida: "wait", incierta: "wait", interrumpido: "wait", INCIERTO: "wait",
+  pendiente: "wait", esperando_aprobacion: "wait", interrumpida: "wait", incierta: "wait", interrumpido: "wait", INCIERTO: "wait",
   error: "bad", rechazada: "bad", bloqueada: "bad", RECHAZADO: "bad", ejecutando: "live"
 };
 const stateNames = {
-  pendiente: "En espera", ejecutando: "En curso", incierta: "Sin confirmar", interrumpida: "Interrumpida",
+  pendiente: "En espera", esperando_aprobacion: "Esperando aprobación", ejecutando: "En curso", incierta: "Sin confirmar", interrumpida: "Interrumpida",
   completada: "Completada", bloqueada: "Bloqueada", rechazada: "Rechazada",
   completado: "Listo", correcto: "Correcto", interrumpido: "Interrumpido", error: "Error"
 };

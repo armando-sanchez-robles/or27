@@ -1,14 +1,20 @@
 """Política de capacidades por tarea y trazabilidad OpenTelemetry GenAI exportable a Cloud Trace / BigQuery con panel de salud."""
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
+import json
 import os
 import secrets
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from urllib.parse import urlparse
 
 from . import estado as db, eventos, finops, gcp_ejecucion, resiliencia
 from .almacen import backend_activo
 from .proveedores import RUTAS
+from .seguridad_gcp import ErrorSeguridadGCP, PROYECTO_AUTORIZADO, cargar_config_gcp, credenciales_gcp
 
 
 @dataclass(frozen=True)
@@ -281,6 +287,187 @@ def _percentil(valores: list[float], p: float) -> float:
     return round(ordenados[idx], 3)
 
 
+def evaluar_slos_y_error_budget(
+    *,
+    tareas_muestra: list[dict] | None = None,
+    duraciones_s: list[float] | None = None,
+    objetivo_disponibilidad: float = 0.99,
+    objetivo_latencia_p95_s: float = 90.0,
+) -> dict:
+    """Calcula SLIs, SLOs formales, Error Budget restante (%) y Burn Rate (alerta rápida si >= 10x -> <72h)."""
+    tareas = tareas_muestra if tareas_muestra is not None else db.listar_tareas(limit=200, offset=0)
+    durs = duraciones_s if duraciones_s is not None else [
+        float(m["duracion"]) for m in db.metricas().values() if m.get("duracion") is not None
+    ]
+
+    terminales = [
+        t for t in tareas if t.get("status") in ("completada", "incierta", "rechazada", "error", "bloqueada")
+    ]
+    n_term = len(terminales)
+    errores_internos = sum(1 for t in terminales if t.get("status") == "error")
+    completadas = [t for t in terminales if t.get("status") == "completada"]
+    completadas_aprobadas = sum(1 for t in completadas if (t.get("veredicto") or "APROBADO") == "APROBADO")
+
+    sli_disp = 1.0 if n_term == 0 else round(1.0 - (errores_internos / n_term), 5)
+    tasa_fallo = 1.0 - sli_disp
+    margen_error = max(0.0001, 1.0 - float(objetivo_disponibilidad))
+    burn_rate = round(tasa_fallo / margen_error, 3)
+    budget_restante_pct = round(max(0.0, min(100.0, (1.0 - (tasa_fallo / margen_error)) * 100.0)), 2)
+
+    p95_s = _percentil(durs, 0.95)
+    sli_g2 = 1.0 if not completadas else round(completadas_aprobadas / len(completadas), 5)
+
+    slo_1_ok = sli_disp >= float(objetivo_disponibilidad)
+    slo_2_ok = p95_s <= float(objetivo_latencia_p95_s)
+    slo_3_ok = sli_g2 >= 1.0
+
+    return {
+        "cumple_todos": slo_1_ok and slo_2_ok and slo_3_ok,
+        "error_budget_restante_pct": budget_restante_pct,
+        "burn_rate": burn_rate,
+        "alerta_burn_rate_rapido": burn_rate >= 10.0,
+        "objetivos": {
+            "slo_1_disponibilidad_operativa": {
+                "target": objetivo_disponibilidad,
+                "sli": sli_disp,
+                "cumple": slo_1_ok,
+            },
+            "slo_2_latencia_p95_s": {
+                "target_max_s": objetivo_latencia_p95_s,
+                "sli_s": p95_s,
+                "cumple": slo_2_ok,
+            },
+            "slo_3_integridad_verificacion_g2": {
+                "target": 1.0,
+                "sli": sli_g2,
+                "cumple": slo_3_ok,
+            },
+        },
+    }
+
+
+def _ns_a_rfc3339(ns_str: str) -> str:
+    ns = int(ns_str or 0)
+    dt = datetime.fromtimestamp(ns / 1_000_000_000, tz=timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def exportar_a_cloud_trace_y_monitoring(
+    task_id: str,
+    *,
+    trace_transport=None,
+    monitoring_transport=None,
+) -> dict:
+    """Exporta spans jerárquicos a Google Cloud Trace v2 y métricas GenAI a Cloud Monitoring v3 (Always Free $0/mes)."""
+    otlp = exportar_otlp_json(task_id)
+    res_costo = finops.resumen_costo_tarea(task_id)
+    try:
+        project_id = cargar_config_gcp().project_id if (trace_transport is None and monitoring_transport is None) else PROYECTO_AUTORIZADO
+    except ErrorSeguridadGCP:
+        project_id = PROYECTO_AUTORIZADO
+
+    spans_otlp = otlp["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    spans_gcp = []
+    for sp in spans_otlp:
+        attr_map = {}
+        for a in sp.get("attributes") or []:
+            val_obj = a.get("value") or {}
+            txt = str(
+                val_obj.get("stringValue")
+                if "stringValue" in val_obj
+                else val_obj.get("intValue")
+                if "intValue" in val_obj
+                else val_obj.get("doubleValue", "")
+            )
+            attr_map[a["key"]] = {"stringValue": {"value": txt[:256]}}
+        nodo = {
+            "name": f"projects/{project_id}/traces/{sp['traceId']}/spans/{sp['spanId']}",
+            "spanId": sp["spanId"],
+            "displayName": {"value": sp["name"][:128]},
+            "startTime": _ns_a_rfc3339(sp["startTimeUnixNano"]),
+            "endTime": _ns_a_rfc3339(sp["endTimeUnixNano"]),
+            "attributes": {"attributeMap": attr_map},
+        }
+        if sp.get("parentSpanId"):
+            nodo["parentSpanId"] = sp["parentSpanId"]
+        spans_gcp.append(nodo)
+
+    ahora_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    payload_trace = {"spans": spans_gcp}
+    payload_mon = {
+        "timeSeries": [
+            {
+                "metric": {
+                    "type": "custom.googleapis.com/or27/genai/tokens_total",
+                    "labels": {"task_id": task_id[:64]},
+                },
+                "resource": {"type": "global", "labels": {"project_id": project_id}},
+                "points": [{"interval": {"endTime": ahora_iso}, "value": {"int64Value": str(res_costo["total_tokens"])}}],
+            },
+            {
+                "metric": {
+                    "type": "custom.googleapis.com/or27/genai/api_equivalent_usd",
+                    "labels": {"task_id": task_id[:64]},
+                },
+                "resource": {"type": "global", "labels": {"project_id": project_id}},
+                "points": [{"interval": {"endTime": ahora_iso}, "value": {"doubleValue": float(res_costo["api_equivalente_usd"])}}],
+            },
+        ]
+    }
+
+    trace_ok = False
+    mon_ok = False
+    errores: list[str] = []
+    try:
+        if trace_transport is not None:
+            trace_transport(payload_trace)
+            trace_ok = True
+        else:
+            from google.auth.transport.requests import Request
+
+            creds = credenciales_gcp(scopes=("https://www.googleapis.com/auth/trace.append", "https://www.googleapis.com/auth/cloud-platform"))
+            creds.refresh(Request())
+            req_t = urllib.request.Request(
+                f"https://cloudtrace.googleapis.com/v2/projects/{urllib.parse.quote(project_id)}/traces:batchWrite",
+                data=json.dumps(payload_trace).encode("utf-8"),
+                method="POST",
+                headers={"Authorization": f"Bearer {creds.token}", "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req_t, timeout=12):
+                trace_ok = True
+    except (ErrorSeguridadGCP, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        errores.append(f"cloud_trace:{str(exc)[:160]}")
+
+    try:
+        if monitoring_transport is not None:
+            monitoring_transport(payload_mon)
+            mon_ok = True
+        else:
+            from google.auth.transport.requests import Request
+
+            creds_m = credenciales_gcp(scopes=("https://www.googleapis.com/auth/monitoring.write", "https://www.googleapis.com/auth/cloud-platform"))
+            creds_m.refresh(Request())
+            req_m = urllib.request.Request(
+                f"https://monitoring.googleapis.com/v3/projects/{urllib.parse.quote(project_id)}/timeSeries",
+                data=json.dumps(payload_mon).encode("utf-8"),
+                method="POST",
+                headers={"Authorization": f"Bearer {creds_m.token}", "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req_m, timeout=12):
+                mon_ok = True
+    except (ErrorSeguridadGCP, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        errores.append(f"cloud_monitoring:{str(exc)[:160]}")
+
+    return {
+        "task_id": task_id,
+        "project_id": project_id,
+        "spans_preparados": len(spans_gcp),
+        "cloud_trace_enviado": trace_ok,
+        "cloud_monitoring_enviado": mon_ok,
+        "errores": errores,
+    }
+
+
 def panel_salud(limite_tareas: int = 200) -> dict:
     """Agrega tasas de éxito, abstención, latencias p50/p95, perfiles Ultra 20x y estado GCP."""
     tareas = db.listar_tareas(limit=limite_tareas, offset=0)
@@ -337,4 +524,5 @@ def panel_salud(limite_tareas: int = 200) -> dict:
             "circuit_breakers": resiliencia.CIRCUITOS.estado_todos(),
             "rate_limiting": resiliencia.LIMITADOR_CUOTAS.resumen(),
         },
+        "slos": evaluar_slos_y_error_budget(tareas_muestra=tareas, duraciones_s=duraciones),
     }

@@ -32,6 +32,7 @@
         "estado": "json_verificado",
         "esfuerzo": "low",
         "modalidades": ["texto"],
+        "ciclo_vida": {"stage": "ga", "deprecation_date": "2028-06-30", "replacement_model": "gemini-4-neon-medium"},
         "notas": "Planificación, código o revisión independiente (familia Gemini)."
       },
       {

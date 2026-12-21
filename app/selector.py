@@ -4,7 +4,7 @@ import os
 import time
 from dataclasses import replace
 
-from . import cola, estado, eventos, finops, gobierno_claves, proveedores, resiliencia
+from . import cola, cumplimiento, estado, eventos, finops, gobierno_claves, prompts_registro, proveedores, resiliencia
 from .contratos import validar
 from .proveedores import Fallo, RUTAS
 
@@ -24,6 +24,7 @@ def candidatos(
     permitir_cli_argv=True,
     forzar_tier_economico=False,
     allowed_models=(),
+    strict_region_residency="",
 ):
     stats = estado.metricas(rol)
     familias = {RUTAS[a].familia for a in autores if a in RUTAS}
@@ -34,6 +35,8 @@ def candidatos(
         if not r.binario or r.clave in descartados or r.clave in autores:
             continue
         if not permitir_cli_argv and r.cli in proveedores.CLIS_ARGV_PROMPT:
+            continue
+        if strict_region_residency and not cumplimiento.ruta_cumple_residencia_regional(r, strict_region_residency):
             continue
         if allowed_models and not (
             gobierno_claves.modelo_permitido_por_lista(r.clave, allowed_models)
@@ -105,6 +108,7 @@ class Selector:
             permitir_cli_argv=self.permitir_cli_argv,
             forzar_tier_economico=pol_finops["forzar_tier_economico"],
             allowed_models=tuple(flujo_tarea.get("allowed_models") or ()),
+            strict_region_residency=str(flujo_tarea.get("strict_region_residency") or ""),
         )
         errores = []
         ultimo = None
@@ -167,6 +171,7 @@ class Selector:
                         proveedores.limpiar_metadatos_llamada()
                         datos, real, costo = proveedores.invocar(ruta, prompt, schema)
                     meta_cli = proveedores.metadatos_ultima_llamada()
+                    meta_prompt = prompts_registro.metadatos_prompt_para_llamada(rol, prompt, etapa=etapa)
                     manifiesto = eventos.construir_manifiesto_llamada(
                         modelo_solicitado=ruta.modelo,
                         modelo_resuelto=real or ruta.modelo,
@@ -176,6 +181,7 @@ class Selector:
                         parametros_aceptados=meta_cli.get("accepted_params"),
                         parametros_degradados=meta_cli.get("degraded_params"),
                         procedencia=etapa,
+                        prompt_meta=meta_prompt,
                     )
                     estado.guardar_captura(
                         self.tarea["id"], etapa, ruta.clave, digest, datos, real, costo, manifest=manifiesto

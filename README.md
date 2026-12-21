@@ -22,10 +22,11 @@ $env:OR27_MOTOR_PRUEBAS = "gcp"
 python -X utf8 -B -m uvicorn app.server:app --host 127.0.0.1 --port 8765
 ```
 
-Verificación completa offline (19 suites + simulación de caos MAST / `pass^k` + sintaxis UI):
+Verificación completa offline (24 suites + Eval Gate LLMOps + simulación de caos MAST / `pass^k` + sintaxis UI):
 
 ```powershell
 node --check app/ui.js
+python -X utf8 -B -m evaluacion.eval_gate
 python -X utf8 -B -m evaluacion.confiabilidad_mast
 python -X utf8 -B -m app.ejecutar_pruebas
 ```
@@ -56,6 +57,8 @@ Consulta el detalle arquitectónico completo en [PLAN_MAESTRO_OR27.md](PLAN_MAES
   Protege cuotas regionales de Vertex AI y evita cascadas de fallo (*retry storms*) mediante ventanas deslizantes independientes de **RPM**, **TPM** y concurrencia por `tenant_id` / Virtual Key (`HTTP 429` con cabeceras `Retry-After` y `X-RateLimit-*`). Integra una máquina de estados compartida de **Circuit Breaker (`CLOSED → OPEN → HALF_OPEN`)** que salta en $0\text{ ms}$ hacia otra familia de modelos ante fallos transitorios (`429/503/timeout`) y coordina una única llamada sonda de recuperación.
 - **Capacidad 6.3.3 y 6.3.4 · Escudo contra Prompt Injection Indirecta (+ Model Armor), Redacción Bidireccional PII (L1 + Cloud DLP) y RBAC por Agente (`app/seguridad_llm.py`):**  
   Mitiga **OWASP LLM01, LLM02 y LLM06** aislando documentos y salidas con delimitadores criptográficos efímeros (`nonce`), neutralizando intentos de secuestro de veredicto o exfiltración Markdown y conectando opcionalmente con **Google Cloud Model Armor**. Combina enmascarado determinista L1 ($0\text{ ms}$, validación Luhn real para tarjetas, CURP, RFC, SSN, JWTs y llaves en prompts y consola SSE) con **Cloud Sensitive Data Protection (`dlp.googleapis.com`)** protegido por tope mensual duro de bytes, más una matriz RBAC que impide exceso de agencia entre roles.
+- **Capacidad 6.4.1, 6.4.2 y 6.4.3 · Cloud Trace/Monitoring, SLOs con Burn Rate, Prompt Registry + Eval Gate, Cadena Hash SHA-256, Residencia `us-central1`, HITL Durable y Referencia VPC-SC (`app/observabilidad.py` + `app/prompts_registro.py` + `evaluacion/eval_gate.py` + `app/cumplimiento.py` + `infra/vpc_sc_referencia.yaml`):**  
+  Completa el estándar SRE, LLMOps y Gobernanza exportando spans jerárquicos a **Cloud Trace** y series a **Cloud Monitoring** (\$0/mes en *Always Free*), calculando **SLOs y Error Budget Burn Rate**, versionando prompts con hash SHA-256 en cada manifiesto de `captures` validados por un **Eval Gate** en CI y encadenando criptográficamente `event_log` (*tamper-evident* Merkle chain sin permisos `UPDATE`). Suma residencia regional estricta en `us-central1`, ciclo de vida GCS (`staging/` 1d, `previews/` 7d), pausa humana bloqueante durable (`esperando_aprobacion`) y perímetro declarativo **VPC Service Controls** para organizaciones corporativas.
 
 ---
 

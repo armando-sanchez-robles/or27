@@ -126,8 +126,13 @@ CREATE TABLE IF NOT EXISTS orquestador.event_log (
     parent_event_id BIGINT,
     actor TEXT NOT NULL DEFAULT '',
     payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    prev_hash TEXT NOT NULL DEFAULT '',
+    entry_hash TEXT NOT NULL DEFAULT '',
     created DOUBLE PRECISION NOT NULL
 );
+
+ALTER TABLE orquestador.event_log ADD COLUMN IF NOT EXISTS prev_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE orquestador.event_log ADD COLUMN IF NOT EXISTS entry_hash TEXT NOT NULL DEFAULT '';
 
 -- Libro mayor financiero append-only (FinOps for AI / FOCUS)
 CREATE TABLE IF NOT EXISTS orquestador.cost_ledger (

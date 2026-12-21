@@ -1,0 +1,55 @@
+# Diseño Declarativo de Referencia · Google Cloud VPC Service Controls (VPC-SC) para OR27 Enterprise
+# Nota transparente de arquitectura:
+# VPC Service Controls tiene costo $0 en GCP, pero Google Cloud exige un nodo raíz de
+# Organización (Google Workspace / Cloud Identity Organization) y una Access Context Manager Policy
+# organizacional. En la cuenta personal `or27-lab-2026` (sin Organization), el aislamiento opera con
+# Cloud Run `--no-allow-unauthenticated`, `or27-runner-exec` con 0 IAM, Signed URLs V4 por objeto e
+# impersonation efímera; este manifiesto documenta la postura exacta al desplegar OR27 en un tenant corporativo.
+
+apiVersion: accesscontextmanager.cnrm.cloud.google.com/v1beta1
+kind: AccessContextManagerServicePerimeter
+metadata:
+  name: sp-or27-genai-prod
+  annotations:
+    cnrm.cloud.google.com/organization-id: "REPLACE_WITH_ENTERPRISE_ORG_ID"
+    or27.architecture/region-anchor: "us-central1"
+spec:
+  title: "Perímetro Anti-Exfiltración GenAI · OR27 Production"
+  perimeterType: PERIMETER_TYPE_REGULAR
+  useExplicitDryRunSpec: false
+  status:
+    resources:
+      - "projects/14036266998" # or27-lab-2026 (o proyecto productivo equivalente)
+    restrictedServices:
+      - "aiplatform.googleapis.com"
+      - "storage.googleapis.com"
+      - "sqladmin.googleapis.com"
+      - "secretmanager.googleapis.com"
+      - "run.googleapis.com"
+      - "artifactregistry.googleapis.com"
+      - "bigquery.googleapis.com"
+      - "dlp.googleapis.com"
+      - "logging.googleapis.com"
+      - "cloudtrace.googleapis.com"
+    vpcAccessibleServices:
+      enableRestriction: true
+      allowedServices:
+        - "RESTRICTED-SERVICES"
+    ingressPolicies:
+      - ingressFrom:
+          identityType: IDENTITY_TYPE_UNSPECIFIED
+          identities:
+            - "serviceAccount:or27-sa-orchestrator@or27-lab-2026.iam.gserviceaccount.com"
+          sources:
+            - accessLevel: "accessPolicies/ORG_POLICY_ID/accessLevels/corp_zero_trust_admins"
+        ingressTo:
+          resources:
+            - "*"
+          operations:
+            - serviceName: "aiplatform.googleapis.com"
+              methodSelectors:
+                - method: "*"
+            - serviceName: "secretmanager.googleapis.com"
+              methodSelectors:
+                - permission: "secretmanager.versions.access"
+    egressPolicies: [] # Cero egress de datos gestionados hacia buckets o BigQuery de proyectos GCP externos

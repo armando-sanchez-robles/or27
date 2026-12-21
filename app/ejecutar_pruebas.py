@@ -26,6 +26,7 @@ SUITES = (
     ("app.verificar_gobierno_claves", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_gobierno_claves"]),
     ("app.verificar_resiliencia", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_resiliencia"]),
     ("app.verificar_seguridad_llm", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_seguridad_llm"]),
+    ("app.verificar_sre_compliance", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_sre_compliance"]),
     ("evaluacion.verificar_azure", [sys.executable, "-X", "utf8", "-B", "-m", "evaluacion.verificar_azure"]),
 )
 

@@ -24,6 +24,7 @@ from . import (
     artefactos,
     audio,
     cola,
+    cumplimiento,
     ejecucion,
     estado as db,
     estrategias,
@@ -335,6 +336,18 @@ def salud():
 def traza_otel(tid: str):
     tarea(tid)
     return observabilidad.exportar_otlp_json(tid)
+
+
+@app.post("/api/tareas/{tid}/otel/exportar-gcp")
+def exportar_otel_gcp(tid: str):
+    tarea(tid)
+    return observabilidad.exportar_a_cloud_trace_y_monitoring(tid)
+
+
+@app.get("/api/tareas/{tid}/integridad-auditoria")
+def integridad_auditoria(tid: str):
+    tarea(tid)
+    return cumplimiento.verificar_integridad_event_log(tid)
 
 
 @app.get("/api/finops/conciliacion")
@@ -956,7 +969,20 @@ def resolver_gate(tid: str, gate_id: str, body: ResolucionGate):
         t = tarea(tid)
         gates = t["flujo"].setdefault("gates_resueltos", {})
         gates[gate_id] = {"decision": body.decision, "comentario": body.comentario}
-        db.actualizar(t)
+        (t["flujo"].get("gates_pendientes") or {}).pop(gate_id, None)
+        estaba_pausada = t["status"] == "esperando_aprobacion"
+        if estaba_pausada:
+            if body.decision == "aprobar":
+                db.actualizar(t, status="pendiente", stage="Aprobación humana concedida · Reanudando", error="")
+            else:
+                db.actualizar(
+                    t,
+                    status="bloqueada",
+                    stage="Acción detenida por control humano (HITL)",
+                    error=body.comentario or f"Gate {gate_id} rechazado por el operador humano.",
+                )
+        else:
+            db.actualizar(t)
         ev = eventos.BUS.emitir(
             tid,
             "GATE_RESOLVED",
@@ -964,6 +990,8 @@ def resolver_gate(tid: str, gate_id: str, body: ResolucionGate):
             turno=db.turno_actual(t),
             actor="usuario",
         )
+        if estaba_pausada and body.decision == "aprobar":
+            encolar(tid)
         return {"id": tid, "gate_id": gate_id, "decision": body.decision, "seq": ev["seq"]}
 
 

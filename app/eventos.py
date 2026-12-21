@@ -40,8 +40,9 @@ def construir_manifiesto_llamada(
     parametros_aceptados: dict | None = None,
     parametros_degradados: list[str] | None = None,
     procedencia: str = "orquestador",
+    prompt_meta: dict | None = None,
 ) -> dict:
-    return {
+    salida = {
         "model_requested": modelo_solicitado,
         "model_resolved": modelo_resuelto,
         "route_cli": ruta_cli,
@@ -52,6 +53,9 @@ def construir_manifiesto_llamada(
         "degraded_params": parametros_degradados or [],
         "provenance": procedencia,
     }
+    if isinstance(prompt_meta, dict):
+        salida.update(prompt_meta)
+    return salida
 
 
 def asegurar_tabla_sqlite() -> None:
@@ -68,9 +72,16 @@ def asegurar_tabla_sqlite() -> None:
                 parent_event_id INTEGER,
                 actor TEXT NOT NULL DEFAULT '',
                 payload TEXT NOT NULL DEFAULT '{}',
+                prev_hash TEXT NOT NULL DEFAULT '',
+                entry_hash TEXT NOT NULL DEFAULT '',
                 created REAL NOT NULL
             )"""
         )
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(event_log)").fetchall()}
+        if "prev_hash" not in cols:
+            conn.execute("ALTER TABLE event_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''")
+        if "entry_hash" not in cols:
+            conn.execute("ALTER TABLE event_log ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS event_log_task_seq ON event_log(task_id, seq)")
 
 
@@ -84,62 +95,104 @@ class BusEventos:
         self._timers: dict[tuple[str, int, str, str], threading.Timer] = {}
 
     def _persistir(self, evento: dict) -> dict:
-        payload_json = json.dumps(evento.get("payload", {}), ensure_ascii=False)
-        created = float(evento.get("created") or time.time())
-        if es_postgres():
-            from .almacen import postgres
+        from . import cumplimiento
 
-            postgres.drenar_spool()
-            try:
-                with postgres.conexion_pg() as conn:
-                    fila = conn.execute(
-                        """INSERT INTO orquestador.event_log
-                           (task_id, turno, event_type, trace_id, parent_event_id, actor, payload, created)
-                           VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s)
-                           RETURNING seq""",
+        payload_obj = evento.get("payload", {})
+        payload_canon = cumplimiento.payload_canonico_json(payload_obj)
+        created = float(evento.get("created") or time.time())
+        tid = evento["task_id"]
+        turno_ev = int(evento.get("turno", 1))
+        actor_ev = evento.get("actor", "")
+
+        with self._lock:
+            if es_postgres():
+                from .almacen import postgres
+
+                postgres.drenar_spool()
+                try:
+                    with postgres.conexion_pg() as conn:
+                        prev_row = conn.execute(
+                            "SELECT entry_hash FROM orquestador.event_log WHERE task_id = %s AND entry_hash <> '' ORDER BY seq DESC LIMIT 1",
+                            (tid,),
+                        ).fetchone()
+                        prev_hash = str(prev_row["entry_hash"]) if prev_row and prev_row.get("entry_hash") else cumplimiento.HASH_GENESIS
+                        entry_hash = cumplimiento.calcular_hash_evento_auditoria(
+                            task_id=tid,
+                            turno=turno_ev,
+                            event_type=evento["event_type"],
+                            actor=actor_ev,
+                            payload_canonico=payload_canon,
+                            prev_hash=prev_hash,
+                        )
+                        fila = conn.execute(
+                            """INSERT INTO orquestador.event_log
+                               (task_id, turno, event_type, trace_id, parent_event_id, actor, payload, prev_hash, entry_hash, created)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+                               RETURNING seq""",
+                            (
+                                tid,
+                                turno_ev,
+                                evento["event_type"],
+                                evento.get("trace_id", ""),
+                                evento.get("parent_event_id"),
+                                actor_ev,
+                                payload_canon,
+                                prev_hash,
+                                entry_hash,
+                                created,
+                            ),
+                        ).fetchone()
+                        seq = int(fila["seq"])
+                except Exception:
+                    prev_hash = ""
+                    entry_hash = ""
+                    postgres.guardar_en_spool({**evento, "created": created})
+                    seq = -int(created * 1000000)
+            else:
+                asegurar_tabla_sqlite()
+                with db.conexion() as conn:
+                    prev_row = conn.execute(
+                        "SELECT entry_hash FROM event_log WHERE task_id = ? AND entry_hash <> '' ORDER BY seq DESC LIMIT 1",
+                        (tid,),
+                    ).fetchone()
+                    prev_hash = str(prev_row["entry_hash"]) if prev_row and prev_row["entry_hash"] else cumplimiento.HASH_GENESIS
+                    entry_hash = cumplimiento.calcular_hash_evento_auditoria(
+                        task_id=tid,
+                        turno=turno_ev,
+                        event_type=evento["event_type"],
+                        actor=actor_ev,
+                        payload_canonico=payload_canon,
+                        prev_hash=prev_hash,
+                    )
+                    cur = conn.execute(
+                        """INSERT INTO event_log
+                           (task_id, turno, event_type, trace_id, parent_event_id, actor, payload, prev_hash, entry_hash, created)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         (
-                            evento["task_id"],
-                            evento.get("turno", 1),
+                            tid,
+                            turno_ev,
                             evento["event_type"],
                             evento.get("trace_id", ""),
                             evento.get("parent_event_id"),
-                            evento.get("actor", ""),
-                            payload_json,
+                            actor_ev,
+                            payload_canon,
+                            prev_hash,
+                            entry_hash,
                             created,
                         ),
-                    ).fetchone()
-                    seq = int(fila["seq"])
-            except Exception:
-                postgres.guardar_en_spool({**evento, "created": created})
-                seq = -int(created * 1000000)
-        else:
-            asegurar_tabla_sqlite()
-            with db.conexion() as conn:
-                cur = conn.execute(
-                    """INSERT INTO event_log
-                       (task_id, turno, event_type, trace_id, parent_event_id, actor, payload, created)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        evento["task_id"],
-                        evento.get("turno", 1),
-                        evento["event_type"],
-                        evento.get("trace_id", ""),
-                        evento.get("parent_event_id"),
-                        evento.get("actor", ""),
-                        payload_json,
-                        created,
-                    ),
-                )
-                seq = int(cur.lastrowid)
+                    )
+                    seq = int(cur.lastrowid)
         guardado = {
             "seq": seq,
-            "task_id": evento["task_id"],
-            "turno": evento.get("turno", 1),
+            "task_id": tid,
+            "turno": turno_ev,
             "event_type": evento["event_type"],
             "trace_id": evento.get("trace_id", ""),
             "parent_event_id": evento.get("parent_event_id"),
-            "actor": evento.get("actor", ""),
-            "payload": evento.get("payload", {}),
+            "actor": actor_ev,
+            "payload": payload_obj,
+            "prev_hash": prev_hash,
+            "entry_hash": entry_hash,
             "created": created,
         }
         self._notificar(guardado)

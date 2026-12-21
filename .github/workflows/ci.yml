@@ -36,6 +36,9 @@ jobs:
       - name: Validar sintaxis UI (ui.js)
         run: node --check app/ui.js
 
+      - name: Ejecutar Eval Gate automático LLMOps (prompts, precios FOCUS y golden fixtures)
+        run: python -X utf8 -B -m evaluacion.eval_gate
+
       - name: Ejecutar simulación de caos y confiabilidad MAST / pass^k
         run: python -X utf8 -B -m evaluacion.confiabilidad_mast
 
