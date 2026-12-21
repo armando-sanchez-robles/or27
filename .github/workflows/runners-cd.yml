@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Autenticar en Google Cloud vía Workload Identity Federation (sin llaves JSON)
         uses: google-github-actions/auth@v2
