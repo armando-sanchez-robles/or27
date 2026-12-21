@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -521,6 +522,50 @@ def aprovisionar_finops_bq() -> dict:
     }
 
 
+def aprovisionar_secretos_gcp() -> dict:
+    """Habilita Secret Manager + API Keys API y crea or27-vk-hmac-pepper con privilegio por recurso (Always Free $0/mes)."""
+    from .secretos_gcp import SECRETO_PEPPER_VIRTUAL_KEYS, GestorSecretosGCP, TransporteSecretManagerREST
+
+    cfg = cargar_config_gcp()
+    for srv in ("secretmanager.googleapis.com", "apikeys.googleapis.com"):
+        _gcloud("services", "enable", srv, f"--project={cfg.project_id}", json_out=False)
+
+    token_fn = lambda: _gcloud("auth", "print-access-token", json_out=False).strip()
+    transporte = TransporteSecretManagerREST(project_id=cfg.project_id, token_provider=token_fn)
+    transporte.asegurar_secreto(SECRETO_PEPPER_VIRTUAL_KEYS)
+
+    versiones = transporte.listar_versiones(SECRETO_PEPPER_VIRTUAL_KEYS)
+    activas = [v["version"] for v in versiones if v["state"] == "ENABLED"]
+    creada_nueva = False
+    if not activas:
+        gestor = GestorSecretosGCP(transporte=transporte)
+        res_rot = gestor.rotar_secreto(
+            SECRETO_PEPPER_VIRTUAL_KEYS,
+            secrets.token_urlsafe(48).encode("ascii"),
+            max_versiones_activas=2,
+        )
+        activas = res_rot["versiones_activas"]
+        creada_nueva = True
+
+    # Privilegio mínimo: acceso concedido sobre el secreto individual, no sobre todo el proyecto
+    _gcloud(
+        "secrets",
+        "add-iam-policy-binding",
+        SECRETO_PEPPER_VIRTUAL_KEYS,
+        f"--member=serviceAccount:{cfg.control_sa}",
+        "--role=roles/secretmanager.secretAccessor",
+        f"--project={cfg.project_id}",
+    )
+
+    return {
+        "project_id": cfg.project_id,
+        "secret_id": SECRETO_PEPPER_VIRTUAL_KEYS,
+        "active_versions": activas,
+        "initial_version_created": creada_nueva,
+        "accessor_sa": cfg.control_sa,
+    }
+
+
 def estado_gcp() -> dict:
     cfg = cargar_config_gcp()
     inst = _gcloud("sql", "instances", "describe", cfg.sql_instance, f"--project={cfg.project_id}")
@@ -539,7 +584,15 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Aprovisionamiento Google Cloud para OR27.")
     parser.add_argument(
         "operacion",
-        choices=("aprovisionar", "aprovisionar-runner", "aprovisionar-finops-bq", "estado", "sql-start", "sql-stop"),
+        choices=(
+            "aprovisionar",
+            "aprovisionar-runner",
+            "aprovisionar-finops-bq",
+            "aprovisionar-secretos",
+            "estado",
+            "sql-start",
+            "sql-stop",
+        ),
     )
     parser.add_argument("--rebuild", action="store_true", help="Fuerza recompilar la imagen del runner en Cloud Build.")
     args = parser.parse_args(argv)
@@ -550,6 +603,8 @@ def main(argv=None) -> int:
             salida = aprovisionar_runner(forzar_build=args.rebuild)
         elif args.operacion == "aprovisionar-finops-bq":
             salida = aprovisionar_finops_bq()
+        elif args.operacion == "aprovisionar-secretos":
+            salida = aprovisionar_secretos_gcp()
         elif args.operacion == "estado":
             salida = estado_gcp()
         elif args.operacion == "sql-start":
