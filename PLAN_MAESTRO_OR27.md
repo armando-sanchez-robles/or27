@@ -1,0 +1,130 @@
+# Plan Maestro de Evolución · OR27 (Arquitectura 100 % Google Cloud + Google AI Ultra)
+
+Fecha: 2026-12-21  
+Objetivo: **Ejecutar de forma general cualquier tipo de tarea de manera independiente y automática**, aprovechando al 100 % la suscripción **Google AI Ultra 20x + 30 TB** y los créditos mensuales de **Google Cloud (`or27-lab-2026`)**, con **persistencia 100 % en Google Cloud**, **cómputo aislado 100 % en contenedores/sandboxes de Google (incluyendo GPUs NVIDIA vía Cloud Run L4 y Google Colab MCP)** y una **UI/UX moderna con progreso y observabilidad reales en tiempo real**.
+
+---
+
+## 0. Base real ya aprovisionada en Google (`armandoenlared@gmail.com`)
+
+- **Configuración aislada de `gcloud`:** `[or27]` (separada de `[default]` para no cruzar entornos).
+- **Proyecto GCP activo:** `or27-lab-2026` (*Nombre:* `OR27`, *Project Number:* `14036266998`).
+- **Facturación y créditos activos:** vinculado a `BMAD-ORCHESTRATION` (`billingAccounts/0184DD-A5EBB7-685B51`, saldo de tarjeta `MX$0.00`), con **`MX$3,090.96` activos en créditos promocionales** + **`~MX$1,965/mes` ($100 USD/mes)** recurrentes del Google Developer Program Premium.
+- **Doble red de presupuestos activa en GCP:**
+  1. `OR27 Consumo Creditos 1800 MXN` (`90c50a58-b071-4ce0-8420-09729024d4b8`, `exclude-all-credits`): alertas al 50 %, 80 %, 95 % y 100 % del consumo mensual bruto de créditos en `or27-lab-2026`.
+  2. `OR27 Proteccion Tarjeta Neto 20 MXN` (`7a9cf900-83ba-4d06-b8cf-69b7d50fae16`, `include-all-credits`): alertas al 10 % (`MX$2`), 50 % (`MX$10`) y 100 % (`MX$20`) si cualquier cargo neto después de créditos llegara a tocar el método de pago.
+- **Cuota de inferencia Ultra 20x verificada en el equipo (`agy 1.5.31`):** 23 perfiles activos en dos familias independientes (**Gemini 4 Neon, Carbon, Helium, Hydrogen** + **Claude Opus 5.5 y Sonnet 5.5**), más **1,000–2,000 Compute Units/mes en Google Colab** y **30 TB en Google One (Drive)**.
+
+---
+
+## Principios rectores
+
+1. **Economía costo-cero adicional:** priorizar siempre los recursos ya cubiertos por **Google AI Ultra 20x** (`agy` / `google-antigravity` SDK para inferencia, Colab MCP para GPU pesada, Drive API 30 TB para archivo histórico) y por los **$100 USD/mes de créditos GCP** (Cloud SQL, Cloud Run Jobs, Vertex Sandbox, GCS y APIs multimodales `google-genai`), retirando gradualmente la dependencia de Azure y eliminando Docker/WASI local.
+2. **Persistencia 100 % en Google Cloud:** **Cloud SQL for PostgreSQL + `pgvector`** conectado mediante **Cloud SQL Python Connector + IAM Auth** (sin IPs `/32` manuales en firewall ni contraseñas estáticas), `psycopg_pool`, búsqueda híbrida `'simple' + 'spanish'` + HNSW RRF, más **Google Cloud Storage (`gs://`)** para artefactos calientes y **Google Drive (30 TB)** como bóveda histórica de respaldos y entregables.
+3. **Cómputo aislado 100 % en la nube de Google (CPU y GPU NVIDIA):** ningún código generado corre en el host ni en Docker local. Todo se enruta mediante `ExecutionBackend` hacia **Vertex AI Agent Engine Code Execution Sandbox**, **Cloud Run Jobs** (CPU y **GPU NVIDIA L4** serverless por segundo) o **Google Colab MCP** (GPUs **NVIDIA T4/L4/A100** y TPUs con las CCUs mensuales de Ultra).
+4. **Observabilidad real en tiempo real:** streaming desde el origen (`google-antigravity` SDK asíncrono / `Popen` incremental + *tail* de Cloud Logging y Colab → bus local `asyncio.Queue` + persistencia agrupada en `event_log` → SSE tipado estilo AG-UI con reconexión `Last-Event-ID`).
+5. **Frontera de confianza estricta y privilegio mínimo pre-exposición:** los modelos jamás reciben credenciales de GCP/Drive (`entorno_modelo` limpia `GOOGLE_*`, `GCLOUD_*`, `CLOUDSDK_*`, `GEMINI_API_KEY`, además de variables heredadas de BD/nube); se usa una Service Account dedicada por rol con alcance mínimo; *zero-tool canary* para cada versión de CLI; y rol SQL *append-only* (`INSERT, SELECT`, sin `UPDATE/DELETE`) sobre `event_log` y `captures`.
+6. **Determinismo confinado (*compilar → validar → ejecutar*):** el LLM propone artefactos tipados (`RuntimeSpec`, planes DAG, código/parches) y un motor determinista valida y ejecuta (`G0 → G1 → G2`). Los verificadores mecánicos (de código y de artefactos binarios/documentales) tienen poder de veto sin filtrar su fuente al modelo corrector, nada entra al estado autoritativo sin evidencia ejecutada y el replay se logra por *event sourcing* (nunca dependiendo de `temperature=0`).
+
+---
+
+## 1. Mapa de recursos del ecosistema Google asignados a OR27
+
+| Capa | Servicio / API adoptado | Ventaja frente al diseño anterior (SQLite / Azure ACI / parches locales) |
+|---|---|---|
+| **Inferencia y revisión cruzada** | **`google-antigravity` SDK** + **`agy 1.5.31`** (23 perfiles Ultra 20x: familias **Gemini 4** y **Claude 5.5**) + CLIs secundarios en reserva. | Streaming nativo de tokens/pensamiento, **dos familias independientes (Gemini vs. Claude) a costo $0 extra** y fin del bloqueo por versión `1.5.30` en `inventario/google.json`. |
+| **Embeddings y multimodalidad** | **`google-genai` SDK** (`gemini-embedding-001` / `Embedding 2`, **Imagen 3/4**, **Veo**, **Chirp 2/3** STT, PDF nativo y **Batch API -50 %**). | Elimina el pico local de 481 MiB RAM de `fastembed`/ONNX, el hack de PNG vía Codex y la carga CPU local de Whisper. |
+| **Base de datos y cola durable** | **Cloud SQL for PostgreSQL + `pgvector`** (`us-central1`) con **Cloud SQL Python Connector (IAM Auth)** y `psycopg_pool`. | Sin SQLite en OneDrive, sin abrir firewall IP `/32` residencial ni gestionar rotación de passwords estáticos. |
+| **Artefactos y bóveda 30 TB** | **Google Cloud Storage (`gs://`)** (Signed URLs V4 + SHA-256) + **Google Drive API v3 (30 TB)** + exportación opcional a Docs/Sheets/Slides. | Soporta entradas y salidas binarias reales (`.xlsx`, `.pdf`, `.png`, `.zip`, `.mp4`, datasets) y archivo histórico ilimitado en los 30 TB de Ultra. |
+| **Sandboxes CPU y GPU NVIDIA** | 1) **Vertex AI Agent Engine Sandbox** (Python stateful rápido)<br>2) **Cloud Run Jobs + Artifact Registry** (multi-runtime + **GPU NVIDIA L4**)<br>3) **Google Colab MCP** (`colaboratory.googleapis.com/mcp`, **A100/L4/T4/TPU**)<br>4) *Opcional:* **NVIDIA NIM API Catalog** para pruebas comparativas. | Arranque en segundos vs. ~60–90 s de ACI frío, capa *Always Free* en Cloud Run, sin tope artificial de 10 jobs/día y **acceso inmediato a GPUs NVIDIA** pese al `GPUS_ALL_REGIONS = 0` inicial de Compute Engine. |
+
+---
+
+## 2. Brechas actuales del código que este plan corrige (auditoría adversarial)
+
+1. **`agy 1.5.31` deshabilitado hoy:** `inventario/google.json` fija `"1.5.30"` y solo habilita 2 de los 23 perfiles, dejando fuera toda la cuota Google AI Ultra 20x.
+2. **Filtrado incompleto de entorno hacia modelos:** `app/seguridad_azure.py` (`entorno_modelo`) aún no purga `GOOGLE_*`, `GCLOUD_*`, `CLOUDSDK_*` ni `GEMINI_API_KEY` ( y dirige `CLOUDSDK_CONFIG` solo para Azure).
+3. **Falso tiempo real:** `app/proveedores.py`, `app/cli_principales.py` y `app/cli_adicionales.py` usan llamadas bloqueantes (`subprocess.run`/`communicate`) sin streaming, y los logs remotos solo se recogen al terminar.
+4. **Esquema PostgreSQL perfectible:** `app/almacen/schema_postgres.sql` usa solo `to_tsvector('spanish', ...)` (rompe búsqueda de código/`snake_case`), `BYTEA` en `memoria.consultas` y dimensión fija `384` de `fastembed` en vez de parametrizar `768` (MRL de `gemini-embedding-001`).
+5. **Cuello de botella en `app/contratos.py`:** prohíbe extensiones binarias/documentales (`.pdf`, `.xlsx`, `.docx`, `.pptx`, `.png`, `.zip`, `.mp4`), limita a 6 pasos / 24 archivos / 120 KB, impide editar una misma ruta en dos pasos y obliga a meter todo entregable dentro del JSON textual del LLM.
+6. **Verificación independiente atada a Python:** `app/verificacion.py` solo genera `unittest` para `.py` y en multi-ronda existe riesgo de *reward hacking* si se expone el código del verificador al corrector.
+7. **Seguridad HTTP local y UX rígida:** falta token anti-CSRF (`X-OR27-Token` + `Sec-Fetch-Site`) en `app/server.py`, y la UI obliga a elegir entre 5 modos excluyentes leyendo carpetas enteras en la RAM del navegador.
+
+---
+
+## 3. Plan de acción en 5 fases (secuencia optimizada sin retrabajo)
+
+### Fase 1 · Cierre de base, activación de `agy 1.5.31` Ultra 20x y blindaje de entorno GCP *(inmediata)*
+- Confirmar el refactor actual ya verificado (`app/turnos.py`, `app/informe.py`, prompts generalizados en `app/motor.py` y `app/verificacion.py`, `app/verificar_arne.py` 30/30 OK).
+- Corregir el sondeo local de readiness en `runner/python/ejecutar.py` con `ProxyHandler({})` y ajustar el timeout por suite en `app/ejecutar_pruebas.py` para dejar **14/14 suites en verde**.
+- Actualizar `inventario/google.json` a **`agy 1.5.31`** habilitando los perfiles verificados de **Google AI Ultra 20x** (`Gemini 4 Neon`, `Carbon`, `Helium`, `Hydrogen` y `Claude Sonnet/Opus 5.5` con sus familias respectivas para revisión independiente).
+- Ampliar el filtro `entorno_modelo` para purgar variables y sesiones de Google Cloud (`GOOGLE_*`, `GCLOUD_*`, `CLOUDSDK_*`, `GEMINI_API_KEY`, redirigiendo `CLOUDSDK_CONFIG` a un directorio temporal vacío en cada invocación de CLI).
+
+### Fase 2 · Persistencia en Cloud SQL (`pgvector`), GCS + Drive 30 TB, contrato de eventos y cola durable
+- **Aprovisionamiento seguro en `or27-lab-2026` (`us-central1`):**
+  - Habilitar APIs base (`sqladmin`, `run`, `artifactregistry`, `cloudbuild`, `storage`, `aiplatform`, `speech`, `drive`) y crear Service Accounts separadas de privilegio mínimo (plano de control OR27 vs. ejecución de contenedores sin permisos sobre GCP). Credencial local cifrada con DPAPI fuera de OneDrive.
+  - Aprovisionar **Cloud SQL for PostgreSQL + `pgvector`** conectado vía **Cloud SQL Python Connector (IAM Auth)** y bucket privado en **Google Cloud Storage (`gs://`)** con ciclo de vida automático, más integración opcional con **Google Drive API (30 TB)** para respaldos comprimidos diarios y archivo histórico.
+- **Esquema SQL endurecido y embeddings en nube:**
+  - Actualizar `app/almacen/schema_postgres.sql`: FTS híbrido `'simple'` (código/símbolos/rutas) + `'spanish'` (prosa), columnas vectoriales `vector(768)` para **`gemini-embedding-001`** (con caché en `memoria.consultas` y Batch API para indexación masiva, retirando el pico de RAM local de ONNX), y rol SQL de runtime donde `event_log` y `captures` sean estrictamente *append-only* (`INSERT, SELECT`, sin `UPDATE` ni `DELETE`).
+  - Implementar `app/almacen/` con `psycopg_pool`, reconexión automática y *spool* local breve ante cortes de red.
+- **Contrato único `OR27Event` (estilo AG-UI), bus local y cola durable:**
+  - Definir el esquema tipado de eventos (`seq` monótono, `trace_id`, `parent_event_id`, ciclo de vida, pasos, sub-estados de sandbox GCP/Colab, chunks de consola, `STATE_DELTA`, gates y costes).
+  - Implementar **fan-out local en memoria (`asyncio.Queue`)** (latencia 0 ms hacia UI) con persistencia agrupada (batching de logs cada 500 ms / 4 KB; inmediata en cambios de estado/gates) hacia `event_log`.
+  - Crear tabla **`jobs`** con `lease_until`, *heartbeat*, reintentos con *backoff*, **cancelación real** y manifiesto completo por llamada para replay por registro (con degradación limpia ante parámetros obsoletos como `temperature`).
+
+### Fase 3 · Ejecución 100 % Google Multi-Runtime (CPU + GPU NVIDIA), doble canal de artefactos y compuertas `G0 → G1 → G2`
+- **Doble canal de artefactos y evolución de `app/contratos.py`:**
+  - *Canal Agente (código, scripts, configs, Markdown):* soportar planes DAG amplios, ediciones/parches verificados y múltiples pasos ordenados sobre una misma ruta.
+  - *Canal Sandbox (`/input` ↔ `/output` en GCS + archivado en Drive 30 TB):* admitir adjuntos generales (`.pdf`, `.xlsx`, `.csv`, `.zip`, imágenes, audio, video, repositorios) montados/descargados en solo lectura en `/input`, y recolectar cualquier artefacto producido en `/output` directo a **GCS** con validación de SHA-256, MIME y cuotas (sin pasar binarios por el JSON del LLM).
+- **`ExecutionBackend` en Google (3 carriles automáticos, retiro de Docker local, WASI y Azure ACI):**
+  1. *Carril rápido con estado (`Vertex AI Agent Engine Sandbox`):* ejecución Python stateful inmediata para cálculos, exploración tabular y verificaciones cortas.
+  2. *Carril contenedores generales (`Cloud Run Jobs` + `Artifact Registry` + `Cloud Build`):* imágenes multi-runtime por digest inmutable (Python 3.13 + ciencia de datos/Office/PDF, Node.js/TypeScript, Shell/FFmpeg/Pandoc/SQL), caché de dependencias en GCS indexada por hash del lockfile, ejecución paralela por `job_id`, VPC/egress restringido por defecto y perfil opcional con **GPU NVIDIA L4 (24 GB VRAM)** serverless por segundo.
+  3. *Carril GPU pesada / ML (`Google Colab MCP` `colaboratory.googleapis.com/mcp`):* asignación programática de runtimes **NVIDIA T4/L4/A100 o TPU** consumiendo las CCUs mensuales de Ultra 20x para entrenamientos, cargas CUDA pesadas o procesamiento largo en segundo plano.
+- **Capacidades multimodales nativas vía `google-genai`:** migrar generación de imagen/video a **Imagen 3/4 / Veo** y transcripción/análisis de audio a **Chirp 2/3 / Gemini Audio** (conservando FFmpeg en Cloud Run cuando se requiera edición física de medios).
+- **Streaming real desde las fuentes y endurecimiento de adaptadores:**
+  - Integrar **`google-antigravity` SDK** / `agy --output-format stream-json` y lectura incremental `Popen` en CLIs secundarios hacia el bus `OR27Event`, con terminación inmediata del árbol de procesos (`taskkill /T /F`) y cancelación de ejecuciones Cloud Run / Colab al cancelar.
+  - Hacer *tail* incremental de **Cloud Logging** cada 2 s mientras corre un Cloud Run Job.
+  - Incorporar *zero-tool canary* en `inventario/comprobar.py` y bloquear paso de prompts sensibles por línea de comandos.
+- **Compuertas deterministas `G0 → G1 → G2` y verificadores universales con veto:**
+  - **G0 (pre-LLM):** validación de completitud, tamaños, cuotas y PII/privacidad básica; abstención temprana si faltan datos obligatorios.
+  - **G1 (post-plan):** validación de `RuntimeSpec` y DAG con asignación de privilegio mínimo antes de leer datos externos y errores estructurados legibles por máquina.
+  - **G2 (compuerta de evidencia e inspectores de artefactos):** separación estricta *propuesto vs. ejecutado*; extender `app/verificacion.py` para ejecutar en Cloud Run / Vertex Sandbox tanto suites de código (Python/Node/SQL/Shell) como **inspectores deterministas de artefactos en `/output`** (`.xlsx` sin errores de fórmula, `.pdf` con páginas/texto válidos, esquemas `.csv`/`.json`, dimensiones `.png`/`.mp4`, ausencia de placeholders), sin exponer jamás el código del verificador independiente al modelo corrector.
+
+### Fase 4 · UI/UX moderna con componedor universal y streaming en tiempo real (AG-UI + SSE)
+- **Seguridad HTTP local y streaming SSE:**
+  - Proteger mutaciones y streams en `app/server.py` con token anti-CSRF de sesión local (`X-OR27-Token`) y validación `Sec-Fetch-Site: same-origin`.
+  - Exponer `GET /api/tareas/{id}/stream` (SSE) conectado al bus en memoria + replay desde Cloud SQL vía `Last-Event-ID` (*subscribe-before-replay*).
+- **Componedor universal (fin de los 5 modos rígidos):**
+  - Unificar la entrada en `app/index.html` y `app/ui.js` en una sola caja moderna con *drag & drop* y subida `multipart/form-data` en streaming directo a staging/GCS (código, `.zip`, `.pdf`, `.xlsx`, `.csv`, imágenes, audio, video), donde OR27 selecciona automáticamente el carril de ejecución (Vertex Sandbox, Cloud Run CPU/L4, Colab GPU o multimodal `google-genai`) con overrides avanzados opcionales.
+- **Workspace de ejecución en vivo:**
+  - **Barra de progreso y estado Cloud en tiempo real:** etapa exacta (*encolado → asignando sandbox/Cloud Run/Colab GPU → instalando deps → ejecutando → verificando artefactos → guardando en GCS/Drive → limpio*), temporizador en vivo y botón **Cancelar** (*kill-switch* real).
+  - **Consola unificada con pestañas:** `Timeline` (árbol de pasos y pensamientos), `Logs Cloud` (stream en vivo de Cloud Run / Vertex / Colab), `Archivos, Artefactos y Diffs` (comparador entre rondas/turnos + vista previa/descarga desde GCS y botón *"Guardar en mi Google Drive 30 TB / Abrir como Google Sheet o Doc"*) y `Pruebas y Verificación`.
+  - **Telemetría fija y supervisión selectiva (*gates vs. señales*):** modelo activo, cuota Ultra 20x restante (`agy usage`), consumo estimado de créditos GCP/CCUs Colab, incertidumbre/acuerdo de revisión, diferenciando señales informativas de tarjetas inline bloqueantes de aprobación humana (solo en acciones irreversibles, egress de red externo o alto consumo de GPU).
+
+### Fase 5 · Orquestación autónoma general, políticas y observabilidad
+- Sustituir el límite de 1 ronda en `app/motor.py` por un **bucle agéntico acotado por presupuesto** (iteraciones, tiempo, créditos GCP y CCUs Colab) con **detección determinista de bucles y no-convergencia** (hashes repetidos de error/estado y firmas repetidas de acciones).
+- Añadir un **verificador de respuesta final** que contraste lo que el agente afirma haber hecho contra el `event_log` y los artefactos reales verificados por SHA-256 en GCS antes de cerrar la tarea.
+- Tratar **`INCIERTO` / *abstenido*** como salida legítima de primera clase con motivo estructurado; ignorar la confianza autodeclarada del modelo y, en decisiones frontera o de alto impacto, ejecutar **2–3 evaluaciones de familias distintas** (p. ej. **Gemini 4 Carbon** vs. **Claude Opus 5.5**, ambos dentro de Ultra 20x) midiendo su desacuerdo (entropía **H**) para escalar a regla o humano cuando `H` sea alto.
+- Desacoplar flujos específicos (`informe.json`, `audio`, `imagen/video`, `web`, `datos/GPU`) como **estrategias/plugins** fuera del núcleo, manteniendo la topología **planificador → ejecutor → verificador independiente**.
+- Instrumentar **política de capacidades por tarea** (*egress allowlist*, cuotas de disco/tiempo/GPU) y trazas **OpenTelemetry GenAI** exportables a Cloud Trace / BigQuery con panel de salud (tasas de éxito, latencia, cuotas Ultra y saldo de créditos GCP).
+
+---
+
+## 4. GitHub, CI/CD y evaluación de confiabilidad (`armando-sanchez-robles/or27`)
+
+- **Flujo de versionamiento:** ramas/commits y PRs por fase o hito hacia `main`, con *tags* semánticos (`v4.1.0`, `v5.0.0`, etc.) al cerrar cada fase.
+- **GitHub Actions (CI offline e inyección de fallas):** en cada push y PR, ejecutar las suites offline (`app.ejecutar_pruebas`), pruebas de caos/fallas inyectadas simuladas en `Selector`, bus SSE y runners (timeouts, `429`, corte de red Cloud SQL, JSON parcial, cambio de esquema), validación de UI (`node --check app/ui.js`), linting (`ruff`) y controles de seguridad (secret scanning y Dependabot).
+- **GitHub → Google Artifact Registry (CD de runners):** compilar y publicar por digest inmutable en **Artifact Registry (`or27-lab-2026`)** las imágenes multi-runtime de `runner/` cuando cambien, autenticando mediante **Workload Identity Federation (OIDC)** sin guardar llaves JSON en GitHub.
+- **Evaluación periódica de confiabilidad (opt-in):** etiquetar fallas con la taxonomía **MAST**, medir **`pass^k`** (k=3–5, aprovechando cuota Ultra 20x y Gemini Batch API al -50 %) por estado final verificable además de `pass@1`, coste/latencia, tasa de falsos positivos de `G0–G2` y regresión ante cambios de versión de modelo/CLI.
+
+---
+
+## 5. Alcance deliberado: qué descartamos explícitamente y por qué
+
+Con base en `investigaciones/agentes-ia-confiables-produccion.md`, `investigaciones/inteligencia-artificial-deterministica.md`, la auditoría del código y el *discovery* de Google:
+
+1. **Docker local, WASI local y doble nube permanente con Azure:** Docker/WASI local quedan descartados; los módulos de Azure se conservan temporalmente solo para referencia/migración de respaldo hasta activar Cloud SQL + Cloud Run en Fase 2–3, evitando pagar infraestructura duplicada fuera de los créditos incluidos en Google AI Ultra.
+2. **Usar Google Drive (30 TB) como base de datos o sistema de archivos en caliente de contenedores:** Drive API tiene latencia y límites de rate-limit propios de almacenamiento documental; se usa **Cloud SQL + GCS** para operación en caliente y **Google Drive 30 TB** para archivo histórico, respaldos y entregables de usuario.
+3. **Inferencia determinista bit a bit autoalojada** (*batch invariance*, *CoRun*, *TBIK*, FP32): inviable sobre modelos frontier alojados; la reproducibilidad y auditoría se garantizan mediante *event sourcing* inmutable y replay por registro.
+4. **Guardrails aprendidos (*DreamGuard*, *safety games*), apilamiento de filtros de texto y debate entre pares sin verificador:** degradan utilidad y exactitud; se mantiene **planificador → ejecutor → verificador independiente con veto mecánico (`G0–G2`)** y defensa en infraestructura.
+5. **Muestreo masivo (`k=8`) en cada tarea interactiva:** innecesario en operación normal; `k=2–3` se aplica selectivamente en decisiones frontera (aprovechando Gemini 4 + Claude 5.5 en Ultra 20x) y `pass^k` en evaluaciones periódicas.

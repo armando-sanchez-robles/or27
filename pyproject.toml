@@ -1,0 +1,23 @@
+[project]
+name = "or27"
+version = "4.1.0"
+description = "Orquestador local multi-modelo con verificación independiente y ejecución aislada."
+requires-python = ">=3.13"
+
+[tool.or27]
+suites_offline = [
+    "inventario/comprobar.py",
+    "app.verificar",
+    "app.verificar_v3",
+    "app.verificar_v4",
+    "app.verificar_audio",
+    "app.verificar_memoria",
+    "app.verificar_arne",
+    "app.verificar_azure",
+    "app.verificar_ejecucion_contratos",
+    "app.verificar_runner",
+    "app.verificar_resolver",
+    "app.verificar_build",
+    "app.verificar_evidencias",
+    "evaluacion.verificar_azure",
+]

@@ -152,12 +152,9 @@ def generar(t, selector):
 Entrega exactamente or27_verificacion.py con unittest y biblioteca estándar. Prueba solo la API pública descrita por la petición y las interfaces.
 Las pruebas anteriores se conservan en módulos separados y se ejecutarán junto con este archivo: no las reescribas ni repitas sus nombres.
 Cubre los requisitos nuevos y su composición con el comportamiento heredado, incluidos tipos, límites y no regresión cuando correspondan. No inventes requisitos ni uses oráculos de evaluación.
-Cuando el contrato no fije el tipo de un identificador, incluye variantes textuales y enteras en vez de asumir una restricción que no fue solicitada.
-Si deben crearse subcarpetas, prueba también una base y padres que todavía no existen; no crees previamente la base en setUp ni exijas esa precondición.
+Cuando el contrato no fije un tipo o precondición (por ejemplo, rutas padre existentes), contempla las variantes válidas sin asumir restricciones no solicitadas.
 Cuando añadas o cambies una consulta SQL o una migración, ejecuta la API pública sobre una base migrada con filas de la versión anterior. Comprueba que los alias y columnas existen, que las filas legadas participan en agregaciones y que la consulta respeta orden y paginación.
-En composiciones monetarias, respeta el orden de las funciones públicas: obtén primero el total con impuestos y aplica después el descuento a ese total, sin sustituirlo por una fórmula con otro orden.
-Si hay crear y eliminar sin prohibición de reutilización, prueba eliminar y volver a crear el mismo ID; la unicidad se exige entre registros vigentes, no como restricción histórica permanente.
-En totales_por_cliente comprueba que cada elemento sea un par (cliente, total), sin campos auxiliares, además de la agregación, orden y paginación.
+Respeta el orden de operaciones, la unicidad entre registros vigentes (salvo prohibición explícita de reutilización) y la estructura pública de retorno exacta definida por el contrato, sin campos auxiliares no solicitados.
 Las pruebas deben ser deterministas, independientes entre sí y no requerir red ni archivos fuera de temporales. Cada prueba cita los identificadores R de sus criterios en su docstring.
 No incluyas la implementación ni datos concretos de oráculos ocultos. Devuelve solo el archivo de pruebas nuevas.""" + (
             "\nEl runner ya habrá arrancado la aplicación antes de ejecutar esta suite. Usa OR27_BASE_URL para las "
@@ -196,11 +193,9 @@ def reparar(t, selector, resultado, juicio):
     prompt = motor.instruccion("""Corrige únicamente las expectativas inválidas de esta suite unittest y devuélvela completa.
 El revisor del producto propuso APROBADO pese a sus fallos. Usa el contrato original para decidir qué expectativas sobran.
 Conserva exactamente los nombres de todas las pruebas y toda comprobación contractual válida; no elimines ni debilites casos para obtener un éxito.
-Cuando el identificador no tenga tipo fijado, conserva variantes textuales y enteras. No confundas «no se exige un tipo» con «se prohíben otros tipos».
-Si se crean subcarpetas, conserva o añade el caso con base y padres inexistentes. No cambies la implementación del producto.
+Cuando el contrato no fije un tipo o precondición (por ejemplo, rutas padre existentes), conserva las variantes válidas sin asumir restricciones no solicitadas. No cambies la implementación del producto.
 Corrige errores de la propia suite, como llamar propiedades como métodos, construir datos inválidos antes de ejercitar la API o medir PRAGMA en una conexión distinta.
-En composiciones monetarias, conserva el orden total con impuestos y después descuento. No impongas una fórmula distinta ni restricciones históricas de IDs eliminados que el contrato no fija.
-En totales_por_cliente exige pares (cliente, total), sin campos auxiliares en la estructura de retorno.
+Respeta el orden de operaciones, la unicidad entre registros vigentes y la estructura pública de retorno exacta definida por el contrato, sin campos auxiliares no solicitados.
 Devuelve exactamente or27_verificacion.py, con biblioteca estándar y pruebas deterministas.""" + (
             "\nSi la aplicación web usa el contrato build-v1, conserva el arranque controlado por el runner: "
             "usa OR27_BASE_URL y OR27_DB_PATH, sin lanzar ni detener el servidor desde la suite."

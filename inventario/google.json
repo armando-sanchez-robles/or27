@@ -2,7 +2,7 @@
   {
     "id": "agy",
     "nombre": "Antigravity CLI",
-    "version": "1.5.30",
+    "version": "1.5.31",
     "comando": "agy",
     "capacidades": [
       "texto",
@@ -22,193 +22,232 @@
       "plugins",
       "consulta de cuota"
     ],
-    "limites": "No está en el PATH heredado. Buscar %LOCALAPPDATA%\\agy\\bin\\agy.exe. Solo texto por stdin NDJSON. Leer result.structured_output y exigir SUCCESS. Las pruebas no validan gestión de proyectos, tarifas o multimedia.",
+    "limites": "No está en el PATH heredado. Buscar %LOCALAPPDATA%\\agy\\bin\\agy.exe. Solo texto por stdin NDJSON. Leer result.structured_output y exigir SUCCESS. Cuota Google AI Ultra 20x compartida por familia (Gemini / Claude).",
     "modelos": [
       {
         "id": "gemini-4-neon-low",
         "esquema": true,
         "familia": "gemini",
-        "prioridad": {"plan": 2, "revision": 2, "complejo": 3},
+        "prioridad": {"plan": 2, "revision": 2, "complejo": 3, "codigo": 3},
         "estado": "json_verificado",
         "esfuerzo": "low",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Planificación o revisión. La API del modelo admite audio, imagen y video. La entrada NDJSON probada solo admite texto."
+        "modalidades": ["texto"],
+        "notas": "Planificación, código o revisión independiente (familia Gemini)."
       },
       {
         "id": "gemini-4-neon-medium",
-        "estado": "texto_previo",
+        "esquema": true,
+        "familia": "gemini",
+        "prioridad": {},
+        "estado": "reserva_esquema",
         "esfuerzo": "medium",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Planificación o revisión. La API del modelo admite audio, imagen y video. La entrada NDJSON probada solo admite texto."
+        "modalidades": ["texto"],
+        "notas": "Reserva seleccionable con esfuerzo medio."
       },
       {
         "id": "gemini-4-neon-high",
-        "estado": "texto_previo",
+        "esquema": true,
+        "familia": "gemini",
+        "prioridad": {},
+        "estado": "reserva_esquema",
         "esfuerzo": "high",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Planificación o revisión. La API del modelo admite audio, imagen y video. La entrada NDJSON probada solo admite texto."
+        "modalidades": ["texto"],
+        "notas": "Reserva seleccionable con esfuerzo alto."
       },
       {
         "id": "gemini-4-neon-xhigh",
-        "estado": "texto_previo",
+        "esquema": true,
+        "familia": "gemini",
+        "prioridad": {},
+        "estado": "reserva_esquema",
         "esfuerzo": "xhigh",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Planificación o revisión. La API del modelo admite audio, imagen y video. La entrada NDJSON probada solo admite texto."
+        "modalidades": ["texto"],
+        "notas": "Reserva seleccionable con esfuerzo máximo."
       },
       {
         "id": "gemini-4-carbon-low",
-        "estado": "texto_previo",
+        "esquema": true,
+        "familia": "gemini",
+        "prioridad": {"complejo": 2, "revision": 2, "plan": 2},
+        "estado": "json_verificado",
         "esfuerzo": "low",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Análisis complejo. Escalar bajo una razón concreta."
+        "modalidades": ["texto"],
+        "notas": "Razonamiento profundo, corrección compleja y revisión independiente."
       },
       {
         "id": "gemini-4-carbon-medium",
-        "estado": "texto_previo",
+        "esquema": true,
+        "familia": "gemini",
+        "prioridad": {},
+        "estado": "reserva_esquema",
         "esfuerzo": "medium",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Análisis complejo. Escalar bajo una razón concreta."
+        "modalidades": ["texto"],
+        "notas": "Reserva seleccionable para análisis complejo."
       },
       {
         "id": "gemini-4-carbon-high",
-        "estado": "texto_previo",
+        "esquema": true,
+        "familia": "gemini",
+        "prioridad": {},
+        "estado": "reserva_esquema",
         "esfuerzo": "high",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Análisis complejo. Escalar bajo una razón concreta."
+        "modalidades": ["texto"],
+        "notas": "Reserva seleccionable para máxima profundidad de razonamiento."
+      },
+      {
+        "id": "gemini-helium-low",
+        "esquema": true,
+        "familia": "gemini",
+        "prioridad": {"codigo": 2, "texto": 2, "revision": 3},
+        "estado": "json_verificado",
+        "esfuerzo": "low",
+        "modalidades": ["texto"],
+        "notas": "Generación ágil de código y redacción estructurada."
+      },
+      {
+        "id": "gemini-helium-medium",
+        "esquema": true,
+        "familia": "gemini",
+        "prioridad": {},
+        "estado": "reserva_esquema",
+        "esfuerzo": "medium",
+        "modalidades": ["texto"],
+        "notas": "Reserva seleccionable de Gemini Helium."
+      },
+      {
+        "id": "gemini-helium-high",
+        "esquema": true,
+        "familia": "gemini",
+        "prioridad": {},
+        "estado": "reserva_esquema",
+        "esfuerzo": "high",
+        "modalidades": ["texto"],
+        "notas": "Reserva seleccionable de Gemini Helium."
+      },
+      {
+        "id": "gemini-helium-xhigh",
+        "esquema": true,
+        "familia": "gemini",
+        "prioridad": {},
+        "estado": "reserva_esquema",
+        "esfuerzo": "xhigh",
+        "modalidades": ["texto"],
+        "notas": "Reserva seleccionable de Gemini Helium."
       },
       {
         "id": "gemini-4-hydrogen-low",
         "esquema": true,
         "familia": "gemini",
-        "prioridad": {"texto": 3, "revision": 3, "plan": 3, "codigo": 5},
+        "prioridad": {"texto": 3, "revision": 3, "plan": 3, "codigo": 4},
         "estado": "json_verificado",
         "esfuerzo": "low",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Tareas breves, edición y mantenimiento."
+        "modalidades": ["texto"],
+        "notas": "Tareas breves, edición rápida y mantenimiento."
       },
       {
         "id": "gemini-4-hydrogen-medium",
-        "estado": "texto_previo",
+        "esquema": true,
+        "familia": "gemini",
+        "prioridad": {},
+        "estado": "reserva_esquema",
         "esfuerzo": "medium",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Tareas breves, edición y mantenimiento."
+        "modalidades": ["texto"],
+        "notas": "Reserva seleccionable de Gemini Hydrogen."
       },
       {
         "id": "gemini-4-hydrogen-high",
-        "estado": "texto_previo",
+        "esquema": true,
+        "familia": "gemini",
+        "prioridad": {},
+        "estado": "reserva_esquema",
         "esfuerzo": "high",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Tareas breves, edición y mantenimiento."
+        "modalidades": ["texto"],
+        "notas": "Reserva seleccionable de Gemini Hydrogen."
       },
       {
         "id": "gemini-4-hydrogen-xhigh",
-        "estado": "texto_previo",
+        "esquema": true,
+        "familia": "gemini",
+        "prioridad": {},
+        "estado": "reserva_esquema",
         "esfuerzo": "xhigh",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Tareas breves, edición y mantenimiento."
+        "modalidades": ["texto"],
+        "notas": "Reserva seleccionable de Gemini Hydrogen."
       },
       {
         "id": "claude-opus-5-5-low",
-        "estado": "texto_previo",
+        "esquema": true,
+        "familia": "claude",
+        "prioridad": {"complejo": 2, "revision": 3},
+        "estado": "json_verificado",
         "esfuerzo": "low",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Acceso por Antigravity, con cuota y configuración propias."
+        "modalidades": ["texto"],
+        "notas": "Claude Opus 5.5 vía cuota Google AI Ultra 20x (identidad de familia claude preservada)."
       },
       {
         "id": "claude-opus-5-5-medium",
-        "estado": "texto_previo",
+        "esquema": true,
+        "familia": "claude",
+        "prioridad": {},
+        "estado": "reserva_esquema",
         "esfuerzo": "medium",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Acceso por Antigravity, con cuota y configuración propias."
+        "modalidades": ["texto"],
+        "notas": "Reserva seleccionable de Claude Opus 5.5."
       },
       {
         "id": "claude-opus-5-5-high",
-        "estado": "texto_previo",
+        "esquema": true,
+        "familia": "claude",
+        "prioridad": {},
+        "estado": "reserva_esquema",
         "esfuerzo": "high",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Acceso por Antigravity, con cuota y configuración propias."
+        "modalidades": ["texto"],
+        "notas": "Reserva seleccionable de Claude Opus 5.5."
       },
       {
         "id": "claude-sonnet-5-5-low",
-        "estado": "texto_previo",
+        "esquema": true,
+        "familia": "claude",
+        "prioridad": {"plan": 2, "codigo": 2, "revision": 2, "complejo": 3},
+        "estado": "json_verificado",
         "esfuerzo": "low",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Acceso por Antigravity, con cuota y configuración propias."
+        "modalidades": ["texto"],
+        "notas": "Claude Sonnet 5.5 vía cuota Google AI Ultra 20x (identidad de familia claude preservada)."
       },
       {
         "id": "claude-sonnet-5-5-medium",
-        "estado": "texto_previo",
+        "esquema": true,
+        "familia": "claude",
+        "prioridad": {},
+        "estado": "reserva_esquema",
         "esfuerzo": "medium",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Acceso por Antigravity, con cuota y configuración propias."
+        "modalidades": ["texto"],
+        "notas": "Reserva seleccionable de Claude Sonnet 5.5."
       },
       {
         "id": "claude-sonnet-5-5-high",
-        "estado": "texto_previo",
+        "esquema": true,
+        "familia": "claude",
+        "prioridad": {},
+        "estado": "reserva_esquema",
         "esfuerzo": "high",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Acceso por Antigravity, con cuota y configuración propias."
+        "modalidades": ["texto"],
+        "notas": "Reserva seleccionable de Claude Sonnet 5.5."
       },
       {
         "id": "gemini-pro-orchestrator-neon",
         "estado": "texto_previo",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Planificador Neon. La delegación interna no se comprobó. Sin --effort global."
+        "modalidades": ["texto"],
+        "notas": "Planificador Neon gestionado por Antigravity. Sin validación de esquema de un solo turno."
       },
       {
         "id": "gemini-pro-orchestrator",
         "estado": "texto_previo",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Planificador Carbon. La delegación interna no se comprobó. Sin --effort global."
-      },
-      {
-        "id": "gemini-pro-orchestrator-argon",
-        "estado": "texto_previo",
-        "modalidades": [
-          "texto"
-        ],
-        "notas": "Planificador Argon. La delegación interna no se comprobó. Sin --effort global."
+        "modalidades": ["texto"],
+        "notas": "Planificador Carbon gestionado por Antigravity. Sin validación de esquema de un solo turno."
       }
     ],
-    "prueba": "20 variantes listadas por agy models y con HOLA previo. Hydrogen Low y Neon Low validados en esta revisión con stdin NDJSON, JSON Schema y permisos restringidos. El texto libre de response duplicó el JSON."
+    "prueba": "23 variantes listadas por agy 1.5.31 (Google AI Ultra 20x). Seis cabezas de serie (Neon, Carbon, Helium, Hydrogen, Claude Sonnet 5.5 y Claude Opus 5.5) verificadas el 2026-12-21 con stdin NDJSON, UTF-8 con tildes, JSON Schema estricto, denegación de herramientas y entorno GCP/Azure aislado."
   },
   {
     "id": "gemini",

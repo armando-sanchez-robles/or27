@@ -1,10 +1,10 @@
 # Google en OR27
 
-Revisión local del 13 de diciembre de 2026 en Windows. [Catálogo para el selector](google.json) · [Inventario previo](../Revision_CLI_y_modelos_IA_2026-12-13.md).
+Revisión local actualizada el 21 de diciembre de 2026 en Windows (suscripción Google AI Ultra 20x). [Catálogo para el selector](google.json) · [Inventario previo](../Revision_CLI_y_modelos_IA_2026-12-13.md).
 
 La instalación de Antigravity sí pudo generar datos estructurados. La sesión personal de Gemini CLI devolvió un rechazo del proveedor antes de seleccionar modelo. Las dos herramientas requieren adaptadores y controles de disponibilidad separados.
 
-## Antigravity CLI 1.5.30
+## Antigravity CLI 1.5.31
 
 El ejecutable de consola está en `%LOCALAPPDATA%\agy\bin\agy.exe`. El PATH persistente de usuario incluye su directorio, pero el proceso de esta sesión no lo heredó. Conviene resolver primero `agy` y después la ruta conocida. `antigravity-ide.cmd` corresponde al editor.
 
@@ -16,18 +16,18 @@ El ejecutable de consola está en `%LOCALAPPDATA%\agy\bin\agy.exe`. El PATH pers
 
 ### Catálogo real de la cuenta
 
-El comando `models` devolvió 20 selecciones. Cada variante obtuvo una respuesta corta en la revisión previa. Esta vez comprobamos el flujo de datos estructurados para dos de ellas. En la tabla, cada sufijo se agrega al prefijo de su fila.
+El comando `models` devolvió 23 selecciones en `agy 1.5.31`. Las seis cabezas de serie (`gemini-4-neon-low`, `gemini-4-carbon-low`, `gemini-helium-low`, `gemini-4-hydrogen-low`, `claude-sonnet-5-5-low` y `claude-opus-5-5-low`) superaron la verificación de esquema JSON estricto por NDJSON con UTF-8 y tildes, denegación explícita de herramientas y aislamiento de `CLOUDSDK_CONFIG`/`AZURE_CONFIG_DIR`; sus niveles de esfuerzo superiores quedan habilitados en reserva seleccionable.
 
 | Modelo o modo | Prefijo o identificador | Sufijos de esfuerzo | Uso inicial sugerido |
 |---|---|---|---|
-| Gemini 4 Hydrogen | `gemini-4-hydrogen-` | low, medium, high, xhigh | Redacción, cambios acotados, mantenimiento. Low pasó la prueba con esquema. |
-| Gemini 4 Neon | `gemini-4-neon-` | low, medium, high, xhigh | Planificación o revisión. Low también pasó la prueba con esquema. |
-| Gemini 4 Carbon | `gemini-4-carbon-` | low, medium, high | Evaluar en trabajos de razonamiento prolongado. |
-| Claude Sonnet 5.5 | `claude-sonnet-5-5-` | low, medium, high | Planificar o programar. Conservar su identidad Claude para decidir quién revisa. |
-| Claude Opus 5.5 | `claude-opus-5-5-` | low, medium, high | Escalar ante problemas complejos. |
+| Gemini 4 Hydrogen | `gemini-4-hydrogen-` | low, medium, high, xhigh | Redacción, cambios acotados, mantenimiento (`low` activo, resto en reserva). |
+| Gemini Helium | `gemini-helium-` | low, medium, high, xhigh | Generación ágil de código y texto (`low` activo, resto en reserva). |
+| Gemini 4 Neon | `gemini-4-neon-` | low, medium, high, xhigh | Planificación, código o revisión (`low` activo, resto en reserva). |
+| Gemini 4 Carbon | `gemini-4-carbon-` | low, medium, high | Razonamiento profundo, corrección compleja y revisión (`low` activo, resto en reserva). |
+| Claude Sonnet 5.5 | `claude-sonnet-5-5-` | low, medium, high | Planificar, programar o revisar (`familia: claude` preservada; `low` activo, resto en reserva). |
+| Claude Opus 5.5 | `claude-opus-5-5-` | low, medium, high | Tareas complejas y revisión (`familia: claude` preservada; `low` activo, resto en reserva). |
 | Orchestrator Neon | `gemini-pro-orchestrator-neon` | Integrado | Coordinación gestionada por Google. |
 | Orchestrator Carbon | `gemini-pro-orchestrator` | Integrado | Coordinación gestionada por Google. |
-| Orchestrator Argon | `gemini-pro-orchestrator-argon` | Integrado | Coordinación gestionada por Google. |
 
 La ayuda de `--effort` también admite `none` y `max` en general. La cuenta no mostró esos niveles como selecciones independientes. Usar cada identificador completo tal como lo devuelve `agy models` evita mezclar niveles. Las variantes Orchestrator gestionan por separado el esfuerzo del planificador y del ejecutor desde `/model`. La respuesta a un saludo no comprueba delegación, trazabilidad ni coste por paso. Véase [selección de modelos y Orchestrator](https://antigravity.google/docs/models/?app=antigravity).
 

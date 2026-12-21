@@ -106,7 +106,30 @@ class PruebasAzure(unittest.TestCase):
                      and k != "AZURE_CONFIG_DIR"]
         self.assertEqual(heredadas, [])
         self.assertEqual(entorno["AZURE_CONFIG_DIR"], str(self.base / "azure-vacia"))
+        self.assertEqual(entorno["CLOUDSDK_CONFIG"], str(self.base / "azure-vacia"))
         self.assertEqual(list((self.base / "azure-vacia").iterdir()), [])
+
+    def test_entorno_del_modelo_no_hereda_gcp_ni_db(self):
+        entorno = entorno_modelo({
+            "PATH": "conservado",
+            "GOOGLE_APPLICATION_CREDENTIALS": "C:/secreto/sa.json",
+            "GOOGLE_CLOUD_PROJECT": "or27-lab-2026",
+            "GOOGLE_API_KEY": "clave-api",
+            "GEMINI_API_KEY": "clave-gemini",
+            "GCLOUD_PROJECT": "or27-lab-2026",
+            "CLOUDSDK_CORE_ACCOUNT": "armandoenlared@gmail.com",
+            "VERTEX_LOCATION": "us-central1",
+            "OR27_GCP_BUCKET": "gs://privado",
+            "PGPASSWORD": "pg-secret",
+            "DATABASE_URL": "postgresql://secreto",
+            "OR27_DB_DSN": "postgresql://dsn",
+        }, self.base / "cloud-vacia")
+        self.assertEqual(entorno["PATH"], "conservado")
+        prohibidas = ("GOOGLE_", "GCLOUD_", "GEMINI_API_KEY", "VERTEX_", "OR27_GCP_", "PG", "DATABASE_URL", "OR27_DB_")
+        heredadas = [k for k in entorno if k.startswith(prohibidas)]
+        self.assertEqual(heredadas, [])
+        self.assertEqual(entorno["CLOUDSDK_CONFIG"], str(self.base / "cloud-vacia"))
+        self.assertNotIn("CLOUDSDK_CORE_ACCOUNT", entorno)
 
     def test_adaptador_invoca_con_entorno_filtrado(self):
         ruta = proveedores.RUTAS["claude:sonnet"]

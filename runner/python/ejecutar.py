@@ -121,9 +121,13 @@ def iniciar_servidor(workspace, python, salida, puerto=None):
     base_datos = Path(temporal.name) / "catalogo.sqlite3"
     base_url = f"http://127.0.0.1:{puerto}"
     entorno = os.environ.copy()
+    for clave in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        entorno.pop(clave, None)
     entorno.update({"HOST": "127.0.0.1", "PORT": str(puerto), "DB_PATH": str(base_datos),
                     "OR27_BASE_URL": base_url, "OR27_DB_PATH": str(base_datos),
+                    "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
                     "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     proceso = None
     try:
         with (Path(salida) / "servidor.log").open("w", encoding="utf-8") as log:
@@ -139,7 +143,7 @@ def iniciar_servidor(workspace, python, salida, puerto=None):
                     f"El servidor terminó con código {codigo} antes de aceptar conexiones en {base_url}. "
                     "Consulta servidor.log.")
             try:
-                with urllib.request.urlopen(base_url + "/", timeout=0.3):
+                with opener.open(base_url + "/", timeout=0.3):
                     pass
             except urllib.error.HTTPError:
                 pass

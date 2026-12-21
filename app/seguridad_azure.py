@@ -112,11 +112,14 @@ def cargar_secreto(ruta=None):
 def entorno_modelo(base=None, config_dir=None):
     entorno = dict(os.environ if base is None else base)
     prefijos = ("azure_", "arm_", "msi_", "imds_", "identity_", "tf_var_arm_", "or27_azure_",
-                "pg", "postgres", "database_url", "or27_db_")
+                "pg", "postgres", "database_url", "or27_db_",
+                "google_application_credentials", "google_cloud_", "google_api_key",
+                "gcloud_", "cloudsdk_", "gemini_api_key", "vertex_", "or27_gcp_", "or27_google_")
     for clave in list(entorno):
         if clave.casefold().startswith(prefijos):
             entorno.pop(clave, None)
     if config_dir is not None:
         Path(config_dir).mkdir(parents=True, exist_ok=True)
         entorno["AZURE_CONFIG_DIR"] = str(config_dir)
+        entorno["CLOUDSDK_CONFIG"] = str(config_dir)
     return entorno
