@@ -192,6 +192,9 @@ class BusEventos:
     ) -> dict | None:
         if not texto:
             return None
+        from . import seguridad_llm
+
+        texto = seguridad_llm.redactar_pii_y_secretos_l1(texto, redactar_emails=False)["texto"]
         clave = (task_id, turno, actor, canal)
         with self._lock:
             buf = self._buffers.get(clave)

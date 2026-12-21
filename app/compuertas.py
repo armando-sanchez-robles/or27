@@ -156,6 +156,12 @@ def evaluar_g0(solicitud: str, adjuntos: list[dict] | None = None) -> dict:
             for nombre, rx in PATRONES_SECRETOS:
                 if rx.search(contenido):
                     senales.append(f"adjunto_sensible:{nombre}")
+            from . import seguridad_llm
+
+            escaneo_inj = seguridad_llm.escanear_inyeccion_indirecta(contenido, origen=ruta)
+            if escaneo_inj["sospechoso"]:
+                for h in escaneo_inj["hallazgos"]:
+                    senales.append(f"indirect_injection:{h}")
 
     if total_bytes > artefactos.CUOTAS_ARTEFACTOS["max_bytes_input"]:
         errores.append(

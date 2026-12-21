@@ -27,5 +27,6 @@ suites_offline = [
     "app.verificar_finops",
     "app.verificar_gobierno_claves",
     "app.verificar_resiliencia",
+    "app.verificar_seguridad_llm",
     "evaluacion.verificar_azure",
 ]
