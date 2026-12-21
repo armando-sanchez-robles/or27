@@ -285,6 +285,23 @@ class Ruta:
         raise Fallo("perfil", "Configura el plazo del CLI entre 1 y 3600 segundos.")
 
 
+def _version_compatible(cli: str, esperada: str, salida_stdout: str) -> str:
+    tokens = salida_stdout.split()
+    if esperada in tokens:
+        return esperada
+    if cli == "agy":
+        import re as _re
+        m_esp = _re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", esperada.strip())
+        for tok in tokens:
+            m_act = _re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", tok.strip())
+            if m_esp and m_act:
+                t_esp = tuple(int(x) for x in m_esp.groups())
+                t_act = tuple(int(x) for x in m_act.groups())
+                if t_act[0] == t_esp[0] and t_act >= t_esp:
+                    return tok.strip()
+    return ""
+
+
 def comando(cli, version):
     if cli in PUENTES:
         return PUENTES[cli].comando(cli, version)
@@ -314,7 +331,7 @@ def comando(cli, version):
         try:
             check = subprocess.run([exe, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
                                    timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            if check.returncode or version not in check.stdout.decode("utf-8", "replace").split():
+            if check.returncode or not _version_compatible(cli, version, check.stdout.decode("utf-8", "replace")):
                 return ()
         except (OSError, subprocess.TimeoutExpired):
             return ()

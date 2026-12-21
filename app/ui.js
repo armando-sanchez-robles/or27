@@ -168,6 +168,19 @@ function humanSize(bytes) {
   return (bytes / 1048576).toFixed(2) + " MiB";
 }
 
+function isImageIntent(msg, onlyImagesAttached) {
+  const clean = msg.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  if (/\b(?:index\.html|html|css|javascript|python|script|codigo|csv|xlsx|excel|json|sql|ocr|extrae el texto|transcribe)\b/.test(clean)) {
+    return false;
+  }
+  const verbTarget = /\b(?:genera|crea|dibuja|ilustra|disena|haz|produce|pinta|edita|modifica|transforma|retoca|cambia|reemplaza|combina|fusiona|convierte|mejora|restaura|pon|coloca|monta)(?:me|la|lo|le)?\b[^.;\n]{0,65}\b(?:imagen|ilustracion|foto|fotografia|logo|dibujo|retrato|cartel|poster|fondo|escena|persona|avatar|banner)\b/.test(clean);
+  if (verbTarget) return true;
+  if (onlyImagesAttached && clean.length >= 3 && !/\b(?:analiza|describe|explica|resume|lee|identifica|que ves|cuantos)\b/.test(clean)) {
+    return true;
+  }
+  return false;
+}
+
 function detectAutomaticLane() {
   const modoSel = $("modoSelect").value;
   const carrilSel = $("carrilSelect").value;
@@ -179,8 +192,9 @@ function detectAutomaticLane() {
       colab_mcp: "Google Colab MCP GPU (forzado)"
     }[carrilSel] || "Google Cloud";
   }
-  if (modoSel === "imagen" || (!stagedFiles.length && /^(?:por favor[\s,]+)?(?:genera|crea|dibuja|ilustra|disena|haz|produce|pinta)(?:me)?\s+(?:(?:un|una|el|la)\s+)?(?:imagen|ilustracion|foto|logo|dibujo|retrato|cartel|poster)\b/.test(msg))) {
-    return "Vertex AI Imagen + Gemini Vision";
+  const onlyImages = stagedFiles.length > 0 && stagedFiles.every(f => f.kind === "Imagen");
+  if (modoSel === "imagen" || ((!stagedFiles.length || onlyImages) && isImageIntent(msg, onlyImages))) {
+    return onlyImages ? "Vertex AI Gemini Image Edit + Visión" : "Vertex AI Imagen + Gemini Vision";
   }
   if (modoSel === "audio" || (stagedFiles.length === 1 && stagedFiles[0].kind === "Audio")) {
     return "FFmpeg DSP + Vertex AI Gemini Audio";

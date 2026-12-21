@@ -2,7 +2,7 @@
   {
     "id": "agy",
     "nombre": "Antigravity CLI",
-    "version": "1.5.31",
+    "version": "1.6.1",
     "comando": "agy",
     "capacidades": [
       "texto",

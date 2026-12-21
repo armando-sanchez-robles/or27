@@ -59,20 +59,38 @@ def archivo(nombre, texto):
     return {"ruta": nombre, "contenido": texto}
 
 
+def _referencias_imagen(t, root):
+    flow = t["flujo"]
+    exts_img = {".png", ".jpg", ".jpeg", ".webp"}
+    refs = []
+    for rel in sorted(flow.get("adjuntos_input") or {}):
+        cand = (root / "input" / rel).resolve()
+        if cand.is_file() and not cand.is_symlink() and cand.suffix.lower() in exts_img:
+            refs.append(cand)
+    # En turnos posteriores (>= 2), incluir también la imagen previa generada para edición iterativa en chat
+    prev_info = (flow.get("entregas") or {}).get("imagen.png")
+    if prev_info and prev_info.get("turno") and prev_info.get("turno") < turno(t):
+        prev_path = root / "registros" / f"turno-{prev_info['turno']}" / "version-1" / str(prev_info["evento"]) / "imagen.png"
+        if prev_path.is_file() and not prev_path.is_symlink():
+            refs.append(prev_path)
+    return refs
+
+
 def generar_imagen(t, root):
     from . import multimodal_gcp
 
     flow = t["flujo"]
     nombre = "imagen.png"
+    refs = _referencias_imagen(t, root)
     usa_gcp = multimodal_gcp.gcp_multimodal_disponible()[0]
-    clave_gen = "vertex:imagen" if usa_gcp else "codex:image_generation"
+    clave_gen = ("vertex:gemini-2.5-flash-image" if refs else "vertex:imagen") if usa_gcp else "codex:image_generation"
     if nombre not in flow["entregas"] or flow["entregas"][nombre].get("turno", 1) != turno(t):
-        (datos, meta), evento = operacion(t, 0, clave_gen, imagen.VERSION,
-                                         lambda: imagen.generar(solicitud(t)))
+        invocar_gen = (lambda: imagen.generar(solicitud(t), referencias=refs)) if refs else (lambda: imagen.generar(solicitud(t)))
+        (datos, meta), evento = operacion(t, 0, clave_gen, imagen.VERSION, invocar_gen)
         ruta = root / "registros" / f"turno-{turno(t)}" / "version-1" / str(evento) / nombre
         db.guardar(ruta, datos)
         flow["imagen"] = meta
-        flow["entregas"][nombre] = dict(modelo=t["plan"][0]["modelo"], evento=evento, turno=turno(t),
+        flow["entregas"][nombre] = dict(modelo=meta.get("motor") or t["plan"][0]["modelo"], evento=evento, turno=turno(t),
                                         version=1, sha256=hashlib.sha256(datos).hexdigest())
         db.actualizar(t)
     info = flow["entregas"][nombre]
@@ -83,12 +101,35 @@ def generar_imagen(t, root):
     if not dictamenes_actuales(t):
         revisor = "vertex:gemini-vision" if usa_gcp else ("codex:" + imagen.VISOR)
         try:
-            juicio, _ = operacion(t, 1, revisor, imagen.VERSION, lambda: imagen.revisar(solicitud(t), ruta))
+            invocar_rev = (lambda: imagen.revisar(solicitud(t), ruta, referencias=refs)) if refs else (lambda: imagen.revisar(solicitud(t), ruta))
+            juicio, _ = operacion(t, 1, revisor, imagen.VERSION, invocar_rev)
         except Fallo as exc:
             juicio = dict(veredicto="INCIERTO", evidencia="No se pudo completar la revisión visual. " + str(exc),
                           cambios="Comprueba la imagen manualmente antes de usarla.")
             revisor = "OR27"
         guardar_juicio(t, juicio, revisor)
+        if usa_gcp and t["veredicto"] == "RECHAZADO" and flow.get("ronda", 1) == 1 and juicio.get("cambios"):
+            flow["ronda"] = 2
+            prompt_corr = f"{solicitud(t)}\n\nCorrección visual solicitada por el revisor: {juicio['cambios']}"
+            refs_r2 = [*refs, ruta] if ruta not in refs else list(refs)
+            (datos, meta), evento2 = operacion(
+                t, 0, "vertex:gemini-2.5-flash-image", imagen.VERSION,
+                lambda: imagen.generar(prompt_corr, referencias=refs_r2),
+            )
+            ruta = root / "registros" / f"turno-{turno(t)}" / "version-2" / str(evento2) / nombre
+            db.guardar(ruta, datos)
+            imagen.verificar(ruta)
+            flow["imagen"] = meta
+            flow["entregas"][nombre] = dict(modelo=meta.get("motor") or "vertex:gemini-2.5-flash-image", evento=evento2,
+                                            turno=turno(t), version=2, sha256=hashlib.sha256(datos).hexdigest())
+            db.actualizar(t)
+            try:
+                juicio2, _ = operacion(t, 1, revisor, imagen.VERSION, lambda: imagen.revisar(solicitud(t), ruta, referencias=refs))
+            except Fallo as exc:
+                juicio2 = dict(veredicto="INCIERTO", evidencia="No se pudo completar la segunda revisión visual. " + str(exc),
+                               cambios="Comprueba la imagen manualmente antes de usarla.")
+                revisor = "OR27"
+            guardar_juicio(t, juicio2, revisor)
     db.guardar(root / "resultado" / nombre, datos)
 
 

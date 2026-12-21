@@ -190,7 +190,9 @@ def ejecutar_vertex_sandbox(
             turno=turno,
             actor="vertex-sandbox",
         )
-    cliente = genai.Client(vertexai=True, project=cfg.project_id, location=cfg.region, credentials=creds)
+    modelo_vtx = os.getenv("OR27_VERTEX_SANDBOX_MODEL") or "gemini-3-flash-preview"
+    loc_vtx = "global" if modelo_vtx.startswith("gemini-3") else cfg.region
+    cliente = genai.Client(vertexai=True, project=cfg.project_id, location=loc_vtx, credentials=creds)
     instruccion_exacta = (
         "Execute the following Python 3 code verbatim using the code_execution tool once. "
         "Do not alter any line, variable, or constant. Return the execution output.\n```python\n"
@@ -198,7 +200,7 @@ def ejecutar_vertex_sandbox(
         + "\n```"
     )
     resp = cliente.models.generate_content(
-        model=os.getenv("OR27_VERTEX_SANDBOX_MODEL") or "gemini-2.5-flash",
+        model=modelo_vtx,
         contents=instruccion_exacta,
         config=types.GenerateContentConfig(
             temperature=0.0,

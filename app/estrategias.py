@@ -59,16 +59,29 @@ def _es_audio(req: str, rutas: list[str]) -> bool:
 
 
 def _es_imagen(req: str, rutas: list[str]) -> bool:
-    if rutas:
+    import unicodedata
+
+    exts_img = (".png", ".jpg", ".jpeg", ".webp")
+    if rutas and not all(r.endswith(exts_img) for r in rutas):
         return False
-    return bool(
-        re.match(
-            r"^(?:por favor[\s,]+)?(?:genera|crea|dibuja|ilustra|disena|diseña|haz|produce|pinta)(?:me)?\s+"
-            r"(?:(?:un|una|el|la)\s+)?(?:imagen|ilustracion|ilustración|foto|logo|dibujo|retrato|cartel|poster)\b",
-            req.strip(),
-            re.I,
+    texto = "".join(c for c in unicodedata.normalize("NFD", (req or "").lower().strip()) if not unicodedata.combining(c))
+    # Si pide explícitamente código, HTML, CSV, Excel, JSON o transcripción/OCR textual, no es generación de imagen
+    if re.search(r"\b(?:index\.html|html|css|javascript|python|script|codigo|csv|xlsx|excel|json|sql|ocr|extrae el texto|transcribe)\b", texto):
+        return False
+    pide_generar_o_editar = bool(
+        re.search(
+            r"\b(?:genera|crea|dibuja|ilustra|disena|haz|produce|pinta|edita|modifica|transforma|retoca|cambia|reemplaza|combina|fusiona|convierte|mejora|restaura|pon|coloca|monta)(?:me|la|lo|le)?\b"
+            r"[^.;\n]{0,65}\b(?:imagen|ilustracion|foto|fotografia|logo|dibujo|retrato|cartel|poster|fondo|escena|persona|avatar|banner)\b",
+            texto,
         )
     )
+    if pide_generar_o_editar:
+        return True
+    if rutas:
+        # Con solo imágenes adjuntas y una instrucción visual/escénica, activar edición multimodal de imagen
+        if not re.search(r"\b(?:analiza|describe|explica|resume|lee|identifica|que ves|cuantos)\b", texto):
+            return True
+    return False
 
 
 def _es_gpu_datos(req: str, rutas: list[str]) -> bool:

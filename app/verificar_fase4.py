@@ -204,6 +204,41 @@ class VerificarFase4(unittest.TestCase):
         self.assertEqual(t_aud["flujo"]["modo"], "audio")
         self.assertEqual(t_aud["flujo"]["entrada"], "audio.wav")
 
+        # Edición / generación de imagen con foto de referencia adjunta enruta automáticamente a modo='imagen'
+        from PIL import Image as _PILImage
+
+        buf_jpg = io.BytesIO()
+        _PILImage.new("RGB", (96, 96), (120, 80, 60)).save(buf_jpg, format="JPEG")
+        jpg_bytes = buf_jpg.getvalue()
+        r_img_edit = self.client.post(
+            "/api/tareas/universal",
+            data={
+                "mensaje": "creame una imagen usando la imagen de ejemplo en donde la persona salga montada en un caballo blanco por la orilla del mar",
+                "modo": "auto",
+                "rutas_relativas": json.dumps(["FOTO ARMANDO.jpg"]),
+            },
+            files=[("archivos", ("FOTO ARMANDO.jpg", jpg_bytes, "image/jpeg"))],
+            headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": tok},
+        )
+        self.assertEqual(r_img_edit.status_code, 200, r_img_edit.text)
+        tid_img = r_img_edit.json()["id"]
+        t_img = db.obtener(tid_img)
+        self.assertEqual(t_img["flujo"]["modo"], "imagen")
+        self.assertIn("FOTO ARMANDO.jpg", t_img["flujo"]["adjuntos_input"])
+
+        # Y si una tarea antigua bloqueada tenía modo='texto' con FOTO ARMANDO.jpg, /reiniciar corrige a modo='imagen'
+        t_img["flujo"]["modo"] = "texto"
+        db.actualizar(t_img, status="bloqueada", stage="Falta una capacidad", error="Legado")
+        r_retry = self.client.post(
+            f"/api/tareas/{tid_img}/reiniciar",
+            headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": tok},
+        )
+        self.assertEqual(r_retry.status_code, 200, r_retry.text)
+        self.assertEqual(db.obtener(r_retry.json()["id"])["flujo"]["modo"], "imagen")
+
+        self.assertEqual(proveedores._version_compatible("agy", "1.6.1", "1.6.1\n"), "1.6.1")
+        self.assertEqual(proveedores._version_compatible("agy", "1.6.1", "1.6.9\n"), "1.6.9")
+
     def test_04_gates_humanos_descarga_binaria_sha256_y_boveda_drive(self):
         tok = self.client.get("/api/sesion").json()["csrf_token"]
         tid = db.crear("Generar libro Excel auditado")

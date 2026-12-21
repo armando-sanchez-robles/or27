@@ -222,17 +222,13 @@ def desempaquetar(mensaje):
     return solicitud, archivos
 
 
-def detectar(mensaje):
+def detectar(mensaje, rutas_adjuntas: list[str] | None = None):
     texto = "".join(c for c in unicodedata.normalize("NFD", mensaje.lower().strip()) if not unicodedata.combining(c))
     if re.search(r"\b(?:no|sin)\s+(?:(?:lo|la|quiero|que|llegar|a|debes|vayas)\s+)*(?:ejecut|corr)", texto):
         return "texto"
-    if re.match(
-        r"^(?:por favor[\s,]+)?(?:genera|crea|dibuja|ilustra|disena|haz|produce|pinta)(?:me)?\s+"
-        r"(?:(?:un|una|el|la)\s+)?(?:imagen|ilustracion|foto|logo|dibujo|retrato|cartel|poster)\b",
-        texto,
-    ):
+    if estrategias._es_imagen(mensaje, [r.casefold() for r in (rutas_adjuntas or [])]):
         return "imagen"
-    if re.search(r"\b(?:ejecuta|ejecutalo|ejecutame|corre)\b", texto) and re.search(
+    if not rutas_adjuntas and re.search(r"\b(?:ejecuta|ejecutalo|ejecutame|corre)\b", texto) and re.search(
         r"\b(?:python|script|programa|codigo)\b", texto
     ):
         return "ejecutar"
@@ -470,7 +466,13 @@ def crear_universal(
 
     modo_efectivo = modo
     if modo_efectivo == "auto":
-        if archivos_texto or adjuntos_binarios:
+        todas_rutas = [r for r, _ in archivos_texto] + [r for r, _ in adjuntos_binarios]
+        solo_imagenes = bool(adjuntos_binarios) and not archivos_texto and all(
+            Path(r).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} for r, _ in adjuntos_binarios
+        )
+        if solo_imagenes and detectar(mensaje, todas_rutas) == "imagen":
+            modo_efectivo = "imagen"
+        elif archivos_texto or adjuntos_binarios:
             modo_efectivo = "texto"
         else:
             modo_efectivo = detectar(mensaje)
@@ -851,12 +853,18 @@ def reiniciar(tid: str):
             ruta_bin = _destino_entrega_seguro(db.TASKS / tid / "input", nombre_bin, True)
             if ruta_bin.is_file() and not ruta_bin.is_symlink():
                 adjuntos_bin.append((nombre_bin, ruta_bin.read_bytes()))
+        modo_reinicio = flow.get("modo", "texto")
+        if modo_reinicio == "texto" and not archivos and adjuntos_bin and all(
+            Path(n).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} for n, _ in adjuntos_bin
+        ):
+            if detectar(t["request"], [n for n, _ in adjuntos_bin]) == "imagen":
+                modo_reinicio = "imagen"
         return encolar(
             db.crear(
                 t["request"],
                 origen=tid,
-                modo=flow.get("modo", "texto"),
-                preferencia=flow.get("preferencia", ""),
+                modo=modo_reinicio,
+                preferencia=flow.get("preferencia", "") if modo_reinicio != "imagen" else "",
                 adjunto=entrada,
                 archivos=archivos,
                 proyecto_id=flow.get("proyecto"),
