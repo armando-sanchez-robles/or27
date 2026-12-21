@@ -1,0 +1,73 @@
+[
+  {
+    "cli": "codex",
+    "modelo": "gpt-6-luna",
+    "familia": "openai",
+    "prioridad": {
+      "texto": 5,
+      "codigo": 3,
+      "plan": 4,
+      "revision": 3,
+      "complejo": 5
+    },
+    "estado": "JSON Schema confirmado con UTF-8, esfuerzo low y perfil de solo lectura.",
+    "verificado": true
+  },
+  {
+    "cli": "codex",
+    "modelo": "gpt-6.3-astra",
+    "familia": "openai",
+    "prioridad": {
+      "codigo": 5,
+      "plan": 5,
+      "revision": 4,
+      "complejo": 4
+    },
+    "estado": "JSON Schema confirmado con UTF-8, esfuerzo low y perfil de solo lectura.",
+    "verificado": true
+  },
+  {
+    "cli": "kimi",
+    "modelo": "kimi-code/k3.1-pro",
+    "familia": "kimi",
+    "prioridad": {
+      "texto": 7,
+      "codigo": 4,
+      "plan": 6,
+      "revision": 6,
+      "complejo": 4
+    },
+    "estado": "JSON validado en stream-json, perfil sin herramientas. El prompt se pasa como argumento y se limita por longitud.",
+    "verificado": true
+  },
+  {
+    "cli": "grok",
+    "modelo": "grok-4.7-build-fast",
+    "familia": "grok",
+    "prioridad": {
+      "texto": 6,
+      "codigo": 4,
+      "plan": 6,
+      "revision": 5,
+      "complejo": 6
+    },
+    "estado": "JSON Schema y estado de finalización comprobados. Esfuerzo low y un turno.",
+    "verificado": true
+  },
+  {
+    "cli": "gemini",
+    "modelo": "auto",
+    "familia": "gemini",
+    "prioridad": {},
+    "estado": "Adaptador de texto preparado. El proveedor rechazó el cliente con UNSUPPORTED_CLIENT. Usar Antigravity.",
+    "verificado": false
+  },
+  {
+    "cli": "mmx",
+    "modelo": "MiniMax-M3",
+    "familia": "minimax",
+    "prioridad": {},
+    "estado": "Adaptador de texto preparado. MiniMax indicó que la sesión no está autenticada.",
+    "verificado": false
+  }
+]

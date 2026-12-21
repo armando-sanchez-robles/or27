@@ -1,0 +1,1135 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Arquitectura técnica completa de OR27 v4: orquestación multimodelo, memoria híbrida, ejecución aislada, persistencia y evaluación.">
+  <title>Arquitectura completa · OR27 v4</title>
+  <style>
+    :root {
+      --bg: #f4f6f3;
+      --paper: #ffffff;
+      --ink: #172c29;
+      --muted: #64736f;
+      --line: #dce4df;
+      --line-strong: #c6d4cc;
+      --green: #0b705a;
+      --green-dark: #075342;
+      --mint: #9ce5c7;
+      --mint-soft: #e8f6ef;
+      --sidebar: #112b28;
+      --blue: #356b9c;
+      --blue-soft: #edf4fa;
+      --violet: #78569a;
+      --violet-soft: #f4eff8;
+      --amber: #97611d;
+      --amber-soft: #fff5e6;
+      --red: #a04738;
+      --red-soft: #fff0ec;
+      --shadow: 0 8px 28px rgba(20, 48, 40, .055), 0 1px 3px rgba(20, 48, 40, .04);
+      --radius: 16px;
+      font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+      font-synthesis: none;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: 88px; }
+    body { margin: 0; font-size: 15px; line-height: 1.6; }
+    body, h1, h2, h3, h4, p, ul, ol, figure { margin: 0; }
+    ul, ol { padding-left: 20px; }
+    a { color: inherit; text-decoration: none; }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    code, pre, .code, .method, .file-name { font-family: "Cascadia Code", Consolas, monospace; }
+    code { font-size: .88em; overflow-wrap: anywhere; }
+    :focus-visible { outline: 3px solid #2685d8; outline-offset: 3px; }
+    [hidden] { display: none !important; }
+    .symbols { position: absolute; width: 0; height: 0; overflow: hidden; }
+    .icon { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+    .skip { position: fixed; z-index: 100; left: 18px; top: -80px; padding: 10px 16px; border-radius: 8px; background: var(--paper); box-shadow: var(--shadow); }
+    .skip:focus { top: 14px; }
+    .sidebar {
+      position: fixed; inset: 0 auto 0 0; z-index: 30; width: 264px;
+      display: flex; flex-direction: column; padding: 25px 17px 18px;
+      color: #e8f2ed; background: var(--sidebar); border-right: 1px solid #0b211f;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; padding: 0 10px; font-size: 25px; font-weight: 750; letter-spacing: -.8px; }
+    .brand .logo { width: 31px; height: 31px; color: var(--mint); fill: currentColor; stroke: none; }
+    .brand span { color: var(--mint); }
+    .brand small { margin-left: auto; color: #a9c2b9; font-size: 10px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+    .doc-label { margin: 8px 10px 27px; color: #a8bdb6; font-size: 12px; }
+    .nav-label { padding: 0 12px 9px; color: #88a69c; font-size: 10px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
+    .nav { overflow-y: auto; min-height: 0; scrollbar-width: thin; }
+    .nav a { display: flex; align-items: center; gap: 11px; min-height: 39px; margin: 2px 0; padding: 8px 12px; border-radius: 9px; color: #bed0c9; font-size: 13px; transition: background .15s, color .15s; }
+    .nav a:hover { color: #fff; background: #1c3b36; }
+    .nav a.active { color: #fff; background: #23463f; box-shadow: inset 3px 0 var(--mint); }
+    .nav a .icon { width: 16px; height: 16px; color: #92b5a9; }
+    .nav a.active .icon { color: var(--mint); }
+    .sidebar-foot { margin-top: auto; padding: 18px 11px 0; border-top: 1px solid #ffffff18; color: #9bb4ab; font-size: 11px; line-height: 1.7; }
+    .local-status { display: flex; align-items: center; gap: 8px; color: #d4e5dd; font-size: 12px; }
+    .local-status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 0 4px #9ce5c712; }
+    .page { margin-left: 264px; min-width: 0; }
+    .topbar {
+      position: sticky; top: 0; z-index: 20; height: 66px; display: flex; align-items: center; gap: 14px;
+      padding: 0 clamp(20px, 3.3vw, 52px); border-bottom: 1px solid var(--line);
+      background: rgba(255, 255, 255, .94); backdrop-filter: blur(12px);
+    }
+    .breadcrumb { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+    .breadcrumb strong { color: var(--ink); font-weight: 600; }
+    .top-actions { display: flex; gap: 8px; margin-left: auto; }
+    .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px; padding: 8px 13px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--paper); color: var(--ink); font-size: 12px; font-weight: 600; transition: background .15s, border-color .15s; }
+    .button:hover { background: var(--mint-soft); border-color: #91b9a7; }
+    .button.primary { color: #fff; background: var(--green); border-color: var(--green); }
+    .button.primary:hover { background: var(--green-dark); }
+    .menu-button { display: none; }
+    .container { width: min(1240px, calc(100% - 64px)); margin: 0 auto; }
+    main { padding: 34px 0 70px; }
+    section { scroll-margin-top: 86px; margin-top: 58px; }
+    .hero {
+      position: relative; overflow: hidden; margin-top: 0; padding: clamp(30px, 4.5vw, 58px);
+      border: 1px solid #cfdfd5; border-radius: 22px;
+      background: radial-gradient(circle at 93% 4%, #c9eddc 0, transparent 34%), linear-gradient(135deg, #fbfdfb, #edf6f0);
+      box-shadow: var(--shadow);
+    }
+    .hero::after { content: ""; position: absolute; right: -50px; bottom: -90px; width: 300px; height: 300px; border: 1px solid #9bcab44a; border-radius: 50%; box-shadow: 0 0 0 45px #9bcab411, 0 0 0 90px #9bcab40b; pointer-events: none; }
+    .hero-content { position: relative; z-index: 1; max-width: 850px; }
+    .eyebrow { display: flex; align-items: center; gap: 9px; margin-bottom: 15px; color: var(--green); font-size: 11px; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }
+    .eyebrow::before { content: ""; width: 23px; height: 1px; background: currentColor; }
+    h1 { max-width: 760px; font-size: clamp(34px, 4.2vw, 54px); line-height: 1.08; letter-spacing: -.045em; font-weight: 720; }
+    .hero p { max-width: 770px; margin-top: 19px; color: #526a62; font-size: clamp(15px, 1.5vw, 18px); line-height: 1.65; }
+    .hero-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+    .tag { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid #c9ded2; border-radius: 999px; background: #ffffffa6; color: #365a4e; font-size: 11px; font-weight: 600; }
+    .stats { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 34px; }
+    .stat { padding: 16px 18px; border: 1px solid #d4e3da; border-radius: 12px; background: #ffffffb8; }
+    .stat strong { display: block; color: var(--green-dark); font-size: 24px; line-height: 1.2; letter-spacing: -.03em; }
+    .stat span { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
+    .section-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
+    .section-heading > div { max-width: 800px; }
+    .section-number { display: block; margin-bottom: 7px; color: var(--green); font: 700 11px/1.2 "Cascadia Code", Consolas, monospace; letter-spacing: .12em; }
+    h2 { font-size: clamp(24px, 2.6vw, 32px); line-height: 1.2; letter-spacing: -.032em; font-weight: 680; }
+    h3 { font-size: 16px; line-height: 1.35; letter-spacing: -.012em; font-weight: 650; }
+    h4 { font-size: 13px; font-weight: 650; }
+    .section-heading p { margin-top: 8px; color: var(--muted); font-size: 14px; }
+    .section-note { color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .card { border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); box-shadow: var(--shadow); }
+    .card-pad { padding: 22px; }
+    .muted { color: var(--muted); }
+    .small { font-size: 12px; }
+    .tiny { font-size: 11px; }
+    .code { padding: 2px 5px; border-radius: 5px; background: #eef3ef; color: #285a4b; font-size: .83em; }
+    .diagram { padding: clamp(18px, 2.5vw, 30px); }
+    .diagram-caption { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 22px; }
+    .diagram-caption span { color: var(--muted); font-size: 11px; }
+    .legend { display: flex; flex-wrap: wrap; gap: 13px; }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .legend i { width: 8px; height: 8px; border-radius: 2px; background: var(--green); }
+    .legend .external { background: var(--violet); }
+    .legend .data { background: var(--blue); }
+    .map-stack { display: grid; gap: 12px; }
+    .map-layer { position: relative; padding: 15px; border: 1px solid var(--line); border-radius: 13px; background: #fafcfa; }
+    .map-layer.local { border-color: #cbded3; background: #f7fbf8; }
+    .map-layer.cloud { border-color: #ddd2e7; background: #fbf9fc; }
+    .layer-label { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; color: var(--muted); font-size: 10px; font-weight: 750; letter-spacing: .1em; text-transform: uppercase; }
+    .layer-label::after { content: ""; height: 1px; flex: 1; background: var(--line); }
+    .node-grid { display: grid; gap: 10px; }
+    .node-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .node-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .node-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .node { min-width: 0; padding: 14px 15px; border: 1px solid var(--line); border-top: 3px solid var(--green); border-radius: 10px; background: #fff; }
+    .node.blue { border-top-color: var(--blue); }
+    .node.violet { border-top-color: var(--violet); }
+    .node.amber { border-top-color: var(--amber); }
+    .node strong { display: block; font-size: 13px; font-weight: 650; }
+    .node p { margin-top: 5px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+    .node code { display: inline-block; margin-top: 7px; color: #426257; font-size: 10px; }
+    .down { display: grid; place-items: center; height: 18px; color: #75a18f; font-size: 19px; line-height: 1; }
+    .down span { display: inline-flex; align-items: center; gap: 8px; }
+    .down small { color: var(--muted); font-size: 9px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
+    .flow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 22px; }
+    .flow-step { position: relative; min-width: 0; }
+    .flow-step:not(:last-child)::after { content: "→"; position: absolute; right: -19px; top: 24px; color: #7aa18f; font-size: 18px; }
+    .step-index { display: grid; place-items: center; width: 36px; height: 36px; margin-bottom: 12px; border: 1px solid #bcd9ca; border-radius: 50%; background: var(--mint-soft); color: var(--green); font: 700 12px/1 "Cascadia Code", Consolas, monospace; }
+    .flow-step h3 { font-size: 13px; }
+    .flow-step p { margin-top: 6px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+    .text-pipeline { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 9px; margin-top: 25px; }
+    .pipeline-node { position: relative; min-width: 0; padding: 14px 11px; border: 1px solid var(--line); border-radius: 10px; background: #fff; text-align: center; }
+    .pipeline-node:not(:last-child)::after { content: "›"; position: absolute; z-index: 2; right: -8px; top: calc(50% - 12px); color: var(--green); font-size: 20px; }
+    .pipeline-node .icon { display: block; margin: 0 auto 8px; color: var(--green); }
+    .pipeline-node strong { display: block; font-size: 11px; line-height: 1.4; }
+    .pipeline-node span { display: block; margin-top: 4px; color: var(--muted); font-size: 9px; line-height: 1.4; }
+    .loop-note { display: flex; gap: 12px; align-items: flex-start; margin-top: 16px; padding: 13px 15px; border: 1px dashed #d3b88e; border-radius: 10px; background: var(--amber-soft); color: #715127; font-size: 12px; }
+    .loop-note .icon { margin-top: 2px; color: var(--amber); }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+    .mode-card { position: relative; overflow: hidden; padding: 20px; }
+    .mode-card.featured { grid-column: span 2; }
+    .mode-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+    .mode-icon { display: grid; place-items: center; width: 35px; height: 35px; border-radius: 9px; background: var(--mint-soft); color: var(--green); }
+    .mode-card:nth-child(3) .mode-icon { color: var(--violet); background: var(--violet-soft); }
+    .mode-card:nth-child(4) .mode-icon { color: var(--blue); background: var(--blue-soft); }
+    .mode-card:nth-child(5) .mode-icon { color: var(--amber); background: var(--amber-soft); }
+    .mode-card p { color: var(--muted); font-size: 12px; }
+    .mini-flow { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 14px; font-size: 10px; font-weight: 600; }
+    .mini-flow span { padding: 4px 7px; border-radius: 5px; background: #f0f4f1; color: #3e5f53; }
+    .mini-flow b { color: #88a497; font-weight: 400; }
+    .deliverable { margin-top: 13px; padding-top: 11px; border-top: 1px solid var(--line); color: var(--muted); font-size: 10px; }
+    .deliverable code { color: var(--green-dark); }
+    .role-list { display: grid; gap: 0; margin-top: 14px; }
+    .role { display: grid; grid-template-columns: 135px 1fr; gap: 13px; padding: 11px 0; border-top: 1px solid var(--line); font-size: 12px; }
+    .role strong { color: var(--green-dark); font-weight: 600; }
+    .role span { color: var(--muted); }
+    .providers { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 13px; }
+    .provider { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fafcfa; color: #4e655d; font: 600 10px/1.4 "Cascadia Code", Consolas, monospace; }
+    .ordered { list-style: none; padding: 0; counter-reset: item; }
+    .ordered li { position: relative; padding: 0 0 17px 38px; counter-increment: item; color: var(--muted); font-size: 12px; }
+    .ordered li:last-child { padding-bottom: 0; }
+    .ordered li::before { content: counter(item); position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 25px; height: 25px; border: 1px solid #c5dace; border-radius: 50%; color: var(--green); background: var(--mint-soft); font: 700 10px/1 "Cascadia Code", Consolas, monospace; }
+    .ordered li:not(:last-child)::after { content: ""; position: absolute; left: 12px; top: 28px; bottom: 3px; width: 1px; background: var(--line); }
+    .ordered strong { display: block; margin-bottom: 2px; color: var(--ink); font-size: 12px; }
+    .memory-flow { display: grid; grid-template-columns: 1fr 42px 1.25fr 42px 1fr; align-items: stretch; gap: 8px; }
+    .memory-col { padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+    .memory-col h3 { margin-bottom: 12px; }
+    .memory-arrow { display: grid; place-items: center; color: #7aa18f; font-size: 25px; }
+    .memory-item { padding: 10px 0; border-top: 1px solid var(--line); }
+    .memory-item:first-of-type { border-top: 0; }
+    .memory-item strong { display: block; font-size: 11px; }
+    .memory-item span { display: block; margin-top: 2px; color: var(--muted); font-size: 10px; }
+    .engine { padding: 21px; }
+    .engine-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .engine h3 { margin-top: 12px; }
+    .engine > p { min-height: 57px; margin-top: 8px; color: var(--muted); font-size: 12px; }
+    .badge { display: inline-flex; align-items: center; width: fit-content; padding: 3px 7px; border-radius: 999px; background: var(--mint-soft); color: var(--green-dark); font-size: 9px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+    .badge.blue { color: var(--blue); background: var(--blue-soft); }
+    .badge.violet { color: var(--violet); background: var(--violet-soft); }
+    .badge.amber { color: var(--amber); background: var(--amber-soft); }
+    .specs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 15px; }
+    .specs span { padding: 4px 7px; border-radius: 5px; background: #f1f4f2; color: #52675f; font-size: 9px; font-weight: 600; }
+    .azure-flow { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-top: 18px; }
+    .azure-step { position: relative; padding: 14px 12px; border: 1px solid #e0d7e7; border-radius: 10px; background: #fdfbfe; }
+    .azure-step:not(:last-child)::after { content: "→"; position: absolute; right: -11px; top: 19px; z-index: 1; color: var(--violet); }
+    .azure-step b { display: block; color: var(--violet); font: 700 10px/1 "Cascadia Code", Consolas, monospace; }
+    .azure-step strong { display: block; margin-top: 8px; font-size: 11px; }
+    .azure-step span { display: block; margin-top: 4px; color: var(--muted); font-size: 9px; line-height: 1.45; }
+    .data-layout { display: grid; grid-template-columns: 1.12fr .88fr; gap: 16px; }
+    .data-layout > *, .db-title > div, .tree { min-width: 0; }
+    .db-title { display: flex; align-items: flex-start; gap: 12px; }
+    .db-icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: var(--blue-soft); color: var(--blue); }
+    .db-title p { margin-top: 3px; color: var(--muted); font-size: 11px; }
+    .table-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; }
+    .table-list code { padding: 4px 7px; border: 1px solid #dce7ef; border-radius: 5px; background: #f5f9fc; color: #3c637f; font-size: 10px; }
+    .tree { margin-top: 14px; padding: 16px 18px; overflow-x: auto; border-radius: 10px; background: #142b28; color: #c8dfd4; font: 11px/1.75 "Cascadia Code", Consolas, monospace; white-space: pre; }
+    .tree b { color: #9ce5c7; font-weight: 600; }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }
+    th { padding: 11px 14px; border-bottom: 1px solid var(--line); background: #f7faf8; color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+    td { padding: 11px 14px; border-bottom: 1px solid #e8eeea; vertical-align: top; }
+    tr:last-child td { border-bottom: 0; }
+    td code { color: #315c4e; }
+    td .muted { font-size: 11px; }
+    .controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .control { padding: 17px; }
+    .control .icon { color: var(--green); }
+    .control h3 { margin-top: 10px; font-size: 13px; }
+    .control p { margin-top: 6px; color: var(--muted); font-size: 11px; }
+    .notice { display: flex; align-items: flex-start; gap: 11px; margin-top: 15px; padding: 14px 16px; border: 1px solid #d9e5de; border-radius: 10px; background: #f7faf8; color: #4f655d; font-size: 12px; }
+    .notice .icon { margin-top: 2px; color: var(--green); }
+    .notice.amber { border-color: #ead8b9; background: var(--amber-soft); color: #76552c; }
+    .notice.amber .icon { color: var(--amber); }
+    details { border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+    details + details { margin-top: 10px; }
+    summary { display: flex; align-items: center; gap: 10px; padding: 15px 18px; cursor: pointer; list-style: none; font-size: 13px; font-weight: 650; }
+    summary::-webkit-details-marker { display: none; }
+    summary::after { content: "+"; margin-left: auto; color: var(--green); font: 400 20px/1 "Cascadia Code", Consolas, monospace; }
+    details[open] summary::after { content: "−"; }
+    summary .count { color: var(--muted); font-size: 10px; font-weight: 400; }
+    .details-body { padding: 0 18px 18px; }
+    .endpoint { display: grid; grid-template-columns: 53px minmax(250px, 1.25fr) 1fr; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 11px; }
+    .endpoint:first-child { border-top: 0; }
+    .method { display: inline-flex; justify-content: center; padding: 3px 5px; border-radius: 5px; color: var(--blue); background: var(--blue-soft); font-size: 9px; font-weight: 700; }
+    .method.post { color: var(--green); background: var(--mint-soft); }
+    .endpoint code { font-size: 10px; }
+    .endpoint span:last-child { color: var(--muted); }
+    .search { display: flex; align-items: center; gap: 8px; width: min(300px, 100%); padding: 8px 11px; border: 1px solid var(--line-strong); border-radius: 9px; background: #fff; }
+    .search .icon { width: 16px; color: var(--muted); }
+    .search input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 12px; }
+    .module-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .module-group { overflow: hidden; }
+    .module-group > h3 { padding: 15px 18px; border-bottom: 1px solid var(--line); background: #f8faf8; font-size: 12px; }
+    .module-item { display: grid; grid-template-columns: minmax(150px, .8fr) 1.2fr; gap: 14px; padding: 12px 18px; border-bottom: 1px solid #e9eeeb; font-size: 11px; }
+    .module-item:last-child { border-bottom: 0; }
+    .module-item code { color: var(--green-dark); font-size: 10px; font-weight: 600; }
+    .module-item span { color: var(--muted); }
+    .empty-search { padding: 25px; color: var(--muted); text-align: center; }
+    .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .metric { padding: 19px; text-align: center; }
+    .metric strong { display: block; color: var(--green); font-size: 27px; letter-spacing: -.03em; }
+    .metric span { color: var(--muted); font-size: 10px; }
+    .commands { position: relative; padding: 20px; border-radius: 12px; background: #142b28; color: #d3e7de; }
+    .commands pre { overflow-x: auto; padding-right: 40px; font-size: 11px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .commands .copy { position: absolute; top: 12px; right: 12px; display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid #ffffff25; border-radius: 7px; background: #ffffff08; color: #c9ddd4; }
+    .commands .copy:hover { background: #ffffff16; }
+    .stack-list { display: grid; gap: 9px; margin-top: 14px; }
+    .stack-item { display: flex; justify-content: space-between; gap: 12px; padding-bottom: 9px; border-bottom: 1px solid var(--line); font-size: 11px; }
+    .stack-item span { color: var(--muted); text-align: right; }
+    .footer { border-top: 1px solid var(--line); background: #eef2ee; }
+    .footer-inner { display: flex; justify-content: space-between; gap: 20px; padding-top: 25px; padding-bottom: 25px; color: var(--muted); font-size: 11px; }
+    .footer strong { color: var(--ink); }
+    .shade { display: none; }
+    @media (max-width: 1120px) {
+      .node-grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .text-pipeline { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .pipeline-node:nth-child(4)::after { display: none; }
+      .azure-flow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .azure-step:nth-child(3)::after { display: none; }
+      .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .flow { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 28px; }
+      .flow-step:nth-child(3)::after { display: none; }
+    }
+    @media (max-width: 900px) {
+      .sidebar { transform: translateX(-100%); transition: transform .2s ease; box-shadow: 12px 0 35px #09221e33; }
+      body.nav-open .sidebar { transform: translateX(0); }
+      body.nav-open { overflow: hidden; }
+      .shade { position: fixed; inset: 0; z-index: 25; background: #09211f70; }
+      body.nav-open .shade { display: block; }
+      .page { margin-left: 0; }
+      .menu-button { display: inline-flex; }
+      .container { width: min(100% - 40px, 1240px); }
+      .memory-flow { grid-template-columns: 1fr; }
+      .memory-arrow { height: 24px; transform: rotate(90deg); }
+      .data-layout { grid-template-columns: 1fr; }
+      .hero::after { opacity: .5; }
+    }
+    @media (max-width: 680px) {
+      html { scroll-padding-top: 72px; }
+      .topbar { height: 57px; padding: 0 15px; }
+      .breadcrumb span, .top-actions .button span { display: none; }
+      .top-actions .button { width: 38px; padding: 8px; }
+      .container { width: calc(100% - 28px); }
+      main { padding-top: 15px; }
+      section { margin-top: 42px; scroll-margin-top: 70px; }
+      .hero { padding: 26px 20px; border-radius: 16px; }
+      h1 { font-size: 35px; }
+      .stats { grid-template-columns: repeat(2, 1fr); }
+      .stat { padding: 13px; }
+      .section-heading { align-items: flex-start; flex-direction: column; gap: 12px; }
+      .section-note { white-space: normal; }
+      .grid-2, .grid-3, .grid-4, .module-groups { grid-template-columns: 1fr; }
+      .mode-card.featured { grid-column: auto; }
+      .node-grid.cols-2, .node-grid.cols-3, .node-grid.cols-4 { grid-template-columns: 1fr; }
+      .diagram { padding: 14px; }
+      .diagram-caption { align-items: flex-start; flex-direction: column; }
+      .flow { grid-template-columns: 1fr; gap: 17px; }
+      .flow-step { display: grid; grid-template-columns: 36px 1fr; column-gap: 12px; }
+      .flow-step .step-index { grid-row: span 2; margin: 0; }
+      .flow-step p { margin-top: 2px; }
+      .flow-step:not(:last-child)::after { content: "↓"; left: 10px; right: auto; top: 43px; }
+      .flow-step:nth-child(3)::after { display: block; }
+      .text-pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .pipeline-node:nth-child(2n)::after { display: none; }
+      .pipeline-node:nth-child(4)::after { display: none; }
+      .azure-flow { grid-template-columns: 1fr; }
+      .azure-step:not(:last-child)::after { content: "↓"; right: 50%; top: auto; bottom: -20px; }
+      .azure-step:nth-child(3)::after { display: block; }
+      .controls { grid-template-columns: 1fr; }
+      .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .endpoint { grid-template-columns: 48px 1fr; gap: 7px; }
+      .endpoint span:last-child { grid-column: 2; }
+      .module-item { grid-template-columns: 1fr; gap: 3px; }
+      .role { grid-template-columns: 1fr; gap: 2px; }
+      .search { width: 100%; }
+      .footer-inner { flex-direction: column; gap: 8px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { transition: none !important; }
+    }
+    @media print {
+      @page { size: A4 landscape; margin: 12mm; }
+      :root { --bg: #fff; --shadow: none; }
+      body { font-size: 10px; color: #000; }
+      .sidebar, .topbar, .shade, .search, .copy, .skip { display: none !important; }
+      .page { margin: 0; }
+      .container { width: 100%; max-width: none; }
+      main { padding: 0; }
+      section { margin-top: 25px; break-inside: auto; }
+      .hero { padding: 22px; box-shadow: none; }
+      h1 { font-size: 32px; }
+      h2 { font-size: 22px; }
+      .card, .map-layer, .node, details { box-shadow: none; break-inside: avoid; }
+      .module-group, .engine, .mode-card { break-inside: avoid; }
+      .footer { margin-top: 25px; }
+      a { text-decoration: none; }
+    }
+  </style>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-logo" viewBox="0 0 36 36"><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M18 0 34 9v18L18 36 2 27V9zm0 6-11 6v6l11 6 5-3-11-6zm11 18V12l-6-3-5 3 6 3v6l-11 6 5 3z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+    <symbol id="i-print" viewBox="0 0 24 24"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="i-flow" viewBox="0 0 24 24"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/><path d="M9 6h5a4 4 0 0 1 4 4v5m-4-3 4 3 4-3"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 10 5-10 5L2 7zm-9 10 9 5 9-5M3 17l9 5 9-5"/></symbol>
+    <symbol id="i-model" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h6v6H9zM9 1v3m6-3v3M9 20v3m6-3v3M1 9h3m-3 6h3m16-6h3m-3 6h3"/></symbol>
+    <symbol id="i-memory" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v6c0 1.7 4 3 9 3s9-1.3 9-3V5M3 11v6c0 1.7 4 3 9 3s9-1.3 9-3v-6"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="i-data" viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 9h16M9 9v11"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 2 9 4v5c0 5-3 8-9 11-6-3-9-6-9-11V6zM8 12l3 3 5-6"/></symbol>
+    <symbol id="i-api" viewBox="0 0 24 24"><path d="M8 9H5a3 3 0 0 0 0 6h3m8-6h3a3 3 0 0 1 0 6h-3m-6-3h4M4 3l2 2m14-2-2 2M4 21l2-2m14 2-2-2"/></symbol>
+    <symbol id="i-box" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zm0 10L3 7m9 5 9-5m-9 5v10M7.5 4.5l9 5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 13 5 5L20 6"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="m6 8 4 4-4 4m6 0h6"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM13 2v7h7M8 13h8M8 17h5"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m4 19 5-5 3 3 5-6 4 5"/></symbol>
+    <symbol id="i-audio" viewBox="0 0 24 24"><path d="M2 10v4m4-8v12m4-16v20m4-15v10m4-12v14m4-10v6"/></symbol>
+    <symbol id="i-loop" viewBox="0 0 24 24"><path d="M20 7h-9a5 5 0 0 0-5 5m0 0-3-3m3 3 3-3M4 17h9a5 5 0 0 0 5-5m0 0 3 3m-3-3-3 3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="M16 16l5 5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18a5 5 0 1 1 1-9.9A7 7 0 0 1 22 11a4 4 0 0 1-1 7z"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></symbol>
+  </svg>
+
+  <a class="skip" href="#contenido">Ir al contenido</a>
+  <div class="shade" id="shade" aria-hidden="true"></div>
+
+  <aside class="sidebar" id="sidebar" aria-label="Índice de arquitectura">
+    <div class="brand">
+      <svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
+      OR<span>27</span><small>v4</small>
+    </div>
+    <p class="doc-label">Mapa técnico de la solución</p>
+    <p class="nav-label">Arquitectura</p>
+    <nav class="nav" id="nav">
+      <a href="#panorama" class="active"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>Panorama general</a>
+      <a href="#flujo"><svg class="icon" aria-hidden="true"><use href="#i-flow"/></svg>Flujo de una tarea</a>
+      <a href="#modos"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>Modos de operación</a>
+      <a href="#modelos"><svg class="icon" aria-hidden="true"><use href="#i-model"/></svg>Modelos y selección</a>
+      <a href="#memoria"><svg class="icon" aria-hidden="true"><use href="#i-memory"/></svg>Memoria híbrida</a>
+      <a href="#ejecucion"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg>Ejecución y Azure</a>
+      <a href="#datos"><svg class="icon" aria-hidden="true"><use href="#i-data"/></svg>Datos y versiones</a>
+      <a href="#seguridad"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Seguridad</a>
+      <a href="#api"><svg class="icon" aria-hidden="true"><use href="#i-api"/></svg>Contratos y API</a>
+      <a href="#modulos"><svg class="icon" aria-hidden="true"><use href="#i-box"/></svg>Mapa de módulos</a>
+      <a href="#evaluacion"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Calidad y evaluación</a>
+      <a href="#despliegue"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>Despliegue</a>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="local-status">Aplicación local · Windows</div>
+      <p>FastAPI + SQLite + CLI de IA<br>Documento autocontenido</p>
+    </div>
+  </aside>
+
+  <div class="page">
+    <header class="topbar">
+      <button class="button menu-button" id="menu" aria-label="Abrir índice" aria-controls="sidebar" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
+      <div class="breadcrumb"><span>OR27</span><span aria-hidden="true">/</span><strong>Arquitectura de la solución</strong></div>
+      <div class="top-actions">
+        <button class="button" id="toggleDetails" type="button" title="Abrir o cerrar todos los bloques desplegables"><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg><span>Expandir</span></button>
+        <button class="button primary" id="print" type="button" title="Imprimir o guardar como PDF"><svg class="icon" aria-hidden="true"><use href="#i-print"/></svg><span>Imprimir / PDF</span></button>
+      </div>
+    </header>
+
+    <main id="contenido" tabindex="-1">
+      <div class="container">
+        <section class="hero" aria-labelledby="titulo">
+          <div class="hero-content">
+            <div class="eyebrow">Arquitectura implementada · Versión 4</div>
+            <h1 id="titulo">Orquestación local,<br>inteligencia coordinada.</h1>
+            <p>OR27 convierte una solicitud en entregas versionadas y revisadas. Coordina modelos mediante sus CLI, conserva el contexto por proyecto y valida el código en entornos aislados antes de publicar el resultado.</p>
+            <div class="hero-tags">
+              <span class="tag">Localhost 127.0.0.1:8765</span>
+              <span class="tag">JSON validado por esquema</span>
+              <span class="tag">Revisión independiente</span>
+              <span class="tag">Snapshots por turno</span>
+            </div>
+          </div>
+          <div class="stats" aria-label="Datos principales">
+            <div class="stat"><strong>5</strong><span>modos de operación</span></div>
+            <div class="stat"><strong>2</strong><span>tareas simultáneas máximo</span></div>
+            <div class="stat"><strong>3</strong><span>entornos de ejecución aislada</span></div>
+            <div class="stat"><strong>2</strong><span>bases SQLite con responsabilidades separadas</span></div>
+          </div>
+        </section>
+
+        <section id="panorama" aria-labelledby="panorama-title">
+          <div class="section-heading">
+            <div><span class="section-number">01 / SISTEMA</span><h2 id="panorama-title">Panorama general</h2><p>Del navegador al artefacto final, con una autoridad transaccional local y servicios externos detrás de adaptadores acotados.</p></div>
+            <span class="section-note">Vista lógica y de despliegue</span>
+          </div>
+          <figure class="card diagram">
+            <div class="diagram-caption">
+              <h3>Mapa de componentes y responsabilidades</h3>
+              <div class="legend"><span><i></i>Aplicación</span><span><i class="data"></i>Datos / motores</span><span><i class="external"></i>Servicios externos</span></div>
+            </div>
+            <div class="map-stack">
+              <div class="map-layer local">
+                <div class="layer-label">Equipo del usuario · Navegador</div>
+                <div class="node-grid cols-3">
+                  <div class="node"><strong>Usuario</strong><p>Encargo, carpeta de proyecto, audio y preferencia de modelo.</p></div>
+                  <div class="node"><strong>Interfaz web</strong><p>Chat, modos, inventario, progreso, pruebas, revisiones y descargas.</p><code>index.html · ui.js · style.css</code></div>
+                  <div class="node"><strong>Entregables</strong><p>Texto, código, PNG, transcripción, métricas y salida real de Python.</p></div>
+                </div>
+              </div>
+              <div class="down"><span>↓ <small>HTTP local · JSON / multipart</small> ↓</span></div>
+              <div class="map-layer local">
+                <div class="layer-label">Proceso Uvicorn · FastAPI</div>
+                <div class="node-grid cols-4">
+                  <div class="node"><strong>API y validación</strong><p>TrustedHost, origen en POST, Pydantic, rutas seguras y límites de entrada.</p><code>server.py · contratos.py</code></div>
+                  <div class="node"><strong>Orquestador</strong><p>Plan, producción, pruebas, revisión, corrección y publicación.</p><code>motor.py · especiales.py</code></div>
+                  <div class="node"><strong>Selector de perfiles</strong><p>Rol, preferencia, independencia, historial y hasta tres intentos.</p><code>selector.py</code></div>
+                  <div class="node blue"><strong>Estado y memoria</strong><p>Turnos, eventos, snapshots, recuperación híbrida y capturas.</p><code>estado.py · memoria.py</code></div>
+                </div>
+                <div class="down"><span>↓ <small>ThreadPoolExecutor · 2 trabajadores</small> ↓</span></div>
+                <div class="node-grid cols-4">
+                  <div class="node violet"><strong>Adaptadores de IA</strong><p>CLI sin herramientas, transporte JSON y verificación del modelo resuelto.</p><code>proveedores.py · cli_*.py</code></div>
+                  <div class="node blue"><strong>Motores especiales</strong><p>FFmpeg, Whisper, Codex Image, Docker y respaldo WASI.</p><code>audio.py · imagen.py · ejecucion.py</code></div>
+                  <div class="node blue"><strong>Verificación</strong><p>Suite contractual independiente y pruebas del propio proyecto.</p><code>verificacion.py</code></div>
+                  <div class="node violet"><strong>Intermediario Azure</strong><p>Empaqueta, solicita ACI, recupera logs y limpia recursos efímeros.</p><code>azure_recursos.py</code></div>
+                </div>
+              </div>
+              <div class="down"><span>↓ <small>datos mínimos necesarios</small> ↓</span></div>
+              <div class="node-grid cols-3">
+                <div class="map-layer local">
+                  <div class="layer-label">Persistencia local</div>
+                  <div class="node blue"><strong>SQLite + archivos</strong><p><code>orquestador.sqlite</code> como autoridad; <code>memoria.sqlite</code> derivado; artefactos en <code>tareas/</code>.</p></div>
+                </div>
+                <div class="map-layer cloud">
+                  <div class="layer-label">Proveedores de IA</div>
+                  <div class="node violet"><strong>Modelos mediante CLI</strong><p>Planificación, texto, código, corrección, revisión e imagen. Reciben el contexto necesario y devuelven datos estructurados.</p></div>
+                </div>
+                <div class="map-layer cloud">
+                  <div class="layer-label">Azure · Central US</div>
+                  <div class="node violet"><strong>Blob + ARM + ACI + ACR</strong><p>Entrada temporal, contenedores aislados, imagen privada y ejecución de pruebas u oráculos sin credenciales en el invitado.</p></div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="small muted" style="margin-top:16px">El código generado no escribe en el proyecto original. OR27 materializa copias, verifica hashes y publica únicamente la versión registrada en la tarea.</figcaption>
+          </figure>
+        </section>
+
+        <section id="flujo" aria-labelledby="flujo-title">
+          <div class="section-heading">
+            <div><span class="section-number">02 / ORQUESTACIÓN</span><h2 id="flujo-title">Ciclo de vida de una tarea</h2><p>Una petición crea un identificador persistente; cada seguimiento abre un turno dentro del mismo chat.</p></div>
+            <span class="section-note"><code>app/motor.py:702</code></span>
+          </div>
+          <div class="card card-pad">
+            <div class="flow">
+              <div class="flow-step"><span class="step-index">01</span><h3>Recibir</h3><p>Validar mensaje, modo, preferencia, archivos o audio. Auto clasifica texto, imagen o ejecución.</p></div>
+              <div class="flow-step"><span class="step-index">02</span><h3>Persistir</h3><p>Crear tarea, mensaje, proyecto base y manifiesto SHA-256 antes de encolar.</p></div>
+              <div class="flow-step"><span class="step-index">03</span><h3>Ejecutar</h3><p>Uno de dos trabajadores recupera la tarea y dirige el flujo general o especial.</p></div>
+              <div class="flow-step"><span class="step-index">04</span><h3>Contrastar</h3><p>Validar contratos, AST, pruebas propias, suite independiente y revisión adversarial.</p></div>
+              <div class="flow-step"><span class="step-index">05</span><h3>Publicar</h3><p>Guardar veredicto, resultado, snapshot y archivos descargables con integridad comprobada.</p></div>
+            </div>
+          </div>
+
+          <div class="card card-pad" style="margin-top:16px">
+            <h3>Pipeline del modo Texto</h3>
+            <p class="small muted" style="margin-top:5px">El planificador devuelve de 1 a 6 pasos, hasta 24 rutas y de 1 a 10 criterios. Los archivos nuevos suman como máximo 120 000 caracteres por turno.</p>
+            <div class="text-pipeline">
+              <div class="pipeline-node"><svg class="icon" aria-hidden="true"><use href="#i-flow"/></svg><strong>Planificar</strong><span>Criterios + pasos</span></div>
+              <div class="pipeline-node"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><strong>Diseñar pruebas</strong><span>Sin ver la implementación</span></div>
+              <div class="pipeline-node"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg><strong>Producir</strong><span>Archivos completos</span></div>
+              <div class="pipeline-node"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><strong>Validar</strong><span>Esquema + rutas + AST</span></div>
+              <div class="pipeline-node"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg><strong>Ejecutar</strong><span>Pruebas reales aisladas</span></div>
+              <div class="pipeline-node"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><strong>Revisar</strong><span>Modelo independiente</span></div>
+              <div class="pipeline-node"><svg class="icon" aria-hidden="true"><use href="#i-box"/></svg><strong>Entregar</strong><span>Resultado + snapshot</span></div>
+            </div>
+            <div class="loop-note"><svg class="icon" aria-hidden="true"><use href="#i-loop"/></svg><div><strong>Una corrección acotada.</strong> RECHAZADO, o INCIERTO con una prueba independiente roja, permite una segunda ronda. El corrector reescribe solo rutas existentes; los autores y el revisor anterior quedan excluidos según el rol. Después se publica APROBADO, RECHAZADO o INCIERTO.</div></div>
+          </div>
+
+          <div class="grid-3" style="margin-top:16px">
+            <article class="card card-pad"><span class="badge">Continuar</span><h3 style="margin-top:10px">Nuevo turno, mismo ID</h3><p class="small muted" style="margin-top:7px">Conserva proyecto, preferencia, mensajes y versiones. Un envío activo devuelve 409 para evitar solapamientos.</p></article>
+            <article class="card card-pad"><span class="badge blue">Reanudar</span><h3 style="margin-top:10px">Recuperar infraestructura</h3><p class="small muted" style="margin-top:7px">Repite el turno interrumpido, salta pasos confirmados y reutiliza capturas con el mismo hash de entrada sin duplicar inferencia.</p></article>
+            <article class="card card-pad"><span class="badge violet">Revertir</span><h3 style="margin-top:10px">Cargar una versión</h3><p class="small muted" style="margin-top:7px">Una petición de reversión lee el snapshot indicado, verifica sus hashes y genera una nueva entrega sin borrar el historial.</p></article>
+          </div>
+        </section>
+
+        <section id="modos" aria-labelledby="modos-title">
+          <div class="section-heading">
+            <div><span class="section-number">03 / CAPACIDADES</span><h2 id="modos-title">Cinco modos, una misma trazabilidad</h2><p>Los flujos especiales reutilizan persistencia, capturas, revisión, corrección y publicación del núcleo.</p></div>
+            <span class="section-note"><code>app/especiales.py</code></span>
+          </div>
+          <div class="grid-3">
+            <article class="card mode-card">
+              <div class="mode-head"><span class="mode-icon"><svg class="icon" aria-hidden="true"><use href="#i-flow"/></svg></span><h3>Auto</h3></div>
+              <p>Reconoce expresiones habituales en español y enruta a Texto, Imagen o Ejecutar. Audio requiere adjunto y selección explícita del modo.</p>
+              <div class="mini-flow"><span>Mensaje</span><b>→</b><span>detectar()</span><b>→</b><span>Modo</span></div>
+              <div class="deliverable">Punto de decisión: <code>app/server.py:110</code></div>
+            </article>
+            <article class="card mode-card featured">
+              <div class="mode-head"><span class="mode-icon"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg></span><h3>Texto y proyectos</h3></div>
+              <p>Analiza o modifica proyectos existentes y crea documentos, tablas, aplicaciones o código nuevo. La carpeta original permanece separada de la base inmutable y del estado acumulado por turno.</p>
+              <div class="mini-flow"><span>Contexto</span><b>→</b><span>Plan</span><b>→</b><span>Archivos</span><b>→</b><span>Pruebas</span><b>→</b><span>Revisión</span></div>
+              <div class="deliverable">Salida: archivos UTF-8 completos, revisión y evidencia de pruebas.</div>
+            </article>
+            <article class="card mode-card">
+              <div class="mode-head"><span class="mode-icon"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg></span><h3>Imagen</h3></div>
+              <p>Una sesión efímera de Codex genera una vez por turno. Otra sesión con Luna compara los píxeles con el encargo.</p>
+              <div class="mini-flow"><span>Codex</span><b>→</b><span>PNG</span><b>→</b><span>Luna</span></div>
+              <div class="deliverable">Salida: <code>imagen.png</code> validada con Pillow + dictamen visual.</div>
+            </article>
+            <article class="card mode-card">
+              <div class="mode-head"><span class="mode-icon"><svg class="icon" aria-hidden="true"><use href="#i-audio"/></svg></span><h3>Audio</h3></div>
+              <p>FFmpeg y faster-whisper procesan localmente la pista. Un modelo redacta el análisis con los datos derivados y otro lo revisa.</p>
+              <div class="mini-flow"><span>PCM 16 kHz</span><b>→</b><span>Whisper</span><b>→</b><span>Análisis</span></div>
+              <div class="deliverable">Salida: <code>transcripcion.txt</code>, <code>metricas.json</code>, <code>analisis.txt</code>.</div>
+            </article>
+            <article class="card mode-card featured">
+              <div class="mode-head"><span class="mode-icon"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg></span><h3>Ejecutar Python</h3></div>
+              <p>Genera un único programa autocontenido de biblioteca estándar, lo ejecuta sin red ni carpetas del usuario y revisa la salida real. Un fallo de ejecución provoca corrección; un seguimiento puede modificar y volver a correr el programa.</p>
+              <div class="mini-flow"><span>programa.py</span><b>→</b><span>Docker / WASI</span><b>→</b><span>salida.txt</span><b>→</b><span>Revisión</span></div>
+              <div class="deliverable">Salida: <code>programa.py</code>, <code>salida.txt</code> y veredicto.</div>
+            </article>
+          </div>
+          <div class="notice"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><div><strong>Audio dentro de la frontera local.</strong> Se admiten hasta 50 MiB, 10 minutos y 8 canales. La grabación y las muestras permanecen en la laptop; los proveedores elegidos pueden recibir transcripción, segmentos y mediciones para redactar y revisar.</div></div>
+        </section>
+
+        <section id="modelos" aria-labelledby="modelos-title">
+          <div class="section-heading">
+            <div><span class="section-number">04 / INTELIGENCIA</span><h2 id="modelos-title">Selección multimodelo por rol</h2><p>El selector combina inventario, preferencias, independencia y resultados observados. La aplicación orquesta; los modelos solo devuelven datos.</p></div>
+            <span class="section-note"><code>app/selector.py</code> · <code>app/proveedores.py</code></span>
+          </div>
+          <div class="grid-2">
+            <article class="card card-pad">
+              <h3>Política de selección</h3>
+              <ol class="ordered" style="margin-top:18px">
+                <li><strong>Comprobar el perfil</strong>Ejecutable, versión inventariada, esquema JSON y prioridad para el rol.</li>
+                <li><strong>Aplicar preferencias</strong>Elección del chat o variables PLANNER, WORKER, FALLBACK y REVIEW.</li>
+                <li><strong>Garantizar independencia</strong>Excluir autores y preferir otra familia para revisión y corrección.</li>
+                <li><strong>Ajustar por historial</strong>Desde tres intentos se ponderan errores, rechazos y aprobaciones.</li>
+                <li><strong>Recuperar o alternar</strong>Reutilizar capturas válidas; en errores, hasta tres perfiles y preferencia por otro CLI.</li>
+              </ol>
+            </article>
+            <article class="card card-pad">
+              <h3>Asignación inicial por rol</h3>
+              <div class="role-list">
+                <div class="role"><strong>Planificación</strong><span>Claude Sonnet; alternativa Qwen4 Max.</span></div>
+                <div class="role"><strong>Documentos</strong><span>Claude Haiku y después Qwen Flash.</span></div>
+                <div class="role"><strong>Código</strong><span>DeepSeek Flash mediante Qwen Code.</span></div>
+                <div class="role"><strong>Complejo / corrección</strong><span>Sonnet o Qwen4 Max, con plazo ampliado.</span></div>
+                <div class="role"><strong>Revisión</strong><span>Otro modelo; preferencia por una familia distinta.</span></div>
+              </div>
+            </article>
+          </div>
+          <div class="grid-2" style="margin-top:16px">
+            <article class="card card-pad">
+              <span class="badge violet">Transporte directo</span>
+              <h3 style="margin-top:10px">Adaptadores principales</h3>
+              <p class="small muted" style="margin-top:6px">Claude, Qwen, Antigravity y Mistral Vibe tienen preparación y lectura específica en <code>proveedores.py</code>.</p>
+              <div class="providers"><span class="provider">claude</span><span class="provider">qwen</span><span class="provider">agy</span><span class="provider">vibe</span></div>
+              <p class="small muted" style="margin-top:13px">Los puentes amplían el catálogo con Codex, Kimi, Grok, Gemini, MiniMax, Ollama, OpenCode, Copilot, CodeBuddy, Muse, Z.ai y OpenClaw.</p>
+              <div class="providers"><span class="provider">cli_principales.py</span><span class="provider">cli_adicionales.py</span></div>
+            </article>
+            <article class="card card-pad">
+              <span class="badge">Contrato común</span>
+              <h3 style="margin-top:10px">Invocación estructurada</h3>
+              <div class="mini-flow"><span>Ruta</span><b>→</b><span>Prompt + esquema</span><b>→</b><span>CLI temporal</span><b>→</b><span>JSON</span><b>→</b><span>Validación</span></div>
+              <ul class="small muted" style="margin-top:15px; display:grid; gap:7px">
+                <li>Directorio temporal y herramientas deshabilitadas.</li>
+                <li>Modelo real comparado con el identificador canónico inventariado.</li>
+                <li>Errores clasificados por sesión, cuota, tiempo, herramientas, formato, contexto o proveedor.</li>
+                <li>Duración y costo conocido registrados; el costo ausente permanece desconocido.</li>
+                <li>Variables de Azure retiradas del entorno de los modelos.</li>
+              </ul>
+            </article>
+          </div>
+          <div class="notice"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><div>La presencia de un adaptador no activa automáticamente un perfil. La ruta debe existir, coincidir con la versión comprobada y tener una política de selección. Imagen utiliza su motor Codex específico.</div></div>
+        </section>
+
+        <section id="memoria" aria-labelledby="memoria-title">
+          <div class="section-heading">
+            <div><span class="section-number">05 / CONTEXTO</span><h2 id="memoria-title">Memoria híbrida y acotada</h2><p>El estado operativo y el índice de búsqueda tienen ciclos de vida distintos: borrar la memoria derivada no elimina ninguna entrega.</p></div>
+            <span class="section-note">FTS5 + vectores + RRF</span>
+          </div>
+          <div class="card diagram">
+            <div class="memory-flow">
+              <div class="memory-col">
+                <span class="badge">Entradas</span>
+                <h3 style="margin-top:11px">Fragmentación e indexación</h3>
+                <div class="memory-item"><strong>Python</strong><span>AST por módulo, clase y función.</span></div>
+                <div class="memory-item"><strong>Markdown / texto</strong><span>Secciones y bloques de hasta 1 600 caracteres.</span></div>
+                <div class="memory-item"><strong>Conversación / criterios</strong><span>Un turno o criterio con proyecto, hash y vigencia.</span></div>
+                <div class="memory-item"><strong>Indexación incremental</strong><span>Solo contenido nuevo; fragmentos anteriores quedan no vigentes.</span></div>
+              </div>
+              <div class="memory-arrow" aria-hidden="true">→</div>
+              <div class="memory-col">
+                <span class="badge blue">Índice derivado</span>
+                <h3 style="margin-top:11px"><code>datos/memoria.sqlite</code></h3>
+                <div class="memory-item"><strong><code>chunks</code> + <code>chunks_fts</code></strong><span>Metadatos, citas y BM25 sobre ruta, símbolo y texto.</span></div>
+                <div class="memory-item"><strong><code>vec_chunks</code></strong><span>sqlite-vec, distancia coseno y partición por proyecto.</span></div>
+                <div class="memory-item"><strong><code>consultas</code> + <code>meta</code></strong><span>Caché de vectores y estado del índice.</span></div>
+                <div class="memory-item"><strong>Recuperación híbrida</strong><span>20 candidatos por vía, fusión RRF y diversidad por ruta.</span></div>
+              </div>
+              <div class="memory-arrow" aria-hidden="true">→</div>
+              <div class="memory-col">
+                <span class="badge violet">Contexto</span>
+                <h3 style="margin-top:11px">Prompt con procedencia</h3>
+                <div class="memory-item"><strong>Fuentes pequeñas completas</strong><span>Proyecto original incluido si cabe en el presupuesto.</span></div>
+                <div class="memory-item"><strong>Hasta 8 fragmentos</strong><span>Cita <code>ruta:líneas</code>, turno y SHA-256.</span></div>
+                <div class="memory-item"><strong>Máximo 24 000 caracteres</strong><span>Entrega actual separada; dos turnos recientes en la solicitud.</span></div>
+                <div class="memory-item"><strong>Trazabilidad</strong><span>Fuentes, candidatos, selección y latencia en <code>events</code>.</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:16px">
+            <article class="card card-pad">
+              <div class="db-title"><span class="db-icon"><svg class="icon" aria-hidden="true"><use href="#i-model"/></svg></span><div><h3>Trabajador ONNX efímero</h3><p><code>app/memoria_worker.py</code></p></div></div>
+              <ul class="small muted" style="margin-top:15px; display:grid; gap:7px">
+                <li>Modelo <code>intfloat/multilingual-e5-small</code>, vectores float32 de 384 dimensiones.</li>
+                <li>Proceso separado, un hilo, lotes de cuatro y liberación al terminar.</li>
+                <li>Descarga solo por instalación explícita; caché local persistente.</li>
+                <li>Se activa en proyectos grandes, chats largos o con <code>OR27_EMBEDDINGS=1</code>.</li>
+                <li>Exige por defecto 2 048 MiB libres antes de cargar el modelo.</li>
+              </ul>
+            </article>
+            <article class="card card-pad">
+              <div class="db-title"><span class="db-icon"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg></span><div><h3>Vigencia y aislamiento</h3><p>La búsqueda nunca mezcla proyectos.</p></div></div>
+              <ul class="small muted" style="margin-top:15px; display:grid; gap:7px">
+                <li>Filtros obligatorios por proyecto, ámbito y fragmento vigente.</li>
+                <li>Decisiones y criterios estructurados viven en la base autoritativa.</li>
+                <li>El contenido recuperado se marca como datos, no como instrucciones.</li>
+                <li>Sin RAM, dependencias o caché suficiente, la recuperación continúa con FTS5.</li>
+                <li>Una fuente original obligatoria ausente impide aprobar por defecto.</li>
+              </ul>
+            </article>
+          </div>
+        </section>
+
+        <section id="ejecucion" aria-labelledby="ejecucion-title">
+          <div class="section-heading">
+            <div><span class="section-number">06 / RUNTIME</span><h2 id="ejecucion-title">Ejecución aislada por tipo de carga</h2><p>Docker cubre programas y proyectos, WASI sirve de respaldo para un programa, y Azure ACI ejecuta proyectos u oráculos.</p></div>
+            <span class="section-note"><code>app/ejecucion.py</code> · <code>app/azure_recursos.py</code></span>
+          </div>
+          <div class="grid-3">
+            <article class="card engine">
+              <div class="engine-head"><span class="mode-icon"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg></span><span class="badge">Local</span></div>
+              <h3>Docker · Python 3.13</h3>
+              <p>Programa individual por stdin o proyecto con <code>unittest discover</code>. Imagen fijada por digest, red desactivada, usuario 65534 y capacidades retiradas.</p>
+              <div class="specs"><span>128 / 256 MiB</span><span>0,75 CPU</span><span>32 KiB salida</span><span>8 / 35 s CPU</span><span>/tmp acotado</span></div>
+            </article>
+            <article class="card engine">
+              <div class="engine-head"><span class="mode-icon"><svg class="icon" aria-hidden="true"><use href="#i-box"/></svg></span><span class="badge blue">Respaldo</span></div>
+              <h3>Wasmtime · CPython WASI</h3>
+              <p>Un módulo fijo de control ejecuta CPython 3.12 para WebAssembly. Sin shell, red, entorno heredado, directorios preabiertos ni archivos del proyecto.</p>
+              <div class="specs"><span>128 MiB lineal</span><span>10⁹ combustible</span><span>90 s proceso</span><span>120 000 bytes</span><span>1 instancia</span></div>
+            </article>
+            <article class="card engine">
+              <div class="engine-head"><span class="mode-icon"><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg></span><span class="badge violet">Remoto</span></div>
+              <h3>Azure Container Instances</h3>
+              <p>Proyectos y oráculos en un grupo efímero sin IP pública ni identidad en el contenedor principal. La imagen Python se importa a ACR.</p>
+              <div class="specs"><span>1 vCPU</span><span>2 GB</span><span>15 min pruebas</span><span>32 KiB logs</span><span>1 trabajo activo</span></div>
+            </article>
+          </div>
+
+          <div class="card card-pad" style="margin-top:16px">
+            <div class="section-heading" style="margin-bottom:4px">
+              <div><h3>Frontera de confianza del intermediario Azure</h3><p>El modelo entrega archivos; OR27 conserva el control de operación, imagen, comandos, región y recursos.</p></div>
+              <span class="badge violet">rg-or27-lab-centralus</span>
+            </div>
+            <div class="azure-flow">
+              <div class="azure-step"><b>01</b><strong>Validar</strong><span>Operación cerrada: pruebas u oráculo; rutas, número y tamaño del paquete.</span></div>
+              <div class="azure-step"><b>02</b><strong>Autenticar</strong><span>Secreto DPAPI → credencial en memoria → tokens OAuth con ámbito mínimo.</span></div>
+              <div class="azure-step"><b>03</b><strong>Transportar</strong><span>ZIP a Blob privado y SAS de delegación de solo lectura durante 15 minutos.</span></div>
+              <div class="azure-step"><b>04</b><strong>Inicializar</strong><span>Solo el init container recibe la SAS y extrae a un volumen compartido.</span></div>
+              <div class="azure-step"><b>05</b><strong>Ejecutar</strong><span><code>su nobody</code>, UID/GID 65534, proyecto de solo lectura y /tmp separado.</span></div>
+              <div class="azure-step"><b>06</b><strong>Recoger</strong><span>Logs por ARM, resultado local y eliminación del grupo ACI y blob de entrada.</span></div>
+            </div>
+            <div class="notice amber"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><div><strong>Control de gasto actual.</strong> El presupuesto mensual de 50 USD conserva alertas al 50 %, 80 % y 100 %. La consulta local de Cost Management está desactivada; <code>OR27_AZURE_VERIFICAR_COSTE=1</code> vuelve a exigir una lectura válida antes de crear trabajos.</div></div>
+          </div>
+
+          <details style="margin-top:16px">
+            <summary>Límites de entrada, ejecución y concurrencia <span class="count">matriz técnica</span></summary>
+            <div class="details-body">
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Recurso</th><th>Límite</th><th>Aplicación</th></tr></thead>
+                  <tbody>
+                    <tr><td>Mensaje</td><td>3–12 000 caracteres</td><td>Validación efectiva en <code>server.py</code>.</td></tr>
+                    <tr><td>Proyecto de entrada</td><td>500 archivos · 5 MiB total · 2 MiB/archivo</td><td>Texto UTF-8, rutas seguras y exclusiones de secretos, binarios y dependencias.</td></tr>
+                    <tr><td>Entrega nueva</td><td>120 000 caracteres por turno</td><td>Artefactos heredados no descuentan el presupuesto; cada ruta cuenta una vez.</td></tr>
+                    <tr><td>Programa Docker</td><td>128 MiB · 8 s CPU · 25 s espera · 16 PID</td><td>Un único programa, biblioteca estándar y 32 KiB de salida.</td></tr>
+                    <tr><td>Proyecto Docker</td><td>256 MiB · 35 s CPU · 40 s espera · 32 PID</td><td>Proyecto montado de solo lectura; contenedores de pruebas seriales.</td></tr>
+                    <tr><td>Audio</td><td>50 MiB · 600 s · 8 canales</td><td>Inspección 30 s, conversión 60 s e inferencia Whisper hasta 7 min.</td></tr>
+                    <tr><td>Servidor</td><td>1 instancia Uvicorn · 2 tareas</td><td>Una indexación de embeddings y una ejecución de pruebas por vez.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <section id="datos" aria-labelledby="datos-title">
+          <div class="section-heading">
+            <div><span class="section-number">07 / PERSISTENCIA</span><h2 id="datos-title">Estado autoritativo y artefactos inmutables</h2><p>SQLite coordina el estado; el sistema de archivos conserva copias legibles, versionadas y verificables.</p></div>
+            <span class="section-note"><code>app/estado.py</code></span>
+          </div>
+          <div class="data-layout">
+            <div style="display:grid; gap:16px">
+              <article class="card card-pad">
+                <div class="db-title"><span class="db-icon"><svg class="icon" aria-hidden="true"><use href="#i-data"/></svg></span><div><h3><code>datos/orquestador.sqlite</code></h3><p>Autoridad transaccional de tareas y evidencia.</p></div></div>
+                <div class="table-list"><code>tasks</code><code>turns</code><code>messages</code><code>events</code><code>captures</code><code>decisions</code><code>snapshots</code><code>snapshot_revisions</code></div>
+                <p class="small muted" style="margin-top:14px"><code>tasks.generation</code> implementa control optimista: toda escritura exige la versión leída. Estado terminal y snapshot se confirman en la misma transacción.</p>
+              </article>
+              <article class="card card-pad">
+                <div class="db-title"><span class="db-icon"><svg class="icon" aria-hidden="true"><use href="#i-memory"/></svg></span><div><h3><code>datos/memoria.sqlite</code></h3><p>Índice derivado, separado y reconstruible.</p></div></div>
+                <div class="table-list"><code>chunks</code><code>chunks_fts</code><code>vec_chunks</code><code>consultas</code><code>meta</code></div>
+                <p class="small muted" style="margin-top:14px">WAL, caché aproximada de 2 MiB por conexión y <code>mmap_size=0</code>. Los vectores y el texto se regeneran desde los artefactos conservados.</p>
+              </article>
+            </div>
+            <article class="card card-pad">
+              <div class="db-title"><span class="db-icon"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg></span><div><h3><code>tareas/&lt;id&gt;/</code></h3><p>Expediente completo por conversación.</p></div></div>
+              <pre class="tree"><b>tareas/&lt;fecha-id&gt;/</b>
+├── solicitud.md
+├── estado.json
+├── plan.json
+├── entrada/              <span>audio original</span>
+├── mensajes/             <span>turnos del chat</span>
+├── proyecto/
+│   ├── base/             <span>original inmutable</span>
+│   └── actual/           <span>estado acumulado</span>
+├── registros/
+│   └── turno-N/version-M/evento/
+├── revisiones/           <span>dictamen por ronda</span>
+├── pruebas/              <span>salidas reales</span>
+├── verificacion/         <span>suites contractuales</span>
+├── snapshots/            <span>manifiestos por turno</span>
+└── resultado/            <span>entrega publicada</span></pre>
+              <p class="small muted">Las escrituras usan archivo temporal y reemplazo atómico. Cada entrega guarda modelo, evento, turno, versión y SHA-256.</p>
+            </article>
+          </div>
+          <div class="grid-3" style="margin-top:16px">
+            <article class="card card-pad"><h3>Capturas reutilizables</h3><p class="small muted" style="margin-top:7px">La respuesta se guarda antes de validar el contrato. Etapa, perfil y hash de entrada permiten reanudar sin repetir llamadas completadas.</p></article>
+            <article class="card card-pad"><h3>Eventos y métricas</h3><p class="small muted" style="margin-top:7px">Rol, perfil, versión, motivo, duración, costo conocido, estado, calidad y modelo real alimentan inventario y selección.</p></article>
+            <article class="card card-pad"><h3>Integridad al descargar</h3><p class="small muted" style="margin-top:7px">Solo se publican entregas registradas en estados terminales. Un cambio posterior de bytes produce conflicto en lugar de una descarga silenciosa.</p></article>
+          </div>
+        </section>
+
+        <section id="seguridad" aria-labelledby="seguridad-title">
+          <div class="section-heading">
+            <div><span class="section-number">08 / CONFIANZA</span><h2 id="seguridad-title">Controles transversales de seguridad</h2><p>La arquitectura separa entrada, modelos, control de recursos y ejecución del código generado.</p></div>
+            <span class="section-note">Uso personal en localhost</span>
+          </div>
+          <div class="controls">
+            <article class="card control"><svg class="icon" aria-hidden="true"><use href="#i-api"/></svg><h3>Frontera HTTP</h3><p>Enlace a 127.0.0.1, TrustedHostMiddleware, validación de Origin en POST, Cache-Control no-store y X-Content-Type-Options nosniff.</p></article>
+            <article class="card control"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg><h3>Rutas y contenido</h3><p>Rutas normalizadas dentro de la base, rechazo de traversal y symlinks, UTF-8 válido, exclusiones de secretos y hashes SHA-256.</p></article>
+            <article class="card control"><svg class="icon" aria-hidden="true"><use href="#i-model"/></svg><h3>Modelos sin herramientas</h3><p>CLI en carpetas temporales, permisos restringidos, salida estructurada y contenido recuperado tratado como datos.</p></article>
+            <article class="card control"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg><h3>Código confinado</h3><p>Docker y WASI sin red; usuario sin privilegios y recursos limitados. Docker añade root de solo lectura y capacidades retiradas; ACI usa proyecto de solo lectura, UID 65534 y /tmp separado.</p></article>
+            <article class="card control"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><h3>Credencial Azure</h3><p>DPAPI vinculado al usuario, entropía específica, ACL restringida, escritura atómica y almacenamiento fuera de OneDrive.</p></article>
+            <article class="card control"><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg><h3>Mínimo privilegio en nube</h3><p>Roles acotados al grupo piloto y ACR; SAS solo en init container; el invitado no recibe tokens ni variables de identidad.</p></article>
+          </div>
+          <div class="notice amber"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><div><strong>Alcance de exposición.</strong> El servicio está diseñado para uso personal en este equipo y no incorpora autenticación para publicarlo en red. La sincronización de OneDrive se rige por la configuración del equipo.</div></div>
+        </section>
+
+        <section id="api" aria-labelledby="api-title">
+          <div class="section-heading">
+            <div><span class="section-number">09 / CONTRATOS</span><h2 id="api-title">API local y esquemas de intercambio</h2><p>La interfaz y la batería comparten la misma API FastAPI. Los modelos reciben contratos JSON distintos por etapa.</p></div>
+            <button class="button" type="button" data-open-group="api"><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg>Abrir endpoints</button>
+          </div>
+          <div data-api-group>
+            <details open>
+              <summary>Tareas y conversación <span class="count">7 operaciones</span></summary>
+              <div class="details-body">
+                <div class="endpoint"><span class="method post">POST</span><code>/api/tareas</code><span>Crear y encolar una tarea JSON.</span></div>
+                <div class="endpoint"><span class="method post">POST</span><code>/api/audio</code><span>Crear tarea de audio por multipart.</span></div>
+                <div class="endpoint"><span class="method">GET</span><code>/api/tareas</code><span>Listar historial y estados.</span></div>
+                <div class="endpoint"><span class="method">GET</span><code>/api/tareas/{tid}</code><span>Detalle, mensajes, eventos y entregas.</span></div>
+                <div class="endpoint"><span class="method post">POST</span><code>/api/tareas/{tid}/mensajes</code><span>Añadir un turno al mismo chat.</span></div>
+                <div class="endpoint"><span class="method post">POST</span><code>/api/tareas/{tid}/reanudar</code><span>Recuperar ejecución interrumpida o fallida.</span></div>
+                <div class="endpoint"><span class="method post">POST</span><code>/api/tareas/{tid}/reiniciar</code><span>Crear un nuevo intento conservando el origen.</span></div>
+              </div>
+            </details>
+            <details>
+              <summary>Artefactos y versiones <span class="count">4 operaciones</span></summary>
+              <div class="details-body">
+                <div class="endpoint"><span class="method">GET</span><code>/api/tareas/{tid}/archivo/{path}</code><span>Descargar entrega revisada.</span></div>
+                <div class="endpoint"><span class="method">GET</span><code>/api/tareas/{tid}/imagen</code><span>Vista previa del PNG publicado.</span></div>
+                <div class="endpoint"><span class="method">GET</span><code>/api/tareas/{tid}/turnos/{turno}</code><span>Detalle y manifiesto de un snapshot.</span></div>
+                <div class="endpoint"><span class="method">GET</span><code>/api/tareas/{tid}/turnos/{turno}/archivo/{path}</code><span>Descargar archivo histórico íntegro.</span></div>
+              </div>
+            </details>
+            <details>
+              <summary>Capacidades, inventario e interfaz <span class="count">5 operaciones</span></summary>
+              <div class="details-body">
+                <div class="endpoint"><span class="method">GET</span><code>/api/capacidades</code><span>Disponibilidad de imagen, audio y ejecución.</span></div>
+                <div class="endpoint"><span class="method">GET</span><code>/api/inventario</code><span>Perfiles, estado e historial de modelos.</span></div>
+                <div class="endpoint"><span class="method">GET</span><code>/api/fichas/{ficha}</code><span>Documentación operativa de un CLI.</span></div>
+                <div class="endpoint"><span class="method">GET</span><code>/</code><span>Aplicación web principal.</span></div>
+                <div class="endpoint"><span class="method">GET</span><code>/static/{nombre}</code><span>Solo <code>ui.js</code> y <code>style.css</code>.</span></div>
+              </div>
+            </details>
+          </div>
+          <div class="grid-4" style="margin-top:16px">
+            <article class="card card-pad"><span class="badge">PLAN</span><h3 style="margin-top:10px">Planificación</h3><p class="small muted" style="margin-top:6px"><code>limite</code>, <code>criterios[]</code>, <code>pasos[]</code>; cada paso contiene título, instrucción, tipo y rutas.</p></article>
+            <article class="card card-pad"><span class="badge blue">ENTREGA</span><h3 style="margin-top:10px">Producción</h3><p class="small muted" style="margin-top:6px"><code>archivos[]</code> con ruta y contenido completo. Rutas exactas, tamaño agregado y sintaxis Python validados.</p></article>
+            <article class="card card-pad"><span class="badge violet">REVISIÓN</span><h3 style="margin-top:10px">Dictamen</h3><p class="small muted" style="margin-top:6px">APROBADO, RECHAZADO o INCIERTO; evidencia, cambios y evaluaciones CUMPLE/FALLA/INCIERTO por criterio.</p></article>
+            <article class="card card-pad"><span class="badge amber">VERIFICACIÓN</span><h3 style="margin-top:10px">Aceptación</h3><p class="small muted" style="margin-top:6px"><code>or27_verificacion.py</code> con unittest, derivado de la petición, criterios y API pública sin ver la implementación.</p></article>
+          </div>
+        </section>
+
+        <section id="modulos" aria-labelledby="modulos-title">
+          <div class="section-heading">
+            <div><span class="section-number">10 / CÓDIGO</span><h2 id="modulos-title">Mapa de módulos</h2><p>Responsabilidad concreta de cada componente dentro del repositorio.</p></div>
+            <label class="search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="moduleSearch" type="search" placeholder="Filtrar módulo o responsabilidad" aria-label="Filtrar módulos"></label>
+          </div>
+          <p id="moduleCount" class="small muted" role="status" style="margin-bottom:12px">25 componentes agrupados</p>
+          <div class="module-groups" id="moduleGroups">
+            <div class="module-group card">
+              <h3>Presentación y entrada</h3>
+              <div class="module-item"><code>app/index.html</code><span>Estructura de chat, modos, inventario, archivos y actividad.</span></div>
+              <div class="module-item"><code>app/ui.js</code><span>Estado de interfaz, peticiones HTTP, seguimiento y renderizado.</span></div>
+              <div class="module-item"><code>app/style.css</code><span>Diseño adaptable de escritorio y móvil.</span></div>
+              <div class="module-item"><code>app/server.py</code><span>FastAPI, validación HTTP, endpoints y pool de dos trabajadores.</span></div>
+            </div>
+            <div class="module-group card">
+              <h3>Núcleo de orquestación</h3>
+              <div class="module-item"><code>app/motor.py</code><span>Plan, producción, informes fragmentados, pruebas, revisión, corrección y publicación.</span></div>
+              <div class="module-item"><code>app/especiales.py</code><span>Planes y ciclos específicos de Imagen, Audio y Ejecutar.</span></div>
+              <div class="module-item"><code>app/contratos.py</code><span>Esquemas JSON, rutas, límites, AST y coherencia de veredictos.</span></div>
+              <div class="module-item"><code>app/verificacion.py</code><span>Diseño, conservación, reparación y ejecución de suites independientes.</span></div>
+            </div>
+            <div class="module-group card">
+              <h3>Modelos e inventario</h3>
+              <div class="module-item"><code>app/selector.py</code><span>Ranking por rol, independencia, métricas, capturas y alternativas.</span></div>
+              <div class="module-item"><code>app/proveedores.py</code><span>Catálogo de rutas, adaptación directa, diagnóstico y lectura JSON.</span></div>
+              <div class="module-item"><code>app/cli_principales.py</code><span>Puentes Codex, Kimi, Grok, Gemini, MiniMax y Ollama.</span></div>
+              <div class="module-item"><code>app/cli_adicionales.py</code><span>Puentes OpenCode, Copilot, CodeBuddy, Muse, Z.ai y OpenClaw.</span></div>
+              <div class="module-item"><code>inventario/</code><span>Fichas, perfiles, versiones, prioridades y comprobación del catálogo.</span></div>
+            </div>
+            <div class="module-group card">
+              <h3>Estado y contexto</h3>
+              <div class="module-item"><code>app/estado.py</code><span>SQLite autoritativo, concurrencia, turnos, snapshots, capturas y archivos.</span></div>
+              <div class="module-item"><code>app/memoria.py</code><span>Fragmentación, índice, FTS5, sqlite-vec, RRF y contexto acotado.</span></div>
+              <div class="module-item"><code>app/memoria_worker.py</code><span>Carga efímera de FastEmbed/ONNX y generación de embeddings.</span></div>
+            </div>
+            <div class="module-group card">
+              <h3>Motores y seguridad</h3>
+              <div class="module-item"><code>app/ejecucion.py</code><span>Selección Docker/Azure, programas stdin y pruebas de proyectos.</span></div>
+              <div class="module-item"><code>app/wasi.py</code><span>Respaldo CPython WASI con módulo y hash verificados.</span></div>
+              <div class="module-item"><code>app/audio.py</code><span>ffprobe, FFmpeg, métricas NumPy y faster-whisper local.</span></div>
+              <div class="module-item"><code>app/imagen.py</code><span>Generación Codex, validación Pillow y revisión visual Luna.</span></div>
+              <div class="module-item"><code>app/seguridad_azure.py</code><span>DPAPI, ACL y entorno de modelos sin credenciales Azure.</span></div>
+            </div>
+            <div class="module-group card">
+              <h3>Azure y evaluación</h3>
+              <div class="module-item"><code>app/azure_recursos.py</code><span>Control ARM/Blob, trabajos ACI, bloqueo, resultados y limpieza.</span></div>
+              <div class="module-item"><code>app/azure_provision.py</code><span>Aprovisionamiento del grupo, identidad, roles, ACR y presupuesto.</span></div>
+              <div class="module-item"><code>evaluacion/</code><span>Batería progresiva, ejecución, reanudación, oráculos y consolidación.</span></div>
+              <div class="module-item"><code>app/verificar_*.py</code><span>Regresiones de núcleo, memoria, audio, Docker, web y Azure.</span></div>
+            </div>
+          </div>
+          <div class="empty-search card" id="emptySearch" hidden>No hay componentes que coincidan con el filtro.</div>
+        </section>
+
+        <section id="evaluacion" aria-labelledby="evaluacion-title">
+          <div class="section-heading">
+            <div><span class="section-number">11 / CALIDAD</span><h2 id="evaluacion-title">Evidencia en tres niveles</h2><p>El veredicto del revisor se conserva por separado de la ejecución de pruebas y del resultado de oráculos externos.</p></div>
+            <span class="section-note">Resultado vigente de OR27 v4</span>
+          </div>
+          <div class="metrics">
+            <div class="card metric"><strong>15 / 15</strong><span>casos funcionales</span></div>
+            <div class="card metric"><strong>60 / 60</strong><span>turnos superados</span></div>
+            <div class="card metric"><strong>15 / 15</strong><span>continuidades completas</span></div>
+            <div class="card metric"><strong>126</strong><span>pruebas locales superadas</span></div>
+          </div>
+          <div class="grid-3" style="margin-top:16px">
+            <article class="card card-pad"><span class="badge">01 · Contratos</span><h3 style="margin-top:10px">Regresión local</h3><p class="small muted" style="margin-top:7px">Inventario, esquemas, flujos v1–v4, audio, memoria, Docker, web, Azure y sintaxis JavaScript.</p></article>
+            <article class="card card-pad"><span class="badge blue">02 · Aceptación</span><h3 style="margin-top:10px">Pruebas independientes</h3><p class="small muted" style="margin-top:7px">Suite derivada del contrato público, pruebas del productor y evidencia AST en cada ronda.</p></article>
+            <article class="card card-pad"><span class="badge violet">03 · Oráculos</span><h3 style="margin-top:10px">Evaluación externa</h3><p class="small muted" style="margin-top:7px">15 conversaciones, cuatro turnos por caso, tres categorías y cinco niveles; oráculos ocultos ejecutados en ACI.</p></article>
+          </div>
+          <details style="margin-top:16px">
+            <summary>Comandos de comprobación sin inferencia remota</summary>
+            <div class="details-body">
+              <div class="commands">
+                <button class="copy" type="button" data-copy="checks" aria-label="Copiar comandos de comprobación"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button>
+                <pre id="checks">python -X utf8 inventario/comprobar.py
+python -X utf8 -m app.verificar
+python -X utf8 -m app.verificar_v3
+python -X utf8 -m app.verificar_v4
+python -X utf8 -m app.verificar_audio
+python -X utf8 -m app.verificar_memoria
+python -X utf8 -B -m app.verificar_arne
+python -X utf8 -B -m app.verificar_azure
+python -X utf8 -B -m evaluacion.verificar_azure
+python -X utf8 -B -m evaluacion.comprobar
+node --check app/ui.js</pre>
+              </div>
+              <p class="small muted" style="margin-top:12px">Los controles reales de embeddings, Docker, web, Azure y la batería con proveedores tienen requisitos propios. Las llamadas de inferencia de evaluación exigen <code>--confirmar-inferencia</code>.</p>
+            </div>
+          </details>
+        </section>
+
+        <section id="despliegue" aria-labelledby="despliegue-title">
+          <div class="section-heading">
+            <div><span class="section-number">12 / OPERACIÓN</span><h2 id="despliegue-title">Despliegue y configuración</h2><p>Una instancia local de Uvicorn conecta la interfaz, los procesos de trabajo y los recursos opcionales.</p></div>
+            <span class="section-note">Windows · PowerShell</span>
+          </div>
+          <div class="grid-2">
+            <article class="card card-pad">
+              <h3>Arranque estándar</h3>
+              <p class="small muted" style="margin:6px 0 15px">Desde la raíz de OR27, con dependencias instaladas.</p>
+              <div class="commands">
+                <button class="copy" type="button" data-copy="startup" aria-label="Copiar comandos de arranque"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button>
+                <pre id="startup">python -m pip install -r requirements.txt
+docker --context desktop-linux pull python:3.13-alpine
+python -m uvicorn app.server:app --host 127.0.0.1 --port 8765</pre>
+              </div>
+              <p class="small muted" style="margin-top:13px">Interfaz: <code>http://127.0.0.1:8765/#nueva</code><br>Para pruebas en Azure, definir <code>OR27_MOTOR_PRUEBAS=azure</code> antes del arranque.</p>
+            </article>
+            <article class="card card-pad">
+              <h3>Stack tecnológico</h3>
+              <div class="stack-list">
+                <div class="stack-item"><strong>Servidor</strong><span>Python 3.13 · FastAPI · Uvicorn · Pydantic</span></div>
+                <div class="stack-item"><strong>Presentación</strong><span>HTML · CSS · JavaScript sin framework</span></div>
+                <div class="stack-item"><strong>Datos</strong><span>SQLite · FTS5 · sqlite-vec</span></div>
+                <div class="stack-item"><strong>Memoria</strong><span>FastEmbed · ONNX · multilingual-e5-small</span></div>
+                <div class="stack-item"><strong>Audio</strong><span>FFmpeg · NumPy · faster-whisper · CTranslate2</span></div>
+                <div class="stack-item"><strong>Imagen</strong><span>Codex image_generation · Pillow</span></div>
+                <div class="stack-item"><strong>Runtime</strong><span>Docker · Wasmtime · Azure ACI / ACR / Blob</span></div>
+                <div class="stack-item"><strong>CLI</strong><span>Node.js 22 y ejecutables inventariados</span></div>
+              </div>
+            </article>
+          </div>
+          <details style="margin-top:16px">
+            <summary>Variables de entorno <span class="count">configuración opcional</span></summary>
+            <div class="details-body">
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Variable</th><th>Función</th></tr></thead>
+                  <tbody>
+                    <tr><td><code>OR27_PLANNER_MODEL</code></td><td>Preferencia para planificación.</td></tr>
+                    <tr><td><code>OR27_WORKER_MODEL</code></td><td>Preferencia para redacción o generación.</td></tr>
+                    <tr><td><code>OR27_FALLBACK_MODEL</code></td><td>Alternativa explícita de generación.</td></tr>
+                    <tr><td><code>OR27_REVIEW_MODEL</code></td><td>Preferencia para revisión.</td></tr>
+                    <tr><td><code>OR27_TIMEOUT_&lt;CLI&gt;</code></td><td>Plazo por CLI, de 1 a 3600 segundos.</td></tr>
+                    <tr><td><code>OR27_WORKDIR</code></td><td>Raíz alternativa para datos y tareas.</td></tr>
+                    <tr><td><code>OR27_EMBEDDINGS</code></td><td><code>auto</code>, <code>1</code> para forzar o <code>0</code> para solo FTS5.</td></tr>
+                    <tr><td><code>OR27_MEMORIA_MIN_LIBRE_MIB</code></td><td>RAM libre mínima antes de cargar ONNX; 2048 MiB por defecto.</td></tr>
+                    <tr><td><code>OR27_FASTEMBED_CACHE</code></td><td>Caché alternativa del modelo local.</td></tr>
+                    <tr><td><code>OR27_MOTOR_PRUEBAS</code></td><td><code>local</code> para Docker o <code>azure</code> para ACI.</td></tr>
+                    <tr><td><code>OR27_WHISPER_MODEL</code></td><td><code>small</code>, <code>base</code>, <code>tiny</code> o ruta a un modelo local.</td></tr>
+                    <tr><td><code>OR27_AZURE_VERIFICAR_COSTE</code></td><td><code>1</code> exige lectura válida de Cost Management antes de nuevos trabajos.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </details>
+          <div class="notice"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><div><strong>Preparación opcional.</strong> WASI requiere Wasmtime 51 y el binario CPython WASI con hash verificado. Azure requiere <code>requirements-azure.txt</code> y aprovisionamiento. Audio requiere FFmpeg en PATH y un modelo Whisper local. Los embeddings se descargan solo mediante el comando explícito documentado.</div></div>
+        </section>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <div><strong>OR27 · Arquitectura completa de la solución</strong><br>Documento derivado del código y la documentación de la versión 4.</div>
+        <div>Fuentes: <code>README.md</code> · <code>app/</code> · <code>evaluacion/</code><br>Diseñado para lectura en pantalla e impresión.</div>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      const body = document.body;
+      const menu = document.getElementById('menu');
+      const shade = document.getElementById('shade');
+      const navLinks = [...document.querySelectorAll('#nav a')];
+      const details = [...document.querySelectorAll('details')];
+      const toggle = document.getElementById('toggleDetails');
+
+      const closeNav = () => {
+        body.classList.remove('nav-open');
+        menu.setAttribute('aria-expanded', 'false');
+      };
+      menu.addEventListener('click', () => {
+        const open = body.classList.toggle('nav-open');
+        menu.setAttribute('aria-expanded', String(open));
+      });
+      shade.addEventListener('click', closeNav);
+      navLinks.forEach(link => link.addEventListener('click', closeNav));
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') closeNav();
+      });
+
+      const sections = navLinks.map(link => document.querySelector(link.getAttribute('href'))).filter(Boolean);
+      if ('IntersectionObserver' in window) {
+        const observer = new IntersectionObserver(entries => {
+          const visible = entries.filter(entry => entry.isIntersecting)
+            .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+          if (!visible) return;
+          navLinks.forEach(link => {
+            const active = link.getAttribute('href') === '#' + visible.target.id;
+            link.classList.toggle('active', active);
+            if (active) link.setAttribute('aria-current', 'location');
+            else link.removeAttribute('aria-current');
+          });
+        }, { rootMargin: '-18% 0px -62% 0px', threshold: [0, .1, .3] });
+        sections.forEach(section => observer.observe(section));
+      }
+
+      const setDetails = open => {
+        details.forEach(item => { item.open = open; });
+        toggle.querySelector('span').textContent = open ? 'Contraer' : 'Expandir';
+        toggle.setAttribute('aria-label', open ? 'Contraer todos los bloques' : 'Expandir todos los bloques');
+      };
+      toggle.addEventListener('click', () => setDetails(!details.every(item => item.open)));
+      document.querySelector('[data-open-group="api"]').addEventListener('click', () => {
+        document.querySelectorAll('[data-api-group] details').forEach(item => { item.open = true; });
+      });
+
+      const search = document.getElementById('moduleSearch');
+      const items = [...document.querySelectorAll('.module-item')];
+      const groups = [...document.querySelectorAll('.module-group')];
+      const count = document.getElementById('moduleCount');
+      const empty = document.getElementById('emptySearch');
+      search.addEventListener('input', () => {
+        const query = search.value.trim().toLocaleLowerCase('es');
+        let visible = 0;
+        items.forEach(item => {
+          const match = !query || item.textContent.toLocaleLowerCase('es').includes(query);
+          item.hidden = !match;
+          if (match) visible += 1;
+        });
+        groups.forEach(group => {
+          group.hidden = ![...group.querySelectorAll('.module-item')].some(item => !item.hidden);
+        });
+        count.textContent = query ? `${visible} ${visible === 1 ? 'componente encontrado' : 'componentes encontrados'}` : '25 componentes agrupados';
+        empty.hidden = visible !== 0;
+      });
+
+      document.querySelectorAll('[data-copy]').forEach(button => {
+        button.addEventListener('click', async () => {
+          const source = document.getElementById(button.dataset.copy);
+          try {
+            await navigator.clipboard.writeText(source.textContent);
+            button.setAttribute('aria-label', 'Copiado');
+            button.style.color = '#9ce5c7';
+            setTimeout(() => {
+              button.setAttribute('aria-label', 'Copiar comandos');
+              button.style.color = '';
+            }, 1600);
+          } catch (_) {
+            const range = document.createRange();
+            range.selectNodeContents(source);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+        });
+      });
+
+      let printState = [];
+      document.getElementById('print').addEventListener('click', () => window.print());
+      window.addEventListener('beforeprint', () => {
+        printState = details.map(item => item.open);
+        details.forEach(item => { item.open = true; });
+      });
+      window.addEventListener('afterprint', () => {
+        details.forEach((item, index) => { item.open = printState[index]; });
+      });
+    })();
+  </script>
+</body>
+</html>

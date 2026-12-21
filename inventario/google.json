@@ -1,0 +1,319 @@
+[
+  {
+    "id": "agy",
+    "nombre": "Antigravity CLI",
+    "version": "1.5.30",
+    "comando": "agy",
+    "capacidades": [
+      "texto",
+      "stdin NDJSON",
+      "json",
+      "stream-json",
+      "JSON Schema",
+      "presupuesto de tiempo",
+      "esfuerzo por modelo",
+      "permisos por acción",
+      "configuración temporal",
+      "sesiones",
+      "proyectos",
+      "ACP",
+      "MCP",
+      "agentes",
+      "plugins",
+      "consulta de cuota"
+    ],
+    "limites": "No está en el PATH heredado. Buscar %LOCALAPPDATA%\\agy\\bin\\agy.exe. Solo texto por stdin NDJSON. Leer result.structured_output y exigir SUCCESS. Las pruebas no validan gestión de proyectos, tarifas o multimedia.",
+    "modelos": [
+      {
+        "id": "gemini-4-neon-low",
+        "esquema": true,
+        "familia": "gemini",
+        "prioridad": {"plan": 2, "revision": 2, "complejo": 3},
+        "estado": "json_verificado",
+        "esfuerzo": "low",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Planificación o revisión. La API del modelo admite audio, imagen y video. La entrada NDJSON probada solo admite texto."
+      },
+      {
+        "id": "gemini-4-neon-medium",
+        "estado": "texto_previo",
+        "esfuerzo": "medium",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Planificación o revisión. La API del modelo admite audio, imagen y video. La entrada NDJSON probada solo admite texto."
+      },
+      {
+        "id": "gemini-4-neon-high",
+        "estado": "texto_previo",
+        "esfuerzo": "high",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Planificación o revisión. La API del modelo admite audio, imagen y video. La entrada NDJSON probada solo admite texto."
+      },
+      {
+        "id": "gemini-4-neon-xhigh",
+        "estado": "texto_previo",
+        "esfuerzo": "xhigh",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Planificación o revisión. La API del modelo admite audio, imagen y video. La entrada NDJSON probada solo admite texto."
+      },
+      {
+        "id": "gemini-4-carbon-low",
+        "estado": "texto_previo",
+        "esfuerzo": "low",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Análisis complejo. Escalar bajo una razón concreta."
+      },
+      {
+        "id": "gemini-4-carbon-medium",
+        "estado": "texto_previo",
+        "esfuerzo": "medium",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Análisis complejo. Escalar bajo una razón concreta."
+      },
+      {
+        "id": "gemini-4-carbon-high",
+        "estado": "texto_previo",
+        "esfuerzo": "high",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Análisis complejo. Escalar bajo una razón concreta."
+      },
+      {
+        "id": "gemini-4-hydrogen-low",
+        "esquema": true,
+        "familia": "gemini",
+        "prioridad": {"texto": 3, "revision": 3, "plan": 3, "codigo": 5},
+        "estado": "json_verificado",
+        "esfuerzo": "low",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Tareas breves, edición y mantenimiento."
+      },
+      {
+        "id": "gemini-4-hydrogen-medium",
+        "estado": "texto_previo",
+        "esfuerzo": "medium",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Tareas breves, edición y mantenimiento."
+      },
+      {
+        "id": "gemini-4-hydrogen-high",
+        "estado": "texto_previo",
+        "esfuerzo": "high",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Tareas breves, edición y mantenimiento."
+      },
+      {
+        "id": "gemini-4-hydrogen-xhigh",
+        "estado": "texto_previo",
+        "esfuerzo": "xhigh",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Tareas breves, edición y mantenimiento."
+      },
+      {
+        "id": "claude-opus-5-5-low",
+        "estado": "texto_previo",
+        "esfuerzo": "low",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Acceso por Antigravity, con cuota y configuración propias."
+      },
+      {
+        "id": "claude-opus-5-5-medium",
+        "estado": "texto_previo",
+        "esfuerzo": "medium",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Acceso por Antigravity, con cuota y configuración propias."
+      },
+      {
+        "id": "claude-opus-5-5-high",
+        "estado": "texto_previo",
+        "esfuerzo": "high",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Acceso por Antigravity, con cuota y configuración propias."
+      },
+      {
+        "id": "claude-sonnet-5-5-low",
+        "estado": "texto_previo",
+        "esfuerzo": "low",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Acceso por Antigravity, con cuota y configuración propias."
+      },
+      {
+        "id": "claude-sonnet-5-5-medium",
+        "estado": "texto_previo",
+        "esfuerzo": "medium",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Acceso por Antigravity, con cuota y configuración propias."
+      },
+      {
+        "id": "claude-sonnet-5-5-high",
+        "estado": "texto_previo",
+        "esfuerzo": "high",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Acceso por Antigravity, con cuota y configuración propias."
+      },
+      {
+        "id": "gemini-pro-orchestrator-neon",
+        "estado": "texto_previo",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Planificador Neon. La delegación interna no se comprobó. Sin --effort global."
+      },
+      {
+        "id": "gemini-pro-orchestrator",
+        "estado": "texto_previo",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Planificador Carbon. La delegación interna no se comprobó. Sin --effort global."
+      },
+      {
+        "id": "gemini-pro-orchestrator-argon",
+        "estado": "texto_previo",
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Planificador Argon. La delegación interna no se comprobó. Sin --effort global."
+      }
+    ],
+    "prueba": "20 variantes listadas por agy models y con HOLA previo. Hydrogen Low y Neon Low validados en esta revisión con stdin NDJSON, JSON Schema y permisos restringidos. El texto libre de response duplicó el JSON."
+  },
+  {
+    "id": "gemini",
+    "nombre": "Gemini CLI",
+    "version": "0.66.0",
+    "comando": "gemini",
+    "capacidades": [
+      "texto",
+      "stdin con -p",
+      "json",
+      "stream-json",
+      "aprobación plan",
+      "políticas TOML",
+      "sandbox",
+      "sesiones",
+      "ACP",
+      "MCP",
+      "hooks",
+      "extensiones",
+      "skills",
+      "enrutamiento Gemma"
+    ],
+    "limites": "UNSUPPORTED_CLIENT con Gemini Code Assist individual en este equipo. Las referencias incluidas en el paquete no son un catálogo de modelos disponibles. No habilitar este perfil.",
+    "modelos": [
+      {
+        "id": "auto",
+        "estado": "cliente_no_admitido",
+        "notas": "Selección predeterminada del CLI. Falló antes de invocar un modelo."
+      },
+      {
+        "id": "gemini-2.0-flash",
+        "estado": "referencia_sin_acceso",
+        "notas": "Referencia del paquete npm. Sin verificación por cuenta."
+      },
+      {
+        "id": "gemini-2.5-flash",
+        "estado": "referencia_sin_acceso",
+        "notas": "Referencia del paquete npm. Sin verificación por cuenta."
+      },
+      {
+        "id": "gemini-2.5-flash-lite",
+        "estado": "referencia_sin_acceso",
+        "notas": "Referencia del paquete npm. Sin verificación por cuenta."
+      },
+      {
+        "id": "gemini-2.5-pro",
+        "estado": "referencia_sin_acceso",
+        "notas": "Referencia del paquete npm. Sin verificación por cuenta."
+      },
+      {
+        "id": "gemini-3-flash",
+        "estado": "referencia_sin_acceso",
+        "notas": "Referencia del paquete npm. Sin verificación por cuenta."
+      },
+      {
+        "id": "gemini-3-flash-preview",
+        "estado": "referencia_sin_acceso",
+        "notas": "Referencia del paquete npm. Sin verificación por cuenta."
+      },
+      {
+        "id": "gemini-3-pro",
+        "estado": "referencia_sin_acceso",
+        "notas": "Referencia del paquete npm. Sin verificación por cuenta."
+      },
+      {
+        "id": "gemini-3-pro-preview",
+        "estado": "referencia_sin_acceso",
+        "notas": "Referencia del paquete npm. Sin verificación por cuenta."
+      },
+      {
+        "id": "gemini-3.1-flash-lite",
+        "estado": "referencia_sin_acceso",
+        "notas": "Referencia del paquete npm. Sin verificación por cuenta."
+      },
+      {
+        "id": "gemini-3.1-flash-lite-preview",
+        "estado": "referencia_sin_acceso",
+        "notas": "Referencia del paquete npm. Sin verificación por cuenta."
+      },
+      {
+        "id": "gemini-3.1-pro",
+        "estado": "referencia_sin_acceso",
+        "notas": "Referencia del paquete npm. Sin verificación por cuenta."
+      },
+      {
+        "id": "gemini-3.1-pro-preview",
+        "estado": "referencia_sin_acceso",
+        "notas": "Referencia del paquete npm. Sin verificación por cuenta."
+      },
+      {
+        "id": "gemini-3.5-flash",
+        "estado": "referencia_sin_acceso",
+        "notas": "Referencia del paquete npm. Sin verificación por cuenta."
+      },
+      {
+        "id": "gemini-3.5-flash-lite",
+        "estado": "referencia_sin_acceso",
+        "notas": "Referencia del paquete npm. Sin verificación por cuenta."
+      },
+      {
+        "id": "gemini-3.8-flash",
+        "estado": "referencia_sin_acceso",
+        "notas": "Referencia del paquete npm. Sin verificación por cuenta."
+      }
+    ],
+    "prueba": "gemini --help y --version correctos. La consulta automática en modo plan con denegación de herramientas terminó con código 1 al autenticar. El proveedor remite a Antigravity."
+  }
+]

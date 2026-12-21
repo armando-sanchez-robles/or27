@@ -1,0 +1,231 @@
+"""Contratos comunes de los transportes y validación local de cada respuesta."""
+import ast
+import json
+import ntpath
+import re
+import unicodedata
+from pathlib import PureWindowsPath
+
+from .proveedores import Fallo
+
+
+def objeto(**props):
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+
+def lista(items):
+    return {"type": "array", "items": items}
+
+
+def opciones(*items):
+    return {"type": "string", "enum": list(items)}
+
+
+TEXTO = {"type": "string"}
+PLAN = objeto(limite=TEXTO, criterios=lista(TEXTO), pasos=lista(objeto(
+    titulo=TEXTO, instruccion=TEXTO, tipo=opciones("texto", "codigo", "complejo"), rutas=lista(TEXTO))))
+ENTREGA = objeto(archivos=lista(objeto(ruta=TEXTO, contenido=TEXTO)))
+REVISION = objeto(veredicto=opciones("APROBADO", "RECHAZADO", "INCIERTO"),
+                  evidencia=TEXTO, cambios=TEXTO)
+EVALUACION = objeto(id=TEXTO, requisito=TEXTO, estado=opciones("CUMPLE", "FALLA", "INCIERTO"), evidencia=TEXTO)
+REVISION_REQUISITOS = objeto(veredicto=opciones("APROBADO", "RECHAZADO", "INCIERTO"),
+                             evidencia=TEXTO, cambios=TEXTO, evaluaciones=lista(EVALUACION))
+VERIFICACION = dict(ENTREGA, title="or27-independent-checks")
+MAX_TEXTO = 120000
+
+
+def exigir(ok, motivo):
+    if not ok:
+        raise Fallo("contrato", motivo)
+
+
+def validar(obj, schema):
+    # Vibe no impone el esquema de contenido. Se aplican las mismas comprobaciones a todos.
+    if schema["type"] == "object":
+        exigir(isinstance(obj, dict) and obj.keys() == schema["properties"].keys(), "Faltan campos o sobran campos en la respuesta.")
+        for k, spec in schema["properties"].items():
+            validar(obj[k], spec)
+    elif schema["type"] == "array":
+        exigir(isinstance(obj, list), "Se esperaba una lista.")
+        for item in obj:
+            validar(item, schema["items"])
+    else:
+        exigir(isinstance(obj, str) and "\0" not in obj and not re.search(r"[\ud800-\udfff]", obj),
+               "Se recibió texto inválido.")
+        exigir("enum" not in schema or obj in schema["enum"], "Valor fuera de las opciones permitidas.")
+
+
+def ruta_valida(name):
+    parts = name.split("/")
+    exigir(0 < len(name) <= 150 and not re.search(r'[\\:*?"<>|\x00-\x1f]', name)
+           and all(p and p == p.strip() and not p.endswith(".") and not ntpath.isreserved(p)
+                   for p in parts), "El nombre del archivo no es una ruta relativa válida de Windows.")
+    exigir(PureWindowsPath(name).suffix.lower() not in {
+        ".exe", ".dll", ".zip", ".lnk", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".mp3", ".wav",
+        ".mp4", ".mov", ".xlsx", ".docx", ".pptx", ".pdf", ".rar", ".msi", ".com", ".url"
+    }, "Este perfil solo genera archivos de texto.")
+
+
+def destino(base, name):
+    ruta_valida(name)
+    path = (base / name).resolve()
+    exigir(not base.is_symlink() and path.is_relative_to(base.resolve()), "Ruta fuera del directorio de resultados.")
+    return path
+
+
+def solo_txt(req):
+    return bool(re.search(r"\b(?:un|1)\s+(?:solo\s+)?(?:archivo|documento|fichero)\s+(?:de\s+)?(?:texto|\.?txt)\b", req, re.I))
+
+
+def pruebas_requeridas(req):
+    ruta = r"(?P<ruta>(?:[\w-]+/)*(?:test[\w.-]*|pruebas[\w.-]*)\.py)"
+    patrones = (
+        rf"\b(?:añade|agrega|crea|crear|entrega|incluye|incluir|incluido|incluida)\s+{ruta}\b",
+        rf"\b(?:finaliza|termina|cierra)\b[^.;\n]{{0,100}}?\bcon\s+{ruta}\s+(?=de\b|para\b|usando\b|unittest\b)",
+    )
+    salida = set()
+    for patron in patrones:
+        for match in re.finditer(patron, req, re.I):
+            previo = req[max(0, match.start() - 40):match.start()]
+            if re.search(r"(?:^|[.;\n])\s*(?:no|sin)\b[^.;\n]{0,40}$", previo, re.I):
+                continue
+            salida.add(match.group("ruta").casefold())
+    return salida
+
+
+def revisar_plan(plan, req):
+    limite = plan["limite"].strip().casefold()
+    if (limite in ('""', "''", "ninguno", "ninguna", "no aplica", "n/a", "none", "null")
+            or ("factible" in limite and "no es factible" not in limite)
+            or ("se puede cumplir" in limite and "no se puede cumplir" not in limite)):
+        plan["limite"] = ""
+    if plan["limite"].strip():
+        limite = plan["limite"].strip().casefold()
+        exigir(not plan["pasos"] and not plan["criterios"],
+               "El límite contradice los pasos y criterios de una entrega factible.")
+        capacidades = ("audio", "imagen", "binari", "instal", "naveg", "ejecut", "docker", "motor",
+                       "archivo", "dependenc", "permiso", "acceso", "red", "video", "pdf", "excel",
+                       "word", "carpeta", "memoria", "adjunt", "documento")
+        exigir(" " in limite and any(c in limite for c in capacidades),
+               "Explica la capacidad concreta que falta con una frase.")
+        return plan
+    pasos = plan["pasos"]
+    exigir(1 <= len(pasos) <= 6 and 1 <= len(plan["criterios"]) <= 10 and
+           all(x.strip() for x in plan["criterios"]), "Se necesita un plan acotado con criterios de entrega.")
+    rutas = set()
+    for step in pasos:
+        exigir(step["titulo"].strip() and step["instruccion"].strip() and 1 <= len(step["rutas"]) <= 12,
+               "Cada paso necesita instrucciones y archivos.")
+        for nombre in step["rutas"]:
+            ruta_valida(nombre)
+            ruta = nombre.casefold()
+            exigir(not any(a == ruta or a.startswith(ruta + "/") or ruta.startswith(a + "/") for a in rutas),
+                   "Dos pasos intentan crear o sobrescribir la misma ruta.")
+            rutas.add(ruta)
+    exigir(len(rutas) <= 24, "Se excedió el máximo de archivos.")
+    faltantes = pruebas_requeridas(req) - rutas
+    exigir(not faltantes, "El plan omite archivos de pruebas exigidos: " + ", ".join(sorted(faltantes)))
+    if solo_txt(req):
+        exigir(len(rutas) == 1 and next(iter(rutas)).endswith(".txt"), "Se solicitó un único archivo TXT.")
+    if re.search(r"\bEntrega informe\.json\b", req, re.I):
+        exigir(len(pasos) == 1 and set(pasos[0]["rutas"]) == {"informe.json"},
+               "El informe debe producirse en un solo paso y archivo, sin anexos.")
+    return plan
+
+
+def sintaxis_python(archivos):
+    salida = {}
+    for archivo in archivos:
+        if not archivo["ruta"].casefold().endswith(".py"):
+            continue
+        try:
+            ast.parse(archivo["contenido"])
+            salida[archivo["ruta"]] = "valido"
+        except SyntaxError as exc:
+            salida[archivo["ruta"]] = f"linea {exc.lineno}: {exc.msg}"
+    return salida
+
+
+def normalizar(texto):
+    return "".join(c for c in unicodedata.normalize("NFD", texto.casefold()) if not unicodedata.combining(c))
+
+
+def ruta_citada(texto, rutas):
+    texto = normalizar(texto).replace("\\", "/")
+    for ruta in rutas:
+        candidata = normalizar(ruta).replace("\\", "/")
+        base = candidata.rsplit("/", 1)[-1]
+        if candidata in texto or re.search(r"(?<![\w.-])" + re.escape(base) + r"(?![\w.-])", texto):
+            return True
+    return False
+
+
+def revisar_informe(datos, solicitud, fuentes):
+    req = normalizar(solicitud)
+    claves = ("resumen", "componentes", "hallazgos", "pruebas", "limites")
+    exigir(all(clave in req for clave in claves) is False or all(clave in datos for clave in claves),
+           "El informe no conserva las claves obligatorias: " + ", ".join(claves))
+    campos = ("archivo", "problema", "impacto", "evidencia", "prioridad")
+    if not all(campo in req for campo in campos):
+        return
+    hallazgos = datos.get("hallazgos", [])
+    exigir(isinstance(hallazgos, list) and hallazgos, "El informe no contiene hallazgos.")
+    for hallazgo in hallazgos:
+        exigir(isinstance(hallazgo, dict) and all(campo in hallazgo for campo in campos),
+               "Un hallazgo no conserva archivo, problema, impacto, evidencia y prioridad.")
+        if fuentes:
+            archivo = hallazgo.get("archivo", "")
+            exigir(isinstance(archivo, str) and ruta_citada(archivo, fuentes),
+                   "Un hallazgo cita una ruta ausente del proyecto: " + str(archivo))
+
+
+def revisar_archivos(obj, esperadas, restantes=MAX_TEXTO, solicitud="", fuentes=()):
+    archivos = obj["archivos"]
+    exigir(len(archivos) == len(esperadas) and {a["ruta"] for a in archivos} == set(esperadas),
+           "Los nombres de archivo no coinciden con el plan o hay archivos repetidos.")
+    for a in archivos:
+        ruta_valida(a["ruta"])
+        contenido = a["contenido"]
+        exigir(contenido.strip(), "Se recibió un archivo vacío.")
+        restantes -= len(contenido)
+        exigir(restantes >= 0, "El conjunto supera 120 000 caracteres. No se revisarán fragmentos.")
+        if a["ruta"].lower().endswith(".py"):
+            try:
+                ast.parse(contenido)
+            except SyntaxError as exc:
+                raise Fallo("contrato", f"Python inválido en {a['ruta']}: línea {exc.lineno}: {exc.msg}") from exc
+        if a["ruta"].lower().endswith(".json"):
+            try:
+                datos = json.loads(contenido, parse_constant=lambda s: int(s))
+            except (ValueError, RecursionError) as exc:
+                raise Fallo("contrato", "Archivo JSON de entrega inválido.") from exc
+            if a["ruta"].rsplit("/", 1)[-1].casefold() == "informe.json":
+                exigir(isinstance(datos, dict), "El informe debe ser un objeto JSON.")
+                revisar_informe(datos, solicitud, fuentes)
+    return archivos
+
+
+def revisar_dictamen(obj):
+    exigir(obj["evidencia"].strip(), "La revisión no incluye evidencia.")
+    if obj["veredicto"] != "APROBADO":
+        exigir(obj["cambios"].strip(), "Falta explicar qué corregir o comprobar.")
+    return obj
+
+
+def revisar_dictamen_requisitos(obj, criterios):
+    revisar_dictamen(obj)
+    evaluaciones = obj["evaluaciones"]
+    exigir(isinstance(evaluaciones, list) and evaluaciones, "La revisión no evalúa requisitos.")
+    ids = []
+    for evaluacion in evaluaciones:
+        exigir(evaluacion["id"].strip() and evaluacion["requisito"].strip() and evaluacion["evidencia"].strip(),
+               "Cada requisito necesita id, texto y evidencia.")
+        exigir(evaluacion["estado"] in ("CUMPLE", "FALLA", "INCIERTO"), "Estado de requisito inválido.")
+        ids.append(evaluacion["id"])
+    exigir(len(ids) == len(set(ids)), "Hay requisitos duplicados en la revisión.")
+    esperados = {f"R{i}" for i in range(1, len(criterios) + 1)}
+    exigir(esperados <= set(ids), "La revisión omite criterios: " + ", ".join(sorted(esperados - set(ids))))
+    estados = {e["estado"] for e in evaluaciones}
+    calculado = "RECHAZADO" if "FALLA" in estados else "INCIERTO" if "INCIERTO" in estados else "APROBADO"
+    exigir(obj["veredicto"] == calculado, "El veredicto global no coincide con la matriz de requisitos.")
+    return obj

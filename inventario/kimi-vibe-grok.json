@@ -1,0 +1,316 @@
+[
+  {
+    "id": "kimi",
+    "nombre": "Kimi Code CLI",
+    "version": "2.10.0",
+    "comando": "kimi",
+    "capacidades": [
+      "texto",
+      "stream-json",
+      "perfiles de agente",
+      "ACP",
+      "MCP",
+      "sesiones",
+      "herramientas",
+      "entrada de imagen y video declarada"
+    ],
+    "limites": "-p activa permisos automáticos. Usar un perfil explícito con tools y subagents vacíos. Prompt en argumento. Sin límite de coste o tiempo en la ayuda de -p.",
+    "modelos": [
+      {
+        "id": "kimi-code/kimi-for-coding",
+        "estado": "Respuesta previa a HOLA",
+        "contexto": 1048576,
+        "esfuerzo": [
+          "low",
+          "high",
+          "max"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen de entrada",
+          "video de entrada"
+        ],
+        "notas": "K2.8 Preview. Por defecto max."
+      },
+      {
+        "id": "kimi-code/kimi-for-coding-highspeed",
+        "estado": "Respuesta previa a HOLA",
+        "contexto": 262144,
+        "esfuerzo": [],
+        "modalidades": [
+          "texto",
+          "imagen de entrada",
+          "video de entrada"
+        ],
+        "notas": "K2.7 Code Highspeed. Esfuerzos seleccionables no especificados."
+      },
+      {
+        "id": "kimi-code/k3",
+        "estado": "Respuesta previa a HOLA",
+        "contexto": 1048576,
+        "esfuerzo": [
+          "low",
+          "high",
+          "max"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen de entrada",
+          "video de entrada"
+        ],
+        "notas": "Retiro anunciado para el 18 de diciembre. Por defecto max."
+      },
+      {
+        "id": "kimi-code/k3-256k",
+        "estado": "Respuesta previa a HOLA",
+        "contexto": 262144,
+        "esfuerzo": [
+          "low",
+          "high",
+          "max"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen de entrada",
+          "video de entrada"
+        ],
+        "notas": "Retiro anunciado para el 18 de diciembre. Por defecto max."
+      },
+      {
+        "id": "kimi-code/k3.1-pro",
+        "estado": "JSON comprobado sin herramientas",
+        "contexto": 1048576,
+        "esfuerzo": [
+          "low",
+          "high",
+          "max"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen de entrada",
+          "video de entrada"
+        ],
+        "notas": "Modelo seleccionado. Por defecto high en el catálogo. Configuración global max."
+      },
+      {
+        "id": "kimi-code/k3.1-pro-highspeed",
+        "estado": "Respuesta previa a HOLA",
+        "contexto": 1048576,
+        "esfuerzo": [
+          "low",
+          "high",
+          "max"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen de entrada",
+          "video de entrada"
+        ],
+        "notas": "Consumo 2× según el catálogo. Por defecto high."
+      }
+    ],
+    "prueba": "En perfil temporal sin herramientas, kimi-code/k3.1-pro superó 55 s en el primer intento. El segundo terminó en 61.89 s con código 0 y contenido JSON válido en el mensaje del asistente. -p requiere argumento y -p - trató el guion como texto literal."
+  },
+  {
+    "id": "vibe",
+    "nombre": "Mistral Vibe CLI",
+    "version": "3.2.3",
+    "comando": "vibe",
+    "capacidades": [
+      "stdin",
+      "archivo de instrucciones",
+      "texto",
+      "json",
+      "streaming",
+      "filtros de herramientas",
+      "sesiones",
+      "MCP",
+      "presupuesto de turnos, coste, tokens y tiempo"
+    ],
+    "limites": "El JSON de salida contiene mensajes. Sin esquema nativo para el contenido en la ayuda. Los precios pueden faltar. Los modelos de la caché requieren comprobar acceso.",
+    "modelos": [
+      {
+        "id": "mistral-large-4-0",
+        "estado": "Respuesta previa a HOLA",
+        "contexto": 1048576,
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "modalidades": [
+          "texto",
+          "visión declarada"
+        ],
+        "notas": "Recomendado en el catálogo. Alias mistral-large-4."
+      },
+      {
+        "id": "zai-glm-5-3",
+        "estado": "Respuesta previa a HOLA",
+        "contexto": 1048576,
+        "esfuerzo": [
+          "low",
+          "high",
+          "max"
+        ],
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Alias glm-5-3, zai-glm-5 y zai-glm-latest."
+      },
+      {
+        "id": "zai-glm-5-3-flash",
+        "familia": "glm",
+        "formato": "json_validado",
+        "prioridad": {
+          "plan": 4,
+          "texto": 6,
+          "codigo": 7,
+          "revision": 7,
+          "complejo": 6
+        },
+        "estado": "JSON con tildes comprobado sin herramientas",
+        "contexto": 1048576,
+        "esfuerzo": [
+          "low",
+          "high",
+          "max"
+        ],
+        "modalidades": [
+          "texto",
+          "visión declarada"
+        ],
+        "notas": "La variante vibe-free es otro identificador."
+      },
+      {
+        "id": "deepseek-v4-1-flash-1017",
+        "estado": "Respuesta previa a HOLA",
+        "contexto": 1048576,
+        "esfuerzo": [
+          "none",
+          "low",
+          "high",
+          "max"
+        ],
+        "modalidades": [
+          "texto",
+          "visión declarada"
+        ],
+        "notas": "Versión 1017 alojada por Mistral."
+      },
+      {
+        "id": "mistral-medium-latest",
+        "estado": "Rechazado por el CLI en la revisión previa",
+        "contexto": 262144,
+        "esfuerzo": [
+          "none",
+          "high"
+        ],
+        "modalidades": [
+          "texto",
+          "visión declarada"
+        ],
+        "notas": "Solo caché. Alias mistral-medium, mistral-medium-3.5, mistral-vibe-cli-latest."
+      },
+      {
+        "id": "zai-glm-5-3-flash-vibe-free",
+        "estado": "Rechazado por el CLI en la revisión previa",
+        "contexto": 262144,
+        "esfuerzo": [
+          "low",
+          "high",
+          "max"
+        ],
+        "modalidades": [
+          "texto",
+          "visión declarada"
+        ],
+        "notas": "Solo caché. No asumir acceso gratuito."
+      }
+    ],
+    "prueba": "zai-glm-5-3-flash sin herramientas terminó con código 3 con límite de 40 s. Con esfuerzo low y límite de 120 s terminó en 91.08 s con código 0 y una lista JSON de dos mensajes. Otra prueba low de 45.02 s devolvió la ruta y el contenido exactos con tildes dentro de content, una lista de bloques text. Sin imposición nativa de esquema."
+  },
+  {
+    "id": "grok",
+    "nombre": "Grok Build CLI",
+    "version": "1.0.112",
+    "comando": "grok",
+    "capacidades": [
+      "texto",
+      "json",
+      "JSON Schema",
+      "streaming-json",
+      "streaming-messages-json",
+      "archivo de instrucciones",
+      "sesiones",
+      "herramientas",
+      "MCP",
+      "esfuerzo",
+      "límite de turnos",
+      "costo estimado"
+    ],
+    "limites": "Los filtros de herramientas mantienen metaherramientas MCP. Sin presupuesto monetario o de tiempo en la ayuda. Cuota no comprobada.",
+    "modelos": [
+      {
+        "id": "grok-4.7",
+        "estado": "Listado actual y respuesta previa a HOLA",
+        "contexto": 256000,
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Predeterminado. Opción de 500000 tokens en catálogo. Predeterminado high."
+      },
+      {
+        "id": "grok-4.7-build-fast",
+        "estado": "Listado actual y respuesta previa a HOLA",
+        "contexto": 256000,
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Grok 4.7 Fast. Opción de 500000 tokens en catálogo. Predeterminado high."
+      },
+      {
+        "id": "grok-4.6",
+        "estado": "Listado actual y respuesta previa a HOLA",
+        "contexto": 256000,
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Grok 4.6. Opción de 500000 tokens en catálogo. Predeterminado high."
+      },
+      {
+        "id": "grok-4.5",
+        "estado": "Listado actual y respuesta previa a HOLA",
+        "contexto": 256000,
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "modalidades": [
+          "texto"
+        ],
+        "notas": "Grok 4.5. Opción de 500000 tokens en catálogo. Predeterminado high."
+      }
+    ],
+    "prueba": "grok models confirmó la sesión y los cuatro modelos. grok usage --json salió con código 1. No se acreditó un modo sin herramientas para ejecutar la sonda de generación."
+  }
+]

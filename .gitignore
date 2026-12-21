@@ -1,0 +1,7 @@
+__pycache__/
+datos/
+tareas/
+.venv/
+evaluacion/resultados/
+respaldos/
+*.pyc

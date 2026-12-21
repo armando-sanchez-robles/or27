@@ -1,0 +1,112 @@
+[
+  {
+    "cli": "opencode",
+    "modelo": "zai-coding-plan/glm-5.3-flash",
+    "familia": "glm",
+    "prioridad": {
+      "texto": 5,
+      "codigo": 4,
+      "plan": 5,
+      "revision": 5,
+      "complejo": 5
+    },
+    "estado": "Esquema local comprobado con respuesta JSON en UTF-8 y permisos denegados.",
+    "verificado": true
+  },
+  {
+    "cli": "opencode",
+    "modelo": "zai-coding-plan/glm-5.3",
+    "familia": "glm",
+    "prioridad": {},
+    "estado": "Listado por el proveedor. Sin prueba de generación.",
+    "verificado": false
+  },
+  {
+    "cli": "opencode",
+    "modelo": "zai-coding-plan/glm-5.4",
+    "familia": "glm",
+    "prioridad": {},
+    "estado": "Listado por el proveedor. Sin prueba de generación.",
+    "verificado": false
+  },
+  {
+    "cli": "opencode",
+    "modelo": "zai-coding-plan/glm-5.2",
+    "familia": "glm",
+    "prioridad": {},
+    "estado": "No disponible en el catálogo actual. La sonda devolvió error.",
+    "verificado": false
+  },
+  {
+    "cli": "opencode",
+    "modelo": "zai-coding-plan/glm-4.7",
+    "familia": "glm",
+    "prioridad": {},
+    "estado": "El CLI informó que no encontró el modelo.",
+    "verificado": false
+  },
+  {
+    "cli": "codebuddy",
+    "modelo": "default-model",
+    "familia": "codebuddy",
+    "prioridad": {},
+    "estado": "Respuesta JSON exacta con tildes. En reserva por usar un alias cuyo proveedor puede cambiar.",
+    "verificado": true
+  },
+  {
+    "cli": "codebuddy",
+    "modelo": "gemini-2.5-flash",
+    "familia": "gemini",
+    "prioridad": {},
+    "estado": "El CLI devolvió código 0 sin entregar contenido y reportó que la opción no se encontró.",
+    "verificado": false
+  },
+  {
+    "cli": "codebuddy",
+    "modelo": "gemini-3.5-flash",
+    "familia": "gemini",
+    "prioridad": {},
+    "estado": "El proveedor rechazó el acceso del plan actual (HTTP 400).",
+    "verificado": false
+  },
+  {
+    "cli": "copilot",
+    "modelo": "gpt-5-mini",
+    "familia": "gpt",
+    "prioridad": {},
+    "estado": "El cliente devolvió código 1 sin datos. Modelo no disponible para la sesión.",
+    "verificado": false
+  },
+  {
+    "cli": "copilot",
+    "modelo": "gpt-4.1",
+    "familia": "gpt",
+    "prioridad": {},
+    "estado": "El cliente informó que no había un modelo compatible disponible.",
+    "verificado": false
+  },
+  {
+    "cli": "zai",
+    "modelo": "glm-4.6",
+    "familia": "glm",
+    "prioridad": {},
+    "estado": "El CLI interpreta cero como 400 rondas de herramientas. No habilitado en el perfil de texto.",
+    "verificado": false
+  },
+  {
+    "cli": "muse",
+    "modelo": "meta",
+    "familia": "meta",
+    "prioridad": {},
+    "estado": "Proveedor predeterminado de Muse Code. La sonda con herramientas restringidas superó el tiempo permitido.",
+    "verificado": false
+  },
+  {
+    "cli": "openclaw",
+    "modelo": "default",
+    "familia": "openclaw",
+    "prioridad": {},
+    "estado": "Sin agente local configurado ni modelo verificable.",
+    "verificado": false
+  }
+]

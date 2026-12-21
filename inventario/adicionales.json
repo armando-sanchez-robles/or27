@@ -1,0 +1,666 @@
+[
+  {
+    "id": "codex",
+    "nombre": "OpenAI Codex CLI",
+    "version": "0.177.4",
+    "comando": "codex",
+    "capacidades": [
+      "exec sin interacción",
+      "entrada por stdin",
+      "adjuntos de imagen",
+      "eventos JSONL",
+      "esquema JSON en archivo",
+      "salida final en archivo",
+      "revisión de código",
+      "sesión efímera, continuación o bifurcación",
+      "perfiles y sandbox",
+      "MCP",
+      "Open source mediante Ollama o LM Studio"
+    ],
+    "limites": "El catálogo en caché no prueba acceso, cuota ni precio. El modo read-only permite herramientas de lectura. El adaptador de audio no está acreditado. En carpetas sin Git hace falta --skip-git-repo-check.",
+    "modelos": [
+      {
+        "id": "gpt-6.3-astra",
+        "estado": "configurado",
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra",
+          "persistent"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen",
+          "audio declarado por modelo"
+        ],
+        "contexto": 272000,
+        "notas": "Esfuerzo predeterminado en caché medium. Selección local low."
+      },
+      {
+        "id": "gpt-6.2-sol",
+        "estado": "visible en caché",
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen"
+        ],
+        "contexto": 500000,
+        "notas": "Esfuerzo predeterminado en caché low"
+      },
+      {
+        "id": "gpt-6.2-astra",
+        "estado": "visible en caché",
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen"
+        ],
+        "contexto": 272000,
+        "notas": "Esfuerzo predeterminado en caché low"
+      },
+      {
+        "id": "gpt-6.1-terra",
+        "estado": "visible en caché",
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen"
+        ],
+        "contexto": 500000,
+        "notas": "Esfuerzo predeterminado en caché low"
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "estado": "visible en caché",
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen"
+        ],
+        "contexto": 500000,
+        "notas": "Esfuerzo predeterminado en caché low"
+      },
+      {
+        "id": "gpt-6-astra",
+        "estado": "visible en caché",
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen"
+        ],
+        "contexto": 272000,
+        "notas": "Esfuerzo predeterminado en caché medium"
+      },
+      {
+        "id": "gpt-6-sol",
+        "estado": "visible en caché",
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen"
+        ],
+        "contexto": 272000,
+        "notas": "Esfuerzo predeterminado en caché medium"
+      },
+      {
+        "id": "gpt-6-luna",
+        "estado": "visible en caché",
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen"
+        ],
+        "contexto": 272000,
+        "notas": "Esfuerzo predeterminado en caché medium"
+      },
+      {
+        "id": "gpt-5.6-luna",
+        "estado": "visible en caché",
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen"
+        ],
+        "contexto": 272000,
+        "notas": "Esfuerzo predeterminado en caché medium"
+      },
+      {
+        "id": "gpt-reserve",
+        "estado": "oculto en caché",
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen"
+        ],
+        "contexto": 272000,
+        "notas": "Esfuerzo predeterminado en caché medium. Excluido de la selección."
+      },
+      {
+        "id": "gpt-5.6-sol",
+        "estado": "oculto en caché",
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen"
+        ],
+        "contexto": 272000,
+        "notas": "Esfuerzo predeterminado en caché low. Excluido de la selección."
+      },
+      {
+        "id": "gpt-5.6-terra",
+        "estado": "oculto en caché",
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen"
+        ],
+        "contexto": 272000,
+        "notas": "Esfuerzo predeterminado en caché medium. Excluido de la selección."
+      },
+      {
+        "id": "codex-auto-review",
+        "estado": "oculto en caché",
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "modalidades": [
+          "texto",
+          "imagen"
+        ],
+        "contexto": 272000,
+        "notas": "Esfuerzo predeterminado en caché medium. Excluido de la selección."
+      }
+    ],
+    "prueba": "--version, --help, exec --help, login status con sesión activa. Configuración y caché local sin inferencia."
+  },
+  {
+    "id": "mmx",
+    "nombre": "MiniMax CLI",
+    "version": "1.0.19",
+    "comando": "mmx",
+    "capacidades": [
+      "chat por stdin",
+      "JSON y streaming",
+      "modo no interactivo",
+      "simulación sin generar",
+      "generación y descripción de imágenes",
+      "síntesis de voz",
+      "música",
+      "video asíncrono",
+      "búsqueda web",
+      "archivos",
+      "consulta de cuota"
+    ],
+    "limites": "Sin sesión autenticada. La ayuda no acredita saldo ni acceso a cada modalidad. La síntesis de voz y el audio de referencia para video no prueban transcripción.",
+    "modelos": [
+      {
+        "id": "MiniMax-M3",
+        "estado": "predeterminado según ayuda",
+        "modalidades": [
+          "texto"
+        ]
+      },
+      {
+        "id": "image-01",
+        "estado": "declarado en ayuda",
+        "modalidades": [
+          "imagen"
+        ]
+      },
+      {
+        "id": "image-01-live",
+        "estado": "declarado en ayuda",
+        "modalidades": [
+          "imagen"
+        ]
+      },
+      {
+        "id": "speech-2.8-hd",
+        "estado": "predeterminado según ayuda",
+        "modalidades": [
+          "síntesis de voz"
+        ]
+      },
+      {
+        "id": "MiniMax-H3",
+        "estado": "declarado en ayuda",
+        "modalidades": [
+          "video"
+        ]
+      },
+      {
+        "id": "MiniMax-Hailuo-2.3",
+        "estado": "declarado en ayuda",
+        "modalidades": [
+          "video"
+        ]
+      },
+      {
+        "id": "MiniMax-Hailuo-2.3-Fast",
+        "estado": "declarado en ayuda",
+        "modalidades": [
+          "video"
+        ]
+      },
+      {
+        "id": "Hailuo-02",
+        "estado": "declarado en ayuda",
+        "modalidades": [
+          "video"
+        ]
+      },
+      {
+        "id": "S2V-01",
+        "estado": "declarado en ayuda",
+        "modalidades": [
+          "video"
+        ]
+      },
+      {
+        "id": "music-3.0",
+        "estado": "predeterminado según ayuda",
+        "modalidades": [
+          "música"
+        ]
+      },
+      {
+        "id": "music-2.6",
+        "estado": "declarado en ayuda",
+        "modalidades": [
+          "música"
+        ]
+      },
+      {
+        "id": "music-2.6-free",
+        "estado": "declarado en ayuda",
+        "modalidades": [
+          "música"
+        ]
+      },
+      {
+        "id": "music-2.5+",
+        "estado": "declarado en ayuda",
+        "modalidades": [
+          "música"
+        ]
+      },
+      {
+        "id": "music-2.5",
+        "estado": "declarado en ayuda",
+        "modalidades": [
+          "música"
+        ]
+      }
+    ],
+    "prueba": "Paquete npm mmx-cli y ayuda de chat, imagen, visión, voz, video y música. Región global. Sin generación. auth status informó authenticated=false con código 0."
+  },
+  {
+    "id": "opencode",
+    "nombre": "OpenCode",
+    "version": "1.19.3",
+    "comando": "opencode",
+    "capacidades": [
+      "run sin interacción",
+      "eventos JSON",
+      "adjuntos",
+      "modelos por proveedor",
+      "variante de razonamiento",
+      "agentes",
+      "reanudar y bifurcar sesiones",
+      "modo sin plugins externos"
+    ],
+    "limites": "--pure quita plugins externos. Las herramientas internas y permisos requieren verificación aparte. Catálogo del proveedor sin consultar.",
+    "modelos": [
+      {
+        "id": "zai-coding-plan/glm-5.2",
+        "estado": "configurado",
+        "notas": "Principal"
+      },
+      {
+        "id": "zai-coding-plan/glm-4.7",
+        "estado": "configurado",
+        "notas": "Modelo pequeño"
+      }
+    ],
+    "prueba": "Paquete npm opencode-ai, run --help y selección local. Sin inferencia."
+  },
+  {
+    "id": "zai",
+    "nombre": "Z.ai GLM CLI comunitario",
+    "version": "0.3.5",
+    "comando": "zai",
+    "capacidades": [
+      "modo sin interacción con -p",
+      "modelo explícito",
+      "límite de rondas de herramientas",
+      "salida sin color"
+    ],
+    "limites": "Cliente de @guizmo-ai. La ayuda excedió el tiempo de prueba. Conviene verificar herramientas, formato y acceso antes de integrarlo.",
+    "modelos": [
+      {
+        "id": "glm-4.6",
+        "estado": "configurado",
+        "contexto": 200000,
+        "notas": "Contexto según README del paquete."
+      },
+      {
+        "id": "glm-4.5",
+        "estado": "declarado en README",
+        "contexto": 128000
+      },
+      {
+        "id": "glm-4.5-air",
+        "estado": "declarado en README"
+      }
+    ],
+    "prueba": "Versión y README del paquete npm @guizmo-ai/zai-cli. Selección local glm-4.6. Sin inferencia."
+  },
+  {
+    "id": "ollama",
+    "nombre": "Ollama",
+    "version": null,
+    "comando": "ollama",
+    "capacidades": [],
+    "limites": "Sin ejecutable en PATH, instalación estándar ni manifiestos en la ubicación local comprobada. No se comprobó un servidor personalizado o remoto.",
+    "modelos": [],
+    "prueba": "Carpeta local residual y paquete langchain-ollama 1.2.0. No acreditan un motor instalado."
+  },
+  {
+    "id": "copilot",
+    "nombre": "GitHub Copilot CLI",
+    "version": "1.0.5",
+    "comando": "copilot",
+    "capacidades": [
+      "modo sin interacción con -p",
+      "eventos JSONL",
+      "herramientas y permisos configurables",
+      "agentes",
+      "MCP",
+      "reanudar sesión",
+      "esfuerzo low, medium, high, xhigh"
+    ],
+    "limites": "La lista de opciones de la ayuda no garantiza que cada modelo o nivel esté habilitado. Sin verificar sesión, cuota ni permisos efectivos.",
+    "modelos": [
+      {
+        "id": "claude-sonnet-4.6",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "claude-sonnet-4.5",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "claude-haiku-4.5",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "claude-opus-4.6",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "claude-opus-4.6-fast",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "claude-opus-4.5",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "claude-sonnet-4",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gemini-3-pro-preview",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gpt-5.4",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gpt-5.3-codex",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gpt-5.2-codex",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gpt-5.2",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gpt-5.1-codex-max",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gpt-5.1-codex",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gpt-5.1",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gpt-5.1-codex-mini",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gpt-5-mini",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gpt-4.1",
+        "estado": "declarado en ayuda"
+      }
+    ],
+    "prueba": "Paquete npm @github/copilot y --help --no-auto-update. Sin inferencia."
+  },
+  {
+    "id": "codebuddy",
+    "nombre": "Tencent CodeBuddy Code",
+    "version": "2.133.1",
+    "comando": "codebuddy",
+    "capacidades": [
+      "modo sin interacción con -p",
+      "entrada y salida stream-json",
+      "JSON único",
+      "esquema JSON",
+      "límite de turnos",
+      "selección de herramientas",
+      "MCP",
+      "modelo alternativo",
+      "sesiones efímeras",
+      "protocolos ACP",
+      "selección de modelos de generación y edición de imagen"
+    ],
+    "limites": "Los permisos y los modelos de imagen necesitan validación. El alias default-model no identifica la versión efectiva. Sin sesión verificada.",
+    "modelos": [
+      {
+        "id": "default-model",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gemini-3.1-pro",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gemini-3.0-flash",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gemini-3.5-flash",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gemini-2.5-pro",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gemini-2.5-flash",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gemini-3.1-flash-lite",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gpt-5.5",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gpt-5.4",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gpt-5.3-codex",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gpt-5.1-codex",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "gpt-5.1-codex-mini",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "deepseek-v3-2-volc",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "glm-5.0",
+        "estado": "declarado en ayuda"
+      },
+      {
+        "id": "kimi-k2.5",
+        "estado": "declarado en ayuda"
+      }
+    ],
+    "prueba": "Paquete npm @tencent-ai/codebuddy-code y --help. Sin inferencia."
+  },
+  {
+    "id": "openclaw",
+    "nombre": "OpenClaw",
+    "version": "2026.1.30",
+    "comando": "openclaw",
+    "capacidades": [
+      "pasarela de agentes",
+      "agente embebido",
+      "sesiones",
+      "alias de modelos y alternativas",
+      "inventario de proveedores"
+    ],
+    "limites": "Las dos ayudas excedieron el tiempo de espera. Sin archivo de configuración estándar detectado. No asignar automáticamente.",
+    "modelos": [],
+    "prueba": "Paquete npm openclaw y referencias locales docs/cli/agent.md y docs/cli/models.md. Sin inferencia."
+  },
+  {
+    "id": "muse",
+    "nombre": "Muse mediante WSL",
+    "version": null,
+    "comando": "muse",
+    "capacidades": [
+      "lanzador Windows hacia Ubuntu"
+    ],
+    "limites": "La ayuda excedió el tiempo de espera. Sin versión, catálogo ni conectividad confirmados.",
+    "modelos": [],
+    "prueba": "Se encontró muse.cmd con destino WSL Ubuntu."
+  },
+  {
+    "id": "langgraph",
+    "nombre": "LangGraph CLI",
+    "version": "0.5.1",
+    "comando": "langgraph",
+    "capacidades": [
+      "validación de configuración",
+      "servidor de desarrollo",
+      "construcción de imágenes Docker",
+      "despliegue de grafos"
+    ],
+    "limites": "Herramienta de orquestación sin modelos propios. Disponible en el entorno virtual langchain-suite, fuera de PATH. La ayuda necesita UTF-8 en este entorno de Windows.",
+    "modelos": [],
+    "prueba": "Metadatos de Python. --help falló con cp1252 y funcionó con PYTHONUTF8=1."
+  }
+]

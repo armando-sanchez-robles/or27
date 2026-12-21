@@ -1,0 +1,595 @@
+# OR27 · Recordatorio del 14 de diciembre de 2026
+
+**Estado final de la iteración 4: completada.** El plan está en [PLAN_ITERACION_4.md](PLAN_ITERACION_4.md) y la guía actualizada en [README.md](README.md). El servidor y Docker quedaron detenidos al finalizar. Para retomar, abrir una sola instancia con `python -m uvicorn app.server:app --host 127.0.0.1 --port 8765` y, si hacen falta pruebas Docker, iniciar Docker Desktop.
+
+## Objetivo cumplido
+
+OR27 permite proyectos iterativos de análisis, modificación y creación, conservando chat, archivos, pruebas y contexto entre sesiones. El usuario pidió planes guardados antes de implementar, trabajo en español, pruebas reales y cuidado constante con la RAM.
+
+## Implementación entregada
+
+- **Chat persistente.** Tablas `messages`, `turns`, `snapshots` y `decisions`. `POST /api/tareas/{id}/mensajes` conserva el ID; Reanudar recupera infraestructura y Nuevo intento crea otra tarea.
+- **Versiones.** Registros inmutables, descargas históricas y migración de tareas antiguas. «Vuelve a la primera versión» o «revierte al turno N» carga ese snapshot y verifica hashes antes de generar.
+- **Proyectos.** Hasta 500 archivos UTF-8/5 MiB separados del mensaje, base inmutable y estado acumulado. La carpeta original no se modifica. Compatibilidad con paquete textual anterior.
+- **Pruebas reales.** Detección de `test*.py` y `pruebas*.py`, Docker sin red, proyecto de solo lectura, 256 MiB y corrección tras fallos. Cero pruebas descubiertas se registra como falta de evidencia.
+- **Memoria.** `datos/memoria.sqlite` derivado y reconstruible, fragmentación estructural, hashes, vigencia, FTS5 y RRF. Los prompts incluyen los dos turnos recientes y recuperación de restricciones tempranas.
+- **Embeddings.** `fastembed==0.10.0`, `sqlite-vec==0.1.9`, modelo `intfloat/multilingual-e5-small` con ONNX `qint8_avx512_vnni`, 384 dimensiones. Trabajador efímero, un hilo, lotes de cuatro y bloqueo global. Pico medido: 481,4 MiB; la variante sin cuantizar llegó a 912,7 MiB y se descartó para uso normal.
+- **Interfaz.** Historial, compositor en la misma tarea, carpetas, pruebas, memoria y versiones. Capturas en `datos/interfaz-v4.png` y `datos/interfaz-v4-movil.png`.
+
+La arquitectura está en [MEMORIA_SEMANTICA.md](MEMORIA_SEMANTICA.md). El ejecutor y la reanudación están documentados en [evaluacion/README.md](evaluacion/README.md).
+
+## Resultado real de la batería
+
+**15 casos, 60 turnos: 15 chats completos, 12 casos funcionales y 55 turnos superados.** Costo conocido: **16,453962 USD**, con otros costos no informados. Resultados en [consolidado.md](evaluacion/resultados/consolidado.md) y [consolidado.json](evaluacion/resultados/consolidado.json).
+
+| Nivel | Resultado |
+|---|---|
+| 1 · precios | A1, C1 y N1 funcionales; 12/12 turnos |
+| 2 · biblioteca y agenda | A2, C2 y N2 funcionales; 12/12 turnos |
+| 3 · pedidos y SQLite | A3, C3 y N3 funcionales; 12/12 turnos |
+| 4 · reservas | C4 y N4 funcionales. A4 conservó chat pero omitió UTC/calendario en dos turnos |
+| 5 · facturación | C5 funcional. A5 omitió CSV en un turno. N5 falló migración en el turno 3 y el cierre `pruebas.py` en el turno 4 |
+
+Los fallos anteriores son resultados de calidad, no pruebas omitidas. El revisor interno aprobó 8 de 15 casos completos; los oráculos externos son la referencia funcional. La reevaluación de oráculos nunca repitió inferencia y conserva `historial_oraculos`.
+
+## Validación final superada
+
+- 45 pruebas de aplicación/memoria: `app.verificar`, `app.verificar_v3`, `app.verificar_v4`, `app.verificar_audio`, `app.verificar_memoria` y `app.verificar_embeddings`.
+- 6 controles del banco, incluida reanudación HTTP.
+- 3 controles Docker reales, incluidos proyecto de solo lectura, prueba roja y cero pruebas.
+- Navegador escritorio/móvil con Playwright, versiones, carga de carpeta, compositor y ausencia de desbordamiento/errores JavaScript.
+- Inventario, sintaxis web y análisis AST. No quedan trabajadores ONNX ni procesos de evaluación.
+
+```powershell
+python -X utf8 -m app.verificar
+python -X utf8 -m app.verificar_v3
+python -X utf8 -m app.verificar_v4
+python -X utf8 -m app.verificar_memoria
+python -X utf8 -m app.verificar_embeddings
+python -X utf8 -m app.verificar_docker
+python -X utf8 -m app.verificar_web
+python -X utf8 -B -m evaluacion.comprobar
+python -X utf8 -B -m evaluacion.resumir --resultados evaluacion/resultados
+node --check app/ui.js
+```
+
+ONNX se detuvo cuando había menos de 2048 MiB libres y se ejecutó correctamente al liberar Docker, sin bajar el umbral. No hay procesos `memoria_worker` ni servidores de evaluación activos.
+
+## Incidencias corregidas durante la batería
+
+- Normalización de `""`, `Ninguno` y frases de tarea factible; rechazo de limitaciones sin capacidad concreta.
+- Reintentos de escritura atómica en OneDrive y registro de errores de archivos.
+- Cero pruebas como falta de evidencia, sin corrección forzada del informe.
+- Contexto de los dos turnos recientes y restricciones tempranas; reversión usando snapshots reales.
+- Oráculos alineados con los enunciados: `Decimal`, nombres de planes, IDs ausentes, etiquetas, filtros, CSV con BOM/columnas y estilos de pruebas ejecutables.
+- Reanudación de una batería desde el turno fallido preservando `intentos/`.
+
+## Al retomar
+
+Priorizar análisis de A4/A5 y el cierre de N5 si se busca mejorar la tasa funcional. Revisar también los falsos rechazos del revisor interno frente a oráculos. No ejecutar otra batería completa sin confirmar explícitamente cuota y RAM. El modelo local se descarga solo con `python -X utf8 -B -m app.memoria_worker --db datos/memoria.sqlite --instalar`; después funciona sin red.
+
+## Análisis añadido · evolución del orquestador
+
+La investigación de patrones, la revisión adversarial con Codex/Claude y la clasificación detallada de las nueve discrepancias están en [Analisis_orquestador_2026-12-14.md](Analisis_orquestador_2026-12-14.md). La dirección recomendada es un arnés de incrementos verificables con recuperación transaccional ligera; DAG, paralelismo, leases distribuidos y selección adaptativa quedan condicionados a evidencia.
+
+La inspección detallada cambió la lectura inicial de las métricas: A4/3 es un falso aprobado real; C1/1 y C1/2 son falsos rechazos históricos por descubrimiento de pruebas; A4/1 es principalmente léxico; N5/4 es un artefacto de la batería que reanudó el turno 3 y lo guardó como turno 4; A1/4, A3/4, A5/4 y C5/4 son rechazos defendibles por defectos que el oráculo no cubre. No se debe optimizar el revisor para eliminar indiscriminadamente las nueve discrepancias.
+
+Primer paso completado: seis regresiones con correcciones — snapshot vigente con historial por generación, recuperación de captura sin repetir inferencia, doble reclamo mediante CAS, resultado tardío sin sobrescritura, archivo de pruebas explícito y reanudación de la batería con el índice correcto. Detalles en la sección 10 del análisis enlazado.
+
+Validación: 56 comprobaciones superadas (`app.verificar` 10, v4 9, v3 13, audio 3, memoria 12, banco 6 y Docker real 3), inventario y sintaxis web. No se consumió inferencia nueva. Las dos pruebas de embeddings no se ejecutaron porque la RAM libre quedó por debajo del umbral y activó `memoria_diferida`; no se bajó el umbral ni se contaron como éxito. Docker se arrancó para los controles y se detuvo después.
+
+
+## Intermediario Azure · piloto completado
+
+Se creó y verificó una capa de ejecución remota para pruebas de proyectos, sin entregar claves de Azure a los modelos. La guía es [AZURE.md](AZURE.md) y el análisis completo está en la sección 11 de [Analisis_orquestador_2026-12-14.md](Analisis_orquestador_2026-12-14.md).
+
+Recursos exclusivos: `rg-or27-lab-centralus`, Storage privado, ACR Basic `or27acrf6e0dad654`, identidad `or27-recursos-broker` y presupuesto mensual de 10 USD con alertas al 50/80/100 %. RBAC: Contributor y Storage Blob Data Contributor solo en ese grupo; AcrPull solo en el registro. No se modificaron recursos de LabFrusco.
+
+La credencial anual se cifró con DPAPI en `%LOCALAPPDATA%\OR27\seguridad\azure-control-plane.dpapi`, fuera de OneDrive. El perfil PublishSettings del otro proyecto no se copió: solo sirve para publicar App Service. Los adaptadores de modelos eliminan variables Azure y usan un `AZURE_CONFIG_DIR` temporal vacío. ACI recibe la entrada mediante un inicializador; el contenedor de pruebas no tiene SAS, identidad administrada ni variables Azure y arranca como UID 65534.
+
+Para usarlo en una nueva PowerShell:
+
+```powershell
+$env:OR27_MOTOR_PRUEBAS = "azure"
+python -m uvicorn app.server:app --host 127.0.0.1 --port 8765
+```
+
+`local` selecciona Docker. El modo Ejecutar de un solo programa sigue usando motores locales. Límites remotos: una ejecución activa, diez solicitudes/día UTC, 15 minutos, 1 vCPU/2 GB, 500 archivos/5 MiB y 32 KiB de salida. El presupuesto alerta, pero no corta gasto; ACR Basic tiene cargo fijo.
+
+Comprobaciones:
+
+```powershell
+python -X utf8 -B -m app.azure_provision comprobar
+python -X utf8 -B -m app.azure_recursos estado
+python -X utf8 -B -m app.verificar_azure
+python -X utf8 -B -m app.verificar_azure_real  # consume ACI, sin inferencia
+python -X utf8 -B -m app.azure_recursos limpiar
+```
+
+Resultado: 77 comprobaciones superadas —53 base, 20 regresiones Azure, demo ACI y 3 controles reales mediante el motor—, inventario y sintaxis web correctos. No se inició Docker ni se consumió inferencia. Limpieza final: 0 grupos, 0 blobs y lista ACI vacía. La recuperación manual está disponible; la recuperación automática distribuida queda para una fase posterior.
+
+
+## Embeddings locales · pendiente por RAM cerrado
+
+Tras comprobar el intermediario Azure se ejecutó `python -X utf8 -B -m app.verificar_embeddings` con el umbral de RAM sin cambios. Las dos pruebas reales pasaron en 8,915 s: `test_pico_de_memoria_del_trabajador` y `test_recuperacion_semantica_real`. El bloqueo inmediato de embeddings por memoria queda resuelto; no se inició Docker Desktop ni se consumió inferencia remota.
+
+
+## Oráculos externos Azure · batería completa en curso
+
+Los oráculos externos ya no usan Docker local. `evaluacion/azure_oraculos.py` los ejecuta mediante el intermediario ACI; `evaluacion/ejecutar.py` y `reevaluar.py` eliminaron `comprobar_docker`, `docker run` y `--imagen`. Los modelos no reciben los oráculos. En esa etapa el cupo era 200 trabajos/día, con uno simultáneo coordinado entre procesos mediante `%LOCALAPPDATA%\OR27\seguridad\ejecuciones.lock`. La política vigente de gasto figura en la sección final «Control de gasto Azure de 50 USD».
+
+Verificación: 24 regresiones Azure, 5 del adaptador y 6 del banco superadas; N1 cuatro turnos y rechazo inicial en ACI; C5 turno 4 con SQLite/migración superado en ACI. No se inició Docker ni se consumió inferencia durante estos controles. Detalles en la sección 12 del análisis añadido.
+
+El usuario autorizó los planes de inferencia y respaldos por cuota. Estado actual:
+
+- Servidor con `OR27_MOTOR_PRUEBAS=azure`: tarea `bash-q01viv2j`.
+- Batería 15 casos/60 turnos: tarea `bash-njgecm3o`, comando `python -X utf8 -B -m evaluacion.ejecutar --confirmar-inferencia`.
+- Resultados: `evaluacion/resultados/20261214-210345-b458b5`.
+- Primer caso iniciado: A1. La batería está **en curso** al guardar esta nota.
+
+Al terminar: revisar `resumen.json`/`resumen.md`, ejecutar `evaluacion.resumir`, comprobar limpieza con `python -X utf8 -B -m app.azure_recursos limpiar`, detener el servidor y añadir métricas finales a esta memoria. Si se interrumpe, reanudar por caso con `evaluacion.ejecutar --reanudar <carpeta-del-caso> --confirmar-inferencia`.
+
+
+## Batería Azure · reanudación de A1 en curso
+
+La primera pasada terminó con 5/15 casos funcionales, 40/57 turnos superados, 14/15 continuidades y 18,70574274 USD de coste conocido. A1 fue el único caso incompleto: Windows bloqueó la eliminación de una carpeta temporal al salir del revisor y `TemporaryDirectory` lanzó `PermissionError`; no fue falta de espacio (quedaban unos 12 GB).
+
+Correcciones verificadas antes de reanudar:
+
+- `ignore_cleanup_errors=True` en los temporales de `proveedores.py`, `cli_principales.py` e `imagen.py`, con regresión de aceptación.
+- `db.actualizar(..., snapshot=True)` confirma tarea y snapshot en la misma transacción SQLite; se eliminó la ventana que mostraba `completada` con snapshot `error`. Nueva prueba `test_estado_y_snapshot_se_confirman_juntos`.
+- `evaluacion.ejecutar --reanudar` vuelve a consolidar todos los `*/resultado.json`, no solo el caso reanudado. Nueva prueba en `evaluacion.comprobar`.
+
+Suites: app 11, v4 9, v3 13, audio 3, Azure 25 y banco 7, todas superadas. El servidor anterior se detuvo para cargar los cambios. Nuevo servidor: `bash-t8pb2ecd`. Reanudación A1: `bash-stj0qng5`, en curso, sobre `evaluacion/resultados/20261214-210345-b458b5/A1-r1`. La primera llamada de reanudación detectó que el turno 1 debe partir de `inicial/`, no de `turnos/00/proyecto`; se corrigió y quedó cubierto en el banco. Debe completar los 60 turnos y conservar el intento anterior en `intentos/`. Al terminar, consolidar, comprobar recursos y detener el servidor.
+
+
+## Batería Azure · completada y cerrada
+
+A1 terminó con cuatro turnos superados y continuidad en el mismo chat. El intento `error_entrega` anterior quedó en `intentos/`. El resumen global se regeneró correctamente con los 15 casos.
+
+**Resultado final: 6/15 casos funcionales (A1, C1, C3, N3, C4, C5), 44/60 turnos superados, 15/15 continuidades, 8/15 aprobados por OR27 y 20,06187146 USD de coste conocido.** Los demás perfiles no siempre informan coste.
+
+Resultados: `evaluacion/resultados/20261214-210345-b458b5/resumen.*` y `evaluacion/resultados/consolidado.*`. `evaluacion.resumir` confirmó 15 casos/60 turnos. Los casos no funcionales son resultados de calidad de las entregas, no indisponibilidad de Azure.
+
+Cierre: `app.azure_recursos limpiar` devolvió 0 grupos/0 blobs; `az container list` devolvió `[]`. El servidor `bash-t8pb2ecd` se detuvo. Las correcciones de temporales Windows, publicación atómica estado–snapshot, resumen global y reanudación del turno 1 están verificadas en las suites y descritas en la sección 13 del análisis añadido.
+
+
+## Corrección del arnés tras adjudicar los 16 turnos fallidos · 15 de diciembre de 2026
+
+Se descartó la línea de trabajo sobre skills para priorizar el arnés. La adjudicación separó 11 fallos claros de producción/contexto/verificación, dos turnos C2 pendientes por ambigüedad y tres artefactos de evaluación (N4/3, N4/4 y N5/4). Seis aprobaciones internas fueron claramente indebidas: A5/3, N1/3, N2/3, N2/4, N5/1 y N5/3.
+
+Cambios implementados:
+
+- `evaluacion/oraculos/N4.py`: acepta `wsgi.py` en raíz o `reservas_api/wsgi.py`; los encargos nuevos fijan la segunda ruta.
+- `evaluacion/oraculos/C5.py`: conexiones como atributo o método, incluidos `_conexion` y `_con`.
+- `evaluacion/oraculos/N5.py`: concurrencia validada mediante identificador público y esquema real, sin exigir `id='same'`.
+- `evaluacion/casos.json`: C2 declara `copias <= 0` y socios vacíos como `ValueError`; N4 fija la ruta del paquete.
+- `evaluacion/azure_oraculos.py`: solo fuentes `.py`, sin `__pycache__` ni binarios en el paquete.
+- `app/memoria.py`: proyecto original completo cuando cabe en el presupuesto, entrega actual separada, hasta dos fragmentos por ruta y registro de fuentes/selección efectiva. `fuentes_faltantes` impide aprobar sin fuentes obligatorias.
+- `app/contratos.py`: validación de claves/campos del informe y rutas de hallazgos; `REVISION_REQUISITOS` con evaluaciones R/U y veredicto global coherente.
+- `app/verificacion.py`: suite `or27_verificacion.py` diseñada desde petición, criterios y firmas públicas, sin cuerpos de implementación; se guarda fuera de la entrega y se ejecuta en ACI por ronda.
+- `app/motor.py`: matriz de revisión, compuerta de fuentes y evidencia independiente; el revisor excluye también al diseñador de la suite. Imagen, Audio y Ejecutar conservan su contrato anterior.
+
+Regresiones nuevas: `app.verificar_arne` con dieciocho pruebas para esquema/rutas, matriz, contexto, fuente ausente, evidencia ausente, suite independiente, exclusión del diseñador y de todos los autores, sintaxis Python, informes fragmentados y presupuesto al sustituir archivos, además de dos esquemas SQLite de N5. `evaluacion.verificar_azure` añade la exclusión de binarios y cachés.
+
+Reevaluación temporal en Azure, sin tocar los resultados originales: N4 supera sus cuatro turnos. N5 conserva los fallos reales de los turnos 1–3 y supera el turno 4. `historial_oraculos` conserva cada fallo anterior.
+
+Piloto real N1 iniciado sobre `evaluacion/resultados/20261215-162200-6b8159`. La primera ejecución detectó un desenvolvimiento incorrecto de la suite independiente, ya corregido. La reanudación reutilizó la respuesta capturada. Los turnos 1 y 2 superaron oráculo, revisión por requisitos y 26 comprobaciones independientes. Un límite de diez minutos del servidor interrumpió el turno 3, no la evidencia del arnés; se reinició sin ese límite y N1 terminó con **4/4 turnos superados, continuidad y aprobación interna**, incluida la composición que antes fallaba. Después se amplió el piloto a N2, N5, A4 y A5 para validar roundtrip, acumulación, contexto grande y rutas.
+
+
+Durante el piloto ampliado, N2 detectó otro mecanismo de incertidumbre: la suite independiente falló por exigir campos que el contrato no exige (`telefono` ausente y claves adicionales), y el revisor descartó correctamente esas expectativas, pero después dudó de la sintaxis por un fragmento con un espacio inicial pese a que el paquete importaba y ejecutaba. Se añadió `ast.parse` a todas las entregas Python y se incluye esa validación en el contexto del revisor para resolver sintaxis por evidencia determinista. Quedó como novena regresión de `app.verificar_arne`.
+
+
+El turno 4 de N2 demostró que las pruebas del productor también pueden ser inválidas: esperaban `ValueError` cuando el contrato admite `TypeError` y un `KeyError` que el encargo no exige. Se eliminó el rechazo automático basado solo en el código de salida. Ahora el fallo llega al revisor con `fallo_pruebas_propias`; este debe contrastar la expectativa y pedir corrección de la prueba cuando sea necesario. La regresión existente de pruebas rotas y corrección fue actualizada y vuelve a pasar.
+
+
+En A4, el planificador inventó un requisito de indentación y el productor lo convirtió en hallazgo de prioridad alta. Se añadió `sintaxis_python()` antes de planificar y se incluye `sintaxis_fuentes` en el prompt: los defectos de sintaxis no pueden contradecir la validación AST. Esto complementa la validación al revisar y cubre el origen del falso requisito.
+
+
+El piloto ampliado se detuvo al inicio de N5 para reiniciar el servidor con las correcciones descubiertas durante la propia ejecución. N2 terminó con 4/4 oráculos superados y una incertidumbre de revisión documental en el turno 3. A4 y A5 mostraron defectos reales de contenido y pruebas que el arnés detectó y corrigió o rechazó según correspondía. N5 se inició de nuevo con todas las mejoras activas.
+
+
+N5 mostró que una primera revisión INCIERTA por fallos independientes dejaba pasar el defecto hasta turnos posteriores. Se añadió corrección acotada también para INCIERTO cuando `independiente.ok is False`, sin activarla por mera falta de contexto o de ejecución. Nueva regresión `test_incierto_con_fallo_independiente_tambien_corrige` en `app.verificar_v4` (ahora 10 casos). N5 terminó con turnos 3–4 superados, pero los turnos 1–2 conservaron el ID entero; se probará el primer turno de nuevo con esta corrección.
+
+
+La primera repetición de N5 con IDs flexibles pasó el oráculo tras una corrección. Antes, la suite independiente pasó a exigir variantes textuales y enteras cuando el contrato no fija el tipo. Se corrigió también `conexion_de` en C5: `sqlite3.Connection` es callable en este entorno y debe aceptarse como instancia antes de invocar cualquier método. La reevaluación temporal del turno 1 terminó `superado` y conservó el fallo anterior en `historial_oraculos`. Se continúa la misma conversación hasta el turno 4.
+
+
+En el turno 3 de A5, Claude, Codex y Qwen agotaron cada uno 360 segundos al generar un informe grande y el motor devolvió `error_entrega` sin evidencia de contenido inválido. Se elevó el plazo predeterminado del rol complejo a 900 segundos, manteniendo `OR27_TIMEOUT_<CLI>` configurable entre 1 y 3600. La regresión de plazos fue actualizada y se reanuda el turno 3 con ese límite.
+
+
+A5 se divide ahora en tres fragmentos internos para un único `informe.json` complejo. Los eventos reales 1109 (Codex), 1110 y 1111 (Claude) guardaron los tres fragmentos y sus hashes en `tareas/20261215-203212-4c92723c34/registros/turno-3/version-1/`. Se corrigió la ruta interna explícita, la conservación del informe anterior, el presupuesto que descontaba dos veces el archivo sustituido y la exclusión de todos los autores al revisar/corregir. El primer borrador combinado tenía 125 686 caracteres con indentación y 114 678 como JSON compacto, conservando 15 hallazgos, nueve amenazas, diez pruebas anteriores y ocho nuevas.
+
+Qwen rechazó ese borrador en la revisión 1113 por dos duplicaciones reales: ocho entradas para cuatro índices y dos planes numerados incompatibles. La fusión ahora integra por `id`, sustituye elementos repetidos por `nombre`/`ruta` y toma la última secuencia completa cuando se repite `numero`. Aplicada a los fragmentos reales, produce cuatro índices, doce pasos y 109 639 caracteres sin perder secciones. Hay 18 regresiones del arnés verdes, incluidos informe nuevo, reanudación tras el segundo fragmento, corrección fragmentada de segunda ronda, compactación y sustitución de 70 000 caracteres. El banco tiene otras 11 pruebas, entre ellas la recuperación de un turno interrumpido ya creado y de una entrega terminada sin duplicar el mensaje. El turno 3 de A5 quedó **APROBADO y con oráculo superado en Azure** tras eliminar las duplicaciones; el cuarto se reanudó con la fusión corregida. El planificador etiquetó el informe como `codigo`/`texto` y evitó la fragmentación en un primer intento; la activación ahora depende de la ruta única `informe.json` y siempre usa el rol `complejo`. La recuperación real consultó el turno vigente y usó `/reanudar` sin duplicar el mensaje. Los fragmentos reales 1123–1125 del cierre produjeron 133 638 caracteres compactos. Se añadió una compactación de respaldo que exige las mismas secciones y secuencias de identificadores; su regresión también rechaza pérdida de IDs y conserva capturas para no repetir inferencia al reanudar. Un resumen local desalineado hizo que el evaluador enviara el cierre como turno 5 después de aprobar el turno 4. Ese trabajo adicional se detuvo; el snapshot 4 aprobado permanece intacto. `evaluacion.ejecutar` ahora reconstruye los turnos completados desde snapshots y mensajes antes de elegir el índice, descarga artefactos históricos, conserva los intentos y evita POST cuando ya no falta inferencia. **Resultado final de A5: 4/4 turnos superados, continuidad completa y aprobación interna.** El snapshot del turno 4 quedó aprobado por Qwen y el informe final tiene 117 586 caracteres, 15 hallazgos, nueve amenazas y 18 pruebas. La recuperación descargó los snapshots 3 y 4 y repitió únicamente sus oráculos en ACI, sin llamadas POST ni inferencia adicional. Resultados: `evaluacion/resultados/20261215-201226-230062/A5-r1`; el resumen de esa ejecución quedó con A4 y A5 funcionales, 8/8 turnos superados. El turno 5 creado por la desalineación anterior quedó interrumpido y se conserva como evidencia; la evaluación válida utiliza los snapshots 1–4.
+
+Validación final: 109 comprobaciones superadas —app 11, v4 10, v3 13, audio 3, memoria 12, arnés 18, Azure 25, adaptador de oráculos 6 y banco 11—, inventario de 17 interfaces/139 entradas, sintaxis JavaScript y navegador escritorio/móvil. No se ejecutó `app.verificar_embeddings` en esta tarea. Las pruebas y oráculos reales usaron Azure ACI; no se inició Docker Desktop. Limpieza: un grupo y un blob eliminados, `az container list` devolvió `[]`, servidor detenido y sin tareas en segundo plano. No se repitió la batería completa de 15 casos ni se modificó el consolidado histórico; A3, C2 y los demás escenarios no verificados en los pilotos siguen pendientes de una nueva pasada.
+
+
+## Preferencia para futuras apps web · AWS Amplify Basic · 16 de diciembre de 2026
+
+El usuario pidió conservar **AWS Amplify Gen 3 Basic** como opción para futuras aplicaciones web y reducir gastos de nube. Al planificar un prototipo, proyecto personal o MVP con tráfico moderado y pausas tolerables, evaluar primero esta alternativa frente a contratar hosting, PostgreSQL y autenticación por separado. Comprobar las cuotas, regiones y funciones vigentes antes de desplegar.
+
+Arquitectura inicial sugerida cuando encaje: Next.js o React/Vite con TypeScript, Node.js para rutas de servidor si hacen falta, PostgreSQL mediante migraciones SQL con seguridad por fila (RLS), autenticación administrada, desarrollo local con Docker y despliegue primero en `preview`, pruebas reales y después en `production`. El comando de despliegue es `aws amplifygen3 deploy`.
+
+Cuotas Basic verificadas en las fuentes enlazadas: **0 USD/mes sin caducidad**, hasta 25 apps y 2 backends, 1 GB de base de datos por backend, 100 GB de transferencia y 1 millón de solicitudes CDN al mes, 5 vCPU-horas y 400 GB-horas compartidos entre compilaciones y renderizado en servidor, y 100 BCU-horas mensuales por backend. Incluye AWS Shield Standard y reglas administradas de AWS WAF. El millón de solicitudes corresponde al CDN; base de datos, autenticación y Data API consumen BCU por separado.
+
+Límites que deben condicionar la elección:
+
+- A la capacidad mínima de 0,5 BCU, la cuota equivale aproximadamente a 200 horas activas por backend al mes. El backend se duerme tras 5 minutos sin tráfico y despierta en segundos.
+- Tras 7 días sin uso, Basic pausa el backend y conserva los datos; se reactiva con `aws amplifygen3 backend resume`.
+- Al agotar una cuota, Basic pausa el recurso correspondiente sin generar cargos adicionales de Amplify. Un backend pausado necesita reanudación; si se alcanza el límite de almacenamiento, hay que liberar datos o cambiar de plan.
+- Basic carece de recuperación PostgreSQL a un punto anterior en el tiempo. Gen 3 no incluye tareas programadas, funciones independientes, WebSockets ni suscripciones en tiempo real.
+- S3, Bedrock, dominio/DNS y otros servicios conectados tienen su propia facturación. Revisar esos costes antes de añadir integraciones.
+
+Fuentes consultadas: [anuncio oficial de AWS Amplify](https://www.aboutamazon.com/news/aws/what-is-aws-amplify), [precios oficiales](https://aws.amazon.com/amplify/pricing/), [guía AWS de costos en Basic](https://builder.aws.com/content/3NWs14DntL0Y5tZNnGydL8fPR0t/how-much-does-it-cost-to-host-a-nextjs-app-on-aws), [tutorial oficial de despliegue](https://builder.aws.com/content/3NAOwCCvWFVv6OBDblSEhXcaFDk/how-to-build-and-deploy-a-full-stack-app-with-aws-amplify) y [prueba técnica con límites de Gen 3](https://builder.aws.com/content/3MvaWd5QFhnBQnb0g1LGW2Pb0uv/aws-amplify-gen-in-practice-postgres-sign-in-and-bedrock-ai-in-one-app-and-what-changed-from-gen).
+
+
+## Preparación del hito de validación · 16 de diciembre de 2026
+
+**Estado: casos parciales cerrados; batería completa autorizada en dos carriles en ejecución.** El objetivo es reconciliar N5 y los casos parciales, ejecutar después la batería completa con autorización explícita de inferencia y costes, y actualizar al final el consolidado y la documentación. La preparación no lanzó inferencia ni trabajos Azure; no había tareas en segundo plano.
+
+Comprobaciones locales superadas: 70 pruebas —11 de `evaluacion.comprobar`, 18 de `app.verificar_arne`, 25 de `app.verificar_azure`, 6 de `evaluacion.verificar_azure` y 10 de `app.verificar_v4`—, inventario de 17 interfaces/139 entradas y `node --check app/ui.js`.
+
+Secuencia preparada:
+
+1. **Reevaluación acotada implementada.** `evaluacion.reevaluar` ya admite `--casos` y `--max-turnos`, valida la selección antes de contactar con Azure, conserva los demás casos en el resumen y actualiza el objetivo de turnos en `configuracion.json`. Las 13 pruebas de `evaluacion.comprobar` pasan, incluidas las dos nuevas regresiones. N5 contiene cuatro turnos, pero su configuración conserva `max_turnos=1`; su reevaluación usará `--max-turnos 4` para corregirlo.
+2. **N5 y N4 reconciliados sin nueva inferencia.** Con autorización expresa se ejecutaron tres oráculos ACI: N5 turno 1 y N4 turnos 3–4. N5 quedó con 4/4 turnos, continuidad y aprobación interna, y su configuración quedó corregida a cuatro turnos en `evaluacion/resultados/20261215-190317-c08e5b`. N4 quedó igualmente con 4/4, continuidad y aprobación interna en `evaluacion/resultados/20261214-210345-b458b5`; el resumen de esa pasada histórica quedó en 7/15 casos funcionales y 46/60 turnos. Los fallos originales se conservaron en `historial_oraculos`. Limpieza final: cero grupos y cero blobs.
+3. **Veredictos y casos parciales en ejecución.** La primera pasada de cinco casos quedó en `evaluacion/resultados/20261216-104817-b8a851`: tras reanudar A2 y reevaluar el cierre de A4, terminó con **5/5 casos funcionales, 20/20 turnos y 5/5 continuidades**, pero solo C2 y N2 aprobados internamente. Coste conocido de esa pasada: **25,86638676 USD**, con costes desconocidos adicionales. N2 y C2 quedaron resueltos. A2, A3 y A4 mostraron duplicación incremental de listas, trazas y referencias. Se corrigieron el planificador para no exigir ejecución no solicitada, la fusión por `modulo`/`archivo` en componentes, la sustitución de secuencias `orden` y de listas de texto actualizadas, la jerarquización de hallazgos por prioridad y la exigencia indebida de la palabra `conclusion` en el oráculo A4. Pasan 22 pruebas del arnés, 10 de v4 y 13 del banco; el oráculo A4 corregido acepta la entrega real. La segunda pasada, en `evaluacion/resultados/20261216-141537-5fed48`, terminó con 3/3 casos funcionales y A2 aprobado en los cuatro turnos. A3 y A4 conservaron rechazos por identidades de sección y duplicados heredados; se añadió una depuración recursiva verificada contra sus fragmentos reales. La validación de A3/A4 en `evaluacion/resultados/20261216-161702-3e52c0` terminó con 2/2 casos funcionales y 8/8 turnos, pero sin aprobación interna; coste conocido **14,11332313 USD**. La adjudicación local produjo nuevas reglas para sustituir hallazgos heredados por versiones completas con IDs, unir casos por hallazgo/categoría y reasignar la priorización, verificadas sobre los fragmentos reales. No quedaron objeciones ambiguas que justificaran otra revisión con inferencia. El primer piloto paralelo A3/A4 terminó en **3.009,982 segundos**, frente a **5.882,204 segundos** de la referencia secuencial —aproximadamente 49 % menos tiempo de espera—. Tras reevaluar los oráculos, ambos quedaron funcionales, aunque el veredicto interno siguió rojo por legado y duplicados. A3 terminó completamente verde en `evaluacion/resultados/20261216-185912-1a985f`: 4/4 turnos, continuidad y aprobación interna. A4 quedó funcional pero conservó rechazos por nuevas formas de duplicación; se añadieron identidades por `caso` y contenido, y la simulación con sus fragmentos produjo 11 pendientes, 4 políticas y 13 casos de no regresión únicos. La ejecución `evaluacion/resultados/20261216-194445-2926b0` terminó con 4/4 oráculos y continuidad, pero sin aprobación interna; coste conocido **6,97679857 USD**, con costes desconocidos. El revisor demostró que `pruebas.casos_propuestos` conservaba 57 objetos heredados sin ID además de los 28 casos canónicos. La fusión filtraba prosa, pero no esos objetos. Se corrigió para descartar también las entradas anteriores y nuevas sin ID cuando existe un catálogo identificado, con regresión en `app.verificar_arne`. La reconstrucción local desde los tres fragmentos reales de la última ronda produce 28 casos con IDs y nombres únicos, todos pendientes de ejecución, y supera el oráculo A4/4. La compuerta completa quedó verde: **115 pruebas** —app 11, v3 13, v4 10, audio 3, memoria 12, arnés 22, Azure 25, adaptador 6 y banco 13—, inventario de 17 interfaces/139 entradas y sintaxis JavaScript. Limpieza posterior: 0 grupos y 0 blobs. La validación definitiva de A4 terminó completamente verde en `evaluacion/resultados/20261216-204710-080ca6`: **4/4 oráculos, continuidad y aprobación interna en los cuatro turnos**. Coste conocido **4,207642 USD**, con costes desconocidos; duración de `bash-srl2qbqm`: **1.129,833 segundos**. El informe final contiene 18 casos diseñados T1–T18 con títulos e IDs únicos y 14 pruebas de no regresión NR1–NR14 con IDs únicos. Las ejecuciones aprobadas de A3 y A4 suman **8,95489008 USD conocidos** y 2.561,257 segundos, con costes adicionales desconocidos. La reducción aproximada del 49 % corresponde al piloto operativo paralelo —3.009,982 frente a 5.882,204 segundos—, cuyas entregas necesitaron correcciones posteriores; las ejecuciones verdes definitivas se realizaron por separado, por lo que no constituyen una medida limpia de velocidad en paralelo. Cierre: limpieza Azure ejecutada, servidor `bash-0o1uvl8i` detenido y sin inferencia en curso. Después de este cierre y de la consulta de gasto Azure, el usuario autorizó la batería completa en dos carriles; su ejecución figura en el paso 6.
+4. **Casos parciales cerrados.** N4 y N5 quedaron reconciliados; C2, N2, A2, A3 y A4 tienen cuatro turnos superados, continuidad y aprobación interna en sus ejecuciones o reevaluaciones registradas. Los intentos y rechazos anteriores se conservan para trazabilidad. Los resultados válidos se encuentran en carpetas separadas; el consolidado histórico no representa una nueva batería completa.
+5. **Compuerta previa a la batería completa.** Exigir regresiones locales verdes, resultados parciales adjudicados, inventario válido, servicio único con `OR27_MOTOR_PRUEBAS=azure`, disponibilidad de Azure y autorización explícita inmediata para consumir inferencia y recursos cloud. Comprobar RAM y ausencia de otras ejecuciones. Si algo falla, resolverlo antes de iniciar los 60 turnos.
+6. **Batería completa autorizada y en ejecución.** Tras consultar el gasto Azure real, el usuario autorizó expresamente los 15 casos/60 turnos en dos carriles. Prerrequisitos verificados: Azure disponible, cero tareas previas, 2,55 GiB de RAM libres y 59/200 trabajos ACI registrados en el día UTC. Servidor `bash-464jw3r4` con `OR27_MOTOR_PRUEBAS=azure` y dos trabajadores. Carril 1 `bash-v2p3fstl`: `A1,C1,N1,A2,C2,N2,A3,C3`. Carril 2 `bash-uvs11pua`: `N3,A4,C4,N4,A5,C5,N5`. Resultados confirmados: carril 1 `evaluacion/resultados/20261217-105612-01d690`; carril 2 `evaluacion/resultados/20261217-105612-1d9dd9`. Ambos iniciaron correctamente A1 y N3, respectivamente, con cuatro turnos por caso y oráculos Azure activados. Ambos usan `evaluacion.ejecutar --max-turnos 4 --repeticiones 1 --confirmar-inferencia --timeout 7200`, con carpetas de resultados independientes y ACI limitado a un trabajo activo. Código, modelos y criterios congelados durante la pasada. Reanudar por caso sin repetir entregas ni inferencia confirmada si se interrumpe.
+7. **Consolidar y cerrar.** Ejecutar `python -X utf8 -B -m evaluacion.resumir --resultados evaluacion/resultados`, exigir 15 casos/60 turnos y revisar funcionalidad, continuidad, aprobación interna, falsos veredictos, coste conocido y costes desconocidos. Actualizar `README.md`, `PLAN_ITERACION_4.md` y este recordatorio distinguiendo la pasada vigente de los resultados históricos y pilotos. Terminar con limpieza de ACI/blobs, servidor detenido y cero tareas activas.
+
+
+## Trabajo futuro · Paralelización controlada de comprobaciones independientes · 16 de diciembre de 2026
+
+El usuario pidió guardar esta propuesta para ejecutarla más adelante. **Estado: pendiente de una orden explícita de implementación y de autorización de inferencia.** No forma parte del hito de validación actual y no debe activarse durante la batería en curso.
+
+### Arquitectura actual confirmada
+
+OR27 ya delega roles especializados —planificador, productor, diseñador de verificación y revisor— con revisión independiente, corrección acotada y fallback secuencial entre proveedores. Dentro de una tarea, la planificación, producción, fragmentos, pruebas y revisión son secuenciales. El servidor admite dos tareas independientes; pruebas, Azure, embeddings, audio y WASI tienen concurrencia limitada por recurso. No hay DAG dinámico, enjambre, debate simultáneo ni agentes con heartbeat.
+
+### Cambio propuesto
+
+Evaluar paralelismo limitado a **comprobaciones de solo lectura o dos revisiones independientes**. Mantener secuenciales planificación, producción y corrección. No paralelizar fragmentos de un mismo informe. No introducir en esta fase DAG, enjambre, consenso por votación, auto-programación, pull requests automáticos ni agentes persistentes.
+
+### Prerrequisitos
+
+- Cerrar la validación actual y estabilizar los veredictos de A3/A4 y la batería completa.
+- Tope duro externo de gasto por ejecución y por día, máximo de reintentos y corte por repetición del mismo error.
+- Interruptor general que impida nuevas llamadas y futuras activaciones, además de detener procesos y limpiar trabajos remotos.
+- Reanudación idempotente con capturas, hashes y trazas que distingan turno, actividad, intento, trabajo Azure y limpieza.
+- Escenario, modelos, presupuesto y criterio de comparación fijados antes de ejecutar.
+
+### Plan guardado
+
+1. Seleccionar una comprobación independiente de solo lectura y medir primero calidad, latencia y coste secuencial.
+2. Ejecutar como máximo dos comprobaciones en paralelo. Los recursos compartidos conservarán sus límites actuales; en particular, ACI seguirá con un trabajo activo.
+3. Si se comparan dos revisores, usar familias distintas y el mismo contrato de evaluación por requisitos. Las pruebas deterministas y los oráculos se mantienen como evidencia separada; un desacuerdo sin resolución objetiva produce **INCIERTO**, nunca una mayoría automática.
+4. Guardar capturas y trazas por intento para reanudar sin duplicar inferencia y descartar resultados tardíos revocados.
+5. Añadir regresiones para éxito, fallo de un participante, timeout, esquema inválido, desacuerdo, duplicación, reanudación, tope de gasto e interruptor general.
+6. Comparar falsos aprobados, falsos rechazos, latencia y coste conocido contra la línea secuencial. Adoptar solo con evidencia de calidad equivalente o mejor y coste autorizado; en otro caso conservar el flujo secuencial.
+
+### Aceptación
+
+- Dos comprobaciones independientes se solapan de forma demostrable sin modificar fuentes ni entregas.
+- Un desacuerdo no resuelto termina en INCIERTO con evidencia trazable.
+- Reanudar no repite llamadas confirmadas ni duplica trabajos.
+- El tope de gasto y el interruptor detienen nuevas llamadas y activaciones.
+- Todas las regresiones existentes y las nuevas pasan, y los recursos quedan limpios.
+
+
+## Gasto Azure atribuible a OR27 · consulta del 17 de diciembre de 2026
+
+Antes de autorizar la batería completa, el usuario pidió el gasto Azure real del proyecto. Se consultó el grupo dedicado `rg-or27-lab-centralus` mediante Azure Cost Management Query Usage, API `2023-11-01`, con `timeframe=MonthToDate`, alcance de grupo de recursos y agregación `PreTaxCost`. Consulta: **2026-12-17T15:53:57Z**.
+
+**Acumulado reportado desde el 1 hasta el 17 de diciembre: 0,547504224111385 USD antes de impuestos**, redondeable a **0,55 USD**. El grupo se aprovisionó el 15 de diciembre. Coinciden los totales por servicio y por día:
+
+- Container Registry: **0,380190363 USD**.
+- Container Instances: **0,164846461111386 USD**.
+- Storage: **0,0024674 USD**.
+- Bandwidth: **0 USD**.
+- Uso diario: 15 de diciembre **0,224704070717734 USD**; 16 de diciembre **0,237414256109293 USD**; 17 de diciembre **0,0853858972843584 USD**, día aún abierto.
+
+El presupuesto `or27-lab-10` mostraba por separado `currentSpend=0,357877370566468 USD`. Para el dato comunicado se usó la consulta detallada de Cost Management, cuyos subtotales por servicio y por día suman el mismo total; las cifras están sujetas a actualizaciones de facturación hasta el cierre del período.
+
+Los `costo_conocido` de `evaluacion/resultados` son métricas de las ejecuciones y los modelos, **no una consulta a la facturación Azure**, y no deben mezclarse con este importe. En el momento de esta consulta todavía no se había autorizado la batería ni se lanzó nueva inferencia. Después de conocer este desglose, el usuario autorizó expresamente la batería en dos carriles, registrada en el paso 6 anterior. Referencia: https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage?view=rest-cost-management-2026-06-01
+
+
+## Pausa de la batería por cupo ACI · 17 de diciembre de 2026
+
+La batería autorizada en dos carriles alcanzó el límite de **200 trabajos ACI en el día UTC** aproximadamente a las 20:58 UTC. Se detuvo el servidor `bash-464jw3r4` para evitar más inferencia sin oráculos. Los evaluadores conservaron los estados, no hay trabajos activos y `app.azure_recursos limpiar` devolvió 0 grupos y 0 blobs. No se modificaron código, modelos ni criterios.
+
+Balance provisional, **sin sustituir todavía el consolidado global**: 57 registros de turno, 49 oráculos superados, 9/15 casos funcionales, 14/15 continuidades, 2/15 aprobaciones internas y **42,70007413 USD conocidos**, con costes adicionales desconocidos. Carril 1 `bash-v2p3fstl`: 7/8 funcionales, 31/32 turnos y 21,49897053 USD conocidos. Carril 2 `bash-uvs11pua`: 2/7 funcionales, 18/25 turnos y 21,2011036 USD conocidos.
+
+Recuperación autorizada dentro de la misma batería, después de las 00:00 UTC del 18 de diciembre:
+
+1. Iniciar de nuevo `OR27_MOTOR_PRUEBAS=azure python -X utf8 -B -m uvicorn app.server:app --host 127.0.0.1 --port 8765`.
+2. C3/4 quedó `no_verificado` exclusivamente por el cupo. Ejecutar `python -X utf8 -B -m evaluacion.reevaluar evaluacion/resultados/20261217-105612-01d690 --casos C3 --max-turnos 4`; no requiere inferencia. Sus turnos 1–3 están aprobados.
+3. Reanudar N4 con `python -X utf8 -B -m evaluacion.ejecutar --casos N4 --reanudar evaluacion/resultados/20261217-105612-1d9dd9/N4-r1 --confirmar-inferencia --timeout 7200`. Su turno 4 terminó con tres respuestas de contrato inválidas en el paso de suite unificada; conservar capturas y no repetir entregas confirmadas.
+4. Reanudar C5 con el mismo comando, cambiando `--casos C5` y la ruta a `C5-r1`. La pausa local produjo `error_espera` en el turno 4; al arrancar el servidor, la tarea `20261217-140530-b6adb2567d` quedará recuperable.
+5. N5 no llegó a crear tarea (`id_tarea=null`, `error_envio`) ni consumió inferencia. Ejecutarlo como caso nuevo con `python -X utf8 -B -m evaluacion.ejecutar --casos N5 --max-turnos 4 --confirmar-inferencia --timeout 7200`. El consolidado tomará esta nueva ejecución como la vigente para N5 y conservará el intento anterior como evidencia.
+6. Mantener como máximo dos carriles de inferencia. Al terminar, comprobar 15 casos/60 registros, ejecutar `evaluacion.resumir`, revisar veredictos y fallos, actualizar documentación, limpiar Azure y detener el servidor.
+
+Incidencias que no deben ocultarse ni repetir ciegamente:
+
+- **A4/4:** el planificador devolvió un `limite` afirmando a la vez que el informe se puede cumplir sin capacidades adicionales y que los fuentes no se modifican; `motor.planificar` convierte cualquier límite no vacío en `bloqueada`. Queda `error_entrega`/`no_ejecutado` y no se recuperará cambiando criterios a mitad de la pasada. Requiere adjudicación posterior y, si se corrige, una nueva ejecución autorizada.
+- **N3/2–4:** el oráculo falla de forma reproducida en `Filtro por etiqueta roto`; OR27 aprobó esos turnos. Es un desacuerdo funcional pendiente de adjudicación, no un fallo transitorio de Azure.
+- A1, C1, N1, C2, N2, A3, C4 y A5 tienen oráculos verdes pero rechazo o incertidumbre interna que deberá revisarse al consolidar; no se repetirá inferencia solo para cambiar esos veredictos.
+
+Recuperación programada mediante cron de una sola ejecución: **01MA2X61BBX0SBRNF4D39Z0A0C**, a las **18:07 locales del 17 de diciembre** (00:07 UTC del 18 de diciembre). El disparador necesita que esta sesión siga viva y esté inactiva; si la sesión se cierra, retomar manualmente los pasos anteriores sin lanzar una batería nueva completa.
+
+
+## Control de gasto Azure de 50 USD · 17 de diciembre de 2026
+
+A petición del usuario se eliminó el límite de 200 trabajos ACI por fecha UTC. `MAX_DIARIAS` ya no existe y los registros de `datos/azure-trabajos` se conservan para trazabilidad, no para limitar por cantidad.
+
+La política vigente usa `PRESUPUESTO_USD=50` en `app/azure_recursos.py` y `datos/azure-recursos.json`. Antes de crear cada trabajo ACI, después de adquirir el turno compartido, `ControlAzure.comprobar_presupuesto()` consulta `Microsoft.CostManagement/query`, API `2023-11-01`, con `MonthToDate` y `PreTaxCost`, limitado a `rg-or27-lab-centralus` y en USD. Al llegar a 50 USD, o si el importe no puede verificarse, se pausa el nuevo trabajo, se libera el turno y no se crea grupo ni blob. `azure_provision.comprobar` también devuelve gasto mensual y presupuesto, y bloquea los oráculos si se alcanza el umbral. Los modelos externos no forman parte de este importe. La pausa afecta a trabajos nuevos; la facturación puede retrasarse y no hay un corte exacto en tiempo real.
+
+Se creó el presupuesto Azure `or27-lab-50` de **50 USD mensuales**, con alertas al 50/80/100 %, y se eliminó `or27-lab-10`. La identidad existente pudo consultar Cost Management con sus permisos actuales; no se concedieron roles adicionales. Comprobación real: **0,596096279511386 USD** este mes, por debajo del umbral.
+
+Verificación: compuerta completa de **117 pruebas** —app 11, v3 13, v4 10, audio 3, memoria 12, arnés 22, Azure 27, adaptador 6 y banco 13—, inventario 17 interfaces/139 entradas y sintaxis JavaScript. Las 27 pruebas Azure y 6 del adaptador se repitieron tras situar la lectura de gasto después del turno compartido; cubren más de 200 registros sin bloqueo, pausa exacta en 50 USD, ámbito/moneda de la consulta y liberación del turno sin crear trabajos. `README.md` y `AZURE.md` reflejan la política vigente.
+
+El cambio se limita a la protección de gasto autorizada; modelos y criterios de evaluación se mantienen congelados. La recuperación programada `01MA2X61BBX0SBRNF4D39Z0A0C` quedó cancelada para evitar duplicaciones. Nuevo servidor `bash-w3ughj3r`. C3 se reevaluó con el trabajo ACI 201 y quedó **4/4 turnos, continuidad y caso funcional**, sin inferencia nueva; el carril 1 quedó con 8/8 casos funcionales. Recuperación en curso: `bash-ngdmhidk` para N4 y después C5; `bash-yo1hh2nu` para N5 como caso nuevo. A4 conserva su bloqueo de planificación y N3 su fallo funcional para la adjudicación final.
+
+
+### Separación entre gasto Azure e inferencia · aclaración del usuario
+
+El umbral de **50 USD** debe excluir los precios estimados de inferencia de todos los modelos. La implementación ya cumple esa frontera: `comprobar_presupuesto()` solo consulta `PreTaxCost` de Azure Cost Management para el grupo OR27; no lee métricas de modelos ni `costo_conocido`.
+
+Los importes de inferencia quedan únicamente como histórico y trazabilidad:
+
+- Por tarea, `events.cost` y `captures.cost` están asociados a `task_id` en la base local (`app/estado.py`). La API de detalle devuelve los eventos de esa tarea.
+- Por ejecución de evaluación, cada turno guarda `modelos`, `llamadas`, `costo_conocido` y `costo_desconocido` en su `resultado.json` (`evaluacion/ejecutar.py:135`). Los perfiles que no devuelven importe quedan como coste desconocido.
+
+Estos datos no intervienen en el umbral ni en la pausa de ACI. Se actualizó `AZURE.md` para fijar esta distinción; no fue necesario cambiar código ni repetir pruebas.
+
+
+### Recuperación de C5, error final de N4 y adjudicación de N3
+
+- **C5:** recuperación completada con 4/4 oráculos, continuidad y aprobación interna. Su carril terminó después con código de salida 1 solo porque N4 no quedó funcional.
+- **N4:** segundo intento de recuperación también `error_entrega` en el turno 4. Los eventos 2153, 2159, 2164, 2342 y 2344 muestran respuestas que superan el máximo de 120 000 caracteres; el evento 2340 agotó el plazo. No hay captura válida reutilizable para ese paso y no se justifica otro intento ciego. Se conserva `no_ejecutado` como resultado de esta pasada, sin cambiar prompts ni criterios.
+- **N3:** adjudicación local sin inferencia. El oráculo `N3.py:27` exige IDs `['a','b']`, pero `evaluacion/casos.json:124` no impone un orden a `listar`. La entrega ordena pendientes antes que completadas y devuelve `['b','a']`; el filtro combinado devuelve correctamente `['b']` y las etiquetas están normalizadas. La ejecución directa sobre el artefacto real confirmó esos valores. El desacuerdo es una expectativa de orden no contractual del oráculo, no un fallo funcional demostrado del filtro. Se conserva la métrica original y esta adjudicación separada; cualquier corrección del oráculo requerirá una pasada posterior.
+
+
+### N5 · reanudación tras una limitación temporal de Cost Management
+
+La primera ejecución nueva de N5 (`evaluacion/resultados/20261217-153723-9356de`) conservó dos turnos: el turno 1 falló porque la entrega restringía `Factura.id` a entero o `None`, mientras el contrato admite texto; el turno 2 quedó con revisión incierta y oráculo `no_verificado` por una respuesta **429 Too Many Requests** de Cost Management. No fue una pausa por alcanzar los 50 USD. Se programó una espera de 60 segundos, una nueva comprobación de gasto y la reanudación del mismo caso como `bash-yir6meda`, reutilizando capturas y sin repetir inferencia confirmada. El servidor sigue siendo `bash-w3ughj3r`. La consolidación debe esperar a que N5 tenga cuatro registros de turno.
+
+
+### N5 · bloqueo temporal de escritura en el turno 3
+
+La reanudación tras el 429 avanzó hasta el turno 3 y falló al publicar el estado: `PermissionError [WinError 5]` en `os.replace(..., plan.json)` (`app/estado.py`, función `guardar`). No fue falta de espacio: quedaban unos 15,5 GB libres. Una escritura y reemplazo de comprobación en la misma carpeta funcionó después, y se eliminó ese archivo temporal de comprobación. Se inició `bash-tyhutxq1` para reanudar N5 con las capturas existentes y los mismos criterios; todavía se espera el cuarto registro de turno antes de consolidar.
+
+
+### Corrección del arnés al reanudar un dictamen previo
+
+La siguiente reanudación de N5 reveló `UnboundLocalError: independiente` en `motor.ejecutar`: cuando ya existe el dictamen de la ronda se omite una nueva verificación y la variable no estaba inicializada. Se inicializa a `None` antes de esa rama, manteniendo la ejecución de verificación cuando falta dictamen. Nueva regresión `test_reanudar_incierto_ya_revisado_no_requiere_otra_verificacion`, que comprueba una reanudación incierta sin repetir la verificación independiente.
+
+Compuerta completa: **118 pruebas superadas** —app 11, v3 13, v4 11, audio 3, memoria 12, arnés 22, Azure 27, adaptador 6 y banco 13—, inventario 17 interfaces/139 entradas y sintaxis JavaScript. El cambio corrige solo la recuperación del arnés; no altera modelos ni criterios. Servidor anterior detenido. Nuevo servidor `bash-m5d3kha2`; reanudación de N5 `bash-mvpwcnim`.
+
+
+### Cost Management · reintentos 429 resilientes
+
+Otra reanudación de N5 terminó antes de inferencia por un nuevo 429 de Cost Management. El control de gasto conserva la pausa preventiva, pero ahora `_arm` respeta `Retry-After` y `coste_mensual` realiza hasta seis intentos en lugar de tres. Nueva regresión para una recuperación tras 17 segundos y para el agotamiento de seis intentos; pasan 28 pruebas Azure y 6 del adaptador. La consulta real posterior devolvió 0,596096279511386 USD con presupuesto 50 USD. Servidor actual `bash-ubslc3cc`; nueva reanudación de N5 `bash-g2ds7rd9`. Total de regresiones locales acumuladas: **119**.
+
+
+### Revisión de veredictos antes del consolidado
+
+La selección vigente de los 15 casos fue comprobada antes de escribir el consolidado: corresponde a las dos ejecuciones de la batería y a la nueva de N5, sin mezclar pilotos anteriores. Balance provisional: **11/15 funcionales, 15/15 continuidades, 3/15 aprobaciones completas y 51/60 turnos superados**, con 46,26636744 USD conocidos de inferencia registrada como histórico, nunca como gasto Azure.
+
+La aprobación interna exige que los cuatro turnos estén aprobados, no solo el último. C1, C2, C4 y N1 terminan con estado final aprobado aunque su métrica completa queda negativa por objeciones anteriores. A3 conserva duplicación documental y N2 un comando de descubrimiento de pruebas cuyo fallo se confirmó localmente con `ImportError: Start directory is not importable`; C3 conserva falta de evidencia independiente. Estos desacuerdos no se clasifican indiscriminadamente como falsos rechazos.
+
+N3 es un artefacto de orden del oráculo ya adjudicado. N5 presenta dos defectos reales: restricción de IDs a enteros en el turno 1 y exigencia de que el directorio base de exportación ya exista en los turnos 3–4, pese al requisito de crear subcarpetas internas. A4 sigue sin oráculo en su cierre por el límite contradictorio del planificador; N4 por respuestas que exceden 120 000 caracteres o agotan el plazo. N5/2 quedó pendiente solo por el 429 de Cost Management y se está reevaluando sin inferencia como `bash-zb7vo6aq` tras una pausa de cinco minutos. El servidor está detenido porque ya no hace falta generación.
+
+
+### Cost Management · encabezado específico de espera
+
+El 429 persistente devolvía `x-ms-ratelimit-microsoft-costmanagement-clienttype-retry-after: 29` y `x-ms-ratelimit-remaining-microsoft-costmanagement-clienttype-requests: DefaultQuota:0`; el encabezado estándar `Retry-After` no estaba presente. Se añadió compatibilidad con ese encabezado real y una regresión. Las 28 pruebas Azure y 6 del adaptador pasan. Una consulta directa posterior devolvió HTTP 200, y se lanzó `bash-0ksiazs9` para reevaluar N5 sin inferencia. No se relajó el umbral de 50 USD ni se usó una lectura de presupuesto obsoleta como sustituto.
+
+
+## Batería completa y cierre · 17 de diciembre de 2026
+
+**Resultado consolidado vigente: 15 casos/60 turnos, 11/15 funcionales, 15/15 continuidades, 3/15 aprobaciones internas completas y 51/60 turnos superados.** Los otros nueve turnos son siete fallos de oráculo y dos entregas sin oráculo por errores de producción. No queda ningún `no_verificado`. Coste histórico de inferencia conocido: **46,26636744 USD** —el consolidado muestra 46,266367—, con costes adicionales desconocidos. Estas métricas de modelos se conservan solo como histórico por tarea/proceso y no se mezclan con la facturación Azure.
+
+Resultados: `evaluacion/resultados/consolidado.json` y `consolidado.md`; carril 1 `20261217-105612-01d690`, carril 2 `20261217-105612-1d9dd9`, nueva ejecución de N5 `20261217-153723-9356de`. Se comprobó que cada caso vigente pertenece a esta batería y que N5 procede de su nueva ejecución, sin mezclar pilotos.
+
+Casos funcionales: A1, A2, A3, A5, C1, C2, C3, C4, C5, N1 y N2. Incidencias adjudicadas:
+
+- N3: expectativa de orden no contractual del oráculo; el filtro funciona y la aprobación no constituye un falso positivo demostrado.
+- N4: entrega sin oráculo en el turno 4 por respuestas de más de 120 000 caracteres o plazo agotado.
+- A4: entrega sin oráculo en el turno 4 por el límite contradictorio emitido por el planificador.
+- N5: fallos reales por restringir IDs a enteros y exigir que el directorio base de exportación ya exista. El último oráculo, trabajo `d186eb3a7a334da0833eb2afbd2ac419`, confirmó el fallo de base y eliminó el estado pendiente; los 429 anteriores se conservan en `historial_oraculos`.
+- N2: el fallo del comando de descubrimiento documentado se confirmó localmente con `ImportError: Start directory is not importable`. La aprobación completa se calcula por los cuatro turnos, no solo por el estado final.
+
+Cambios de infraestructura aplicados durante la recuperación: control de gasto Azure separado de modelos, corrección de `independiente` al reanudar un dictamen previo y reintentos 429 con encabezados estándar y específico de Cost Management. Se añadió una caché de diez segundos para evitar consultas duplicadas. Finalmente, **el usuario pidió ignorar temporalmente Cost Management porque el gasto está lejos del presupuesto y diseñar después una consulta menos frecuente**. La consulta local quedó desactivada por defecto (`OR27_AZURE_VERIFICAR_COSTE=0`); el presupuesto `or27-lab-50` conserva sus alertas, pero no hay pausa local automática. `OR27_AZURE_VERIFICAR_COSTE=1` conserva como opción el comportamiento anterior. La documentación vigente en `README.md`, `AZURE.md` y `PLAN_ITERACION_4.md` refleja esta decisión.
+
+Verificación final: **121 pruebas locales superadas**, inventario de 17 interfaces/139 entradas y sintaxis JavaScript. La última reevaluación de N5 se ejecutó sin inferencia y sin consultar Cost Management. Limpieza: 0 grupos, 0 blobs, `az container list` devolvió `[]`, servidores detenidos, **0 tareas activas y 0 tareas programadas**. No queda ninguna ejecución autorizada pendiente.
+
+
+## Pilotos acotados y nueva batería autorizados · 17 de diciembre de 2026
+
+El usuario autorizó ejecutar los pilotos A4/N4/N5 y, después, una batería limpia de los 15 casos. Antes de la inferencia se aplicaron correcciones acotadas:
+
+- N3 compara los IDs de `listar` sin imponer orden. Su reevaluación en Azure, sin inferencia, terminó **4/4 turnos, continuidad y aprobación interna**; los fallos anteriores se conservan en `historial_oraculos`.
+- Los planes que declaran factibilidad mediante «se puede cumplir» ya no bloquean; un `limite` acompañado de pasos o criterios se rechaza como contradicción contractual, mientras una limitación con plan vacío conserva el bloqueo legítimo.
+- El presupuesto de 120 000 caracteres se calcula sobre las entregas nuevas de cada turno y la versión vigente de cada ruta, sin descontar artefactos heredados. En N4 se confirmó que 117 549 caracteres acumulados dejaban solo 2 451 antes de generar `pruebas.py`; las capturas completas de esa suite medían entre 12 209 y 44 931 caracteres.
+- Las suites independientes conservan nombres y cobertura contractual entre turnos, incluyen base y padres inexistentes para creación de subcarpetas y mantienen IDs textuales/enteros cuando el tipo no está fijado. Una propuesta de aprobación con suite roja permite reparar expectativas inválidas sin eliminar pruebas y exige otra ejecución; cualquier fallo contractual vigente bloquea `APROBADO`.
+
+Compuerta previa: **125 pruebas locales superadas**, inventario de 17 interfaces/139 entradas y `node --check app/ui.js` correcto. Azure disponible, sin tareas programadas previas y con unos 2,4 GiB de RAM libres.
+
+Servidor con `OR27_MOTOR_PRUEBAS=azure`: `bash-li5rv3o1`. Pilotos nuevos A4/N4/N5: `bash-wuzk8rk6`, con cuatro turnos por caso, oráculos Azure y espera de 7 200 segundos por turno. La batería limpia se lanzará únicamente después de adjudicar estos pilotos. El servidor se detendrá y se limpiarán los recursos al cerrar.
+
+
+### Primera pasada de pilotos y ajuste incremental de verificación
+
+Resultados en `evaluacion/resultados/20261217-175505-113955`: **11/12 turnos y 3/3 continuidades**. A4 terminó 4/4 con aprobación interna; N4 terminó 4/4 funcional; N5 quedó 3/4 porque su turno 3 usó `l.cliente`, una columna inexistente. El turno 4 corrigió esa consulta y superó el oráculo.
+
+N5/3 también reveló que reescribir toda la suite acumulada podía agotar el plazo o eliminar pruebas anteriores. La verificación se separó entonces en módulos por turno: cada generación produce solo pruebas nuevas y `or27*_verificacion.py` las ejecuta todas. Las nuevas comprobaciones SQL deben ejercitar la API pública sobre una base migrada con filas legadas, validando alias/columnas, agregación, orden y paginación. La compuerta completa volvió a pasar con **125 pruebas**, inventario y sintaxis JavaScript. El servidor anterior se detuvo antes de cargar este ajuste; N5 se repetirá desde cero antes de lanzar la batería completa.
+
+
+### Reanudación de N5/4
+
+La repetición `evaluacion/resultados/20261217-202737-21e844` dejó N5 con **3/4 turnos superados**: los turnos 1–3 pasaron, incluida la consulta de totales y la migración. El turno 4 no produjo entrega porque dos planes tenían 11 criterios y otro usó `tests/pruebas.py`. La planificación ahora declara expresamente un total de 1–10 criterios y agrupa los heredados relacionados. Pasan las 26 pruebas del arnés, las 11 de v4 y las 13 del banco, además de la sintaxis JavaScript. Servidor `bash-gpp2s5fg`; reanudación del mismo caso conservando las entregas verificadas: `bash-pwrgzubs`.
+
+
+## Batería limpia de 15 casos en ejecución
+
+N5 terminó **4/4 turnos, continuidad completa y caso funcional** en `evaluacion/resultados/20261217-202737-21e844`; N3, A4 y N4 también quedaron funcionales en sus pilotos. Se limpiaron los recursos Azure previos (0 grupos y 0 blobs) y se reinició el servidor. Docker está detenido; la RAM libre quedó en torno a 1,3 GiB, por lo que ONNX puede quedar diferido y la recuperación continúa con FTS5 según el umbral vigente.
+
+Servidor de la batería: `bash-vf6808cp`. Código y criterios congelados durante la pasada. Dos carriles nuevos, cada uno con cuatro turnos por caso, una repetición, oráculos Azure y espera de 7 200 segundos:
+
+- `bash-gjth5mmw`: A1,C1,N1,A2,C2,N2,A3,C3.
+- `bash-71jeg2ho`: N3,A4,C4,N4,A5,C5,N5.
+
+Al terminar ambos: comprobar que las carpetas nuevas contienen exactamente los 15 casos y 60 turnos, ejecutar `evaluacion.resumir`, revisar fallos y veredictos, actualizar documentación, limpiar Azure y detener el servidor. No mezclar los pilotos con la selección de la batería limpia.
+
+
+## Resultado de la primera batería limpia y recuperación · 18 de diciembre de 2026
+
+La primera pasada completa quedó en **50/57 turnos registrados**, 11/15 casos funcionales, 13/15 continuidades y 3/15 aprobaciones internas. Carril 1 `20261217-221325-d51932`: 30/32; carril 2 `20261217-221325-f63839`: 20/25. Faltaban C4/4 y N5/3–4; N1 falló composición monetaria en dos turnos y N3 falló en tres por prohibir reutilizar IDs eliminados.
+
+Correcciones antes de recuperar:
+
+- El corrector acepta archivos completos solo en las rutas modificadas y conserva las demás, en lugar de exigir todo el historial de entregas.
+- La planificación, revisión y verificación exigen el orden total con impuestos y después descuento.
+- Las pruebas incluyen eliminar y volver a crear el mismo ID salvo prohibición explícita; la unicidad se limita a registros vigentes.
+
+Compuerta: **126 pruebas locales**, inventario y sintaxis JavaScript superados. Servidor `bash-ekk4s12j`. Recuperación limpia N1/N3: `bash-jfr9sosa`. Reanudación C4 y después N5: `bash-0t070vs7`. El consolidado final debe distinguir la primera pasada de los resultados recuperados y seleccionar únicamente las carpetas vigentes de esta batería y sus recuperaciones.
+
+
+### Recuperación N1/N3/C4 y repetición final N5
+
+N1 y N3 terminaron **8/8 turnos** en `evaluacion/resultados/20261218-034517-6e7583`; C4 quedó **4/4 funcional** tras reanudar. N5 superó los turnos 1 y 2, pero el turno 3 devolvía `TotalCliente(cliente,total,facturas)` con tres campos y el oráculo exige pares `(cliente,total)`. El turno 4 produjo archivos pero no obtuvo la segunda revisión. Se añadió la comprobación explícita de pares a planificación, revisión, corrección y verificación; pasan las 27 pruebas del arnés, 11 de v4 y 13 del banco, además de JavaScript. Como el artefacto del turno 3 también falló, N5 se repite desde cero con el servidor `bash-rn0mq3vo` y la ejecución `bash-794psz4u`.
+
+
+## Batería y recuperación completadas · 60/60
+
+**Resultado vigente: 15/15 casos funcionales, 15/15 continuidades, 60/60 turnos superados y 3/15 aprobaciones internas completas.** Todos los oráculos vigentes figuran como `superado`; no queda `no_verificado` ni entregas pendientes. La primera pasada había quedado en 50/57 registros y se recuperó con las correcciones ya documentadas.
+
+Selección comprobada: carriles `20261217-221325-d51932` y `20261217-221325-f63839`, recuperación N1/N3 `20261218-034517-6e7583` y N5 final `20261218-051504-987c44`. N5 terminó 4/4 tras reanudar el turno 3 y cerrar el 4. No se mezclaron los pilotos anteriores con la selección.
+
+Coste histórico de inferencia conocido de las ejecuciones seleccionadas: **47,931976 USD**, con costes adicionales desconocidos. Se conserva separado del gasto Azure. Compuerta final: **126 pruebas locales**, inventario de 17 interfaces/139 entradas y sintaxis JavaScript. Cierre: 0 grupos, 0 blobs, `az container list` devolvió `[]` y el servidor quedó detenido. Los resultados están en `evaluacion/resultados/consolidado.json` y `consolidado.md`.
+
+
+## Conversación guardada · arquitectura OR27 y agentes paralelos en Azure · 18 de diciembre de 2026
+
+El usuario pidió conservar esta interacción para retomarla después. **Estado: conversación y propuesta arquitectónica; no se implementó ni aprovisionó infraestructura nueva, no se consumió inferencia y no se generaron cargos de Azure.**
+
+### Entregable creado en esta sesión
+
+Se creó `arquitectura_or27.html`, un documento autocontenido con la arquitectura completa de OR27 v4: panorama, flujos, modos, selector de modelos, memoria híbrida, ejecución Docker/WASI/Azure, persistencia, seguridad, API, módulos, evaluación y despliegue. Incluye navegación, filtro de módulos, desplegables, diseño móvil e impresión a PDF. Se validó la estructura HTML, las referencias internas y JavaScript, y se comprobó el renderizado real en Edge a 1440 × 1100 y 390 × 844, incluidas las interacciones y la ausencia de desbordamiento horizontal. Las capturas temporales de validación se eliminaron.
+
+Para abrir la aplicación OR27, el puerto 8765 estaba ocupado por `python -m http.server 8765 --bind 127.0.0.1` (PID observado 24284), que se dejó intacto. OR27 se inició en `http://127.0.0.1:8766/#nueva` como tarea `bash-9tzd8f4m` (PID observado 27176). Al retomar, comprobar los procesos y puertos actuales en lugar de asumir que esos identificadores siguen vigentes.
+
+### Tema para retomar: grupo de diez agentes de IA ejecutando tareas en paralelo
+
+Ejemplo planteado: recibir un texto, resumirlo dentro de un agente en contenedor y devolver el resultado, con diez agentes idénticos listos para procesar tareas simultáneamente.
+
+**Recomendación inicial:** Azure Container Apps + Azure Service Bus + API HTTPS/FastAPI + endpoint administrado de inferencia + Blob Storage para documentos + Cosmos DB o Azure SQL para estados y resultados + Application Insights/OpenTelemetry. Considerar AKS cuando se necesite control avanzado de Kubernetes, GPU, planificación personalizada, afinidad de nodos o políticas de red específicas.
+
+El agente es una aplicación empaquetada en una imagen de contenedor. En Kubernetes se despliega como un `Deployment` con diez `Pods` idénticos; en Container Apps se utiliza una aplicación de larga duración con diez réplicas. Cada trabajador consume la misma cola mediante el patrón de consumidores competidores, sin asignar tareas manualmente a Pods concretos.
+
+Flujo propuesto:
+
+1. El cliente envía `POST /api/v1/resumenes`.
+2. La API valida, crea `taskId`, guarda el estado `queued` y publica el trabajo en Service Bus. Los documentos grandes van a Blob Storage; el mensaje transporta su referencia, no todo el contenido.
+3. La API responde inmediatamente `202 Accepted` con `taskId` y `statusUrl`.
+4. Un agente disponible recibe el mensaje, marca `running`, obtiene el texto, llama al modelo, valida el resumen, guarda el resultado y marca `completed`.
+5. El mensaje se confirma en Service Bus únicamente después de persistir el resultado.
+6. El cliente consulta `GET /api/v1/resumenes/{taskId}`. Como extensiones, Azure SignalR/WebSocket o webhook pueden avisar cuando termine.
+
+Comunicación recomendada por responsabilidad:
+
+- HTTPS REST para crear solicitudes, consultar estado y recuperar resultados.
+- Service Bus para distribución, espera, reintentos y desacoplamiento entre API y agentes.
+- SignalR/WebSocket o webhook para notificaciones de finalización.
+- Event Grid para eventos de integración y Event Hubs para telemetría de alto volumen; no sustituyen la cola de trabajo propuesta.
+
+Para respuestas de pocos segundos también es viable llamar directamente por HTTP a un Service/Ingress que reparta solicitudes entre los diez Pods. Para documentos grandes, tiempos variables o ráfagas, la cola ofrece mejor contrapresión y recuperación.
+
+### Escalado y alternativas evaluadas
+
+- Capacidad fija: mínimo 10 y máximo 10 réplicas.
+- Capacidad elástica: mínimo 10 y máximo N, con KEDA escalando por mensajes pendientes en Service Bus.
+- Para aproximar diez tareas simultáneas: una tarea activa por Pod, `prefetch` limitado y estado fuera del Pod.
+- Diez réplicas permanentes reducen la latencia de arranque, pero mantienen costo durante inactividad; se puede reducir el mínimo si el arranque es aceptable.
+- Container Apps: recomendación inicial por menor operación; admite mínimos/máximos y escalado KEDA por Service Bus.
+- AKS: misma arquitectura con dos `Deployments` —API y trabajadores— y KEDA; mayor control y mayor carga operativa.
+- Azure Functions: alternativa para procesamiento ligero activado por Service Bus, con menor control sobre el ciclo de vida del trabajador.
+- Azure Container Instances: útil para ejecuciones aisladas/ocasionales; requiere más coordinación para diez consumidores permanentes.
+- Azure Batch: apropiado para grandes lotes sin interacción inmediata.
+
+### Controles que debe incluir una implementación posterior
+
+- Idempotencia por `taskId`: Service Bus entrega al menos una vez y una tarea puede repetirse.
+- Renovación del bloqueo PeekLock durante el trabajo y confirmación solo tras guardar el resultado.
+- Reintentos acotados y cola de mensajes fallidos.
+- Managed Identity para Service Bus, almacenamiento e inferencia; Microsoft Entra ID/API Management para clientes.
+- Trazabilidad con `taskId`/`correlationId`, límites de tiempo, cancelación y cuotas por cliente.
+- Escalado y límites del endpoint de inferencia: diez Pods no producen diez resúmenes paralelos si la cuota del modelo es menor.
+- Para documentos extensos, evaluar fragmentación, resúmenes parciales en paralelo y consolidación final.
+
+### Decisiones pendientes al retomar
+
+1. Si el modelo se ejecutará dentro de cada Pod o detrás de un endpoint administrado independiente.
+2. Latencia máxima aceptable y si se permitirá escalar a cero o se mantendrán diez réplicas calientes.
+3. Tamaño medio/máximo de los documentos y volumen de tareas por minuto.
+4. Capacidad fija de diez o elasticidad por profundidad de cola.
+5. Consulta por sondeo inicial o notificación push desde la primera versión.
+6. Tras esas decisiones, preparar el diseño detallado, estimación de costos, contratos API/mensajes y, solo si el usuario lo solicita, IaC e implementación.
+
+Fuentes oficiales consultadas durante la conversación:
+
+- Escalado en Azure Container Apps: https://learn.microsoft.com/en-us/azure/container-apps/scale-app
+- KEDA en AKS: https://learn.microsoft.com/en-us/azure/aks/keda-about
+- Patrón de consumidores competidores: https://learn.microsoft.com/en-us/azure/architecture/patterns/competing-consumers
+
+Para continuar, basta con pedir: **«Retoma la arquitectura de diez agentes paralelos en Azure guardada en RECORDATORIO_SESION.md»**.
+
+
+## Investigación conservada · builds, pruebas y artefactos en Azure · 18 de diciembre de 2026
+
+El usuario pidió guardar la investigación sobre cómo la industria compila, prueba y entrega aplicaciones en contenedores, su aplicación a OR27 y las opiniones independientes de Codex y Claude. La fuente completa está en `datos/investigacion-build-test-azure-2026-12-18.md`; incluye el estado comprobado del intermediario actual, conceptos y estándares, comparación de opiniones, roadmap propuesto y fuentes oficiales.
+
+La investigación quedó indexada en `datos/memoria.sqlite` bajo el proyecto `or27-investigacion`, tarea `20261218-build-test-azure`, con 18 fragmentos vigentes y snapshot SHA-256 `624ffd33072d8bcedb7fe834cecbd4733111927de1dda117c481a4a1cde17cb3`. Se verificó la recuperación FTS5 con consultas sobre builds herméticos, artefactos OCI, Agent Sandbox, opiniones y el MVP Flask/pytest. Los embeddings quedaron diferidos por memoria RAM disponible. Las recomendaciones quedan registradas como propuesta; no se implementó la arquitectura nueva.
+
+
+## Iteración 5 en ejecución · 19 de diciembre de 2026
+
+Se inició el MVP definido en `PLAN_ITERACION_5.md`. Fases 1–3 completadas localmente: contratos/taxonomía, runner con supervisor y resolver de wheels con hashes. El intermediario `app/azure_build.py` tiene resolver y runners separados, paquetes Blob con SHA-256, shares independientes, evidencias y reconciliación. `app/azure_provision.py` construye la imagen con ACR Tasks usando un contexto mínimo y registra `build_v1.image` y `build_v1.subnet_id`; se evitó el fallo de Unicode de Azure CLI con `--no-logs` y entorno UTF-8.
+
+También se integraron `directorio_evidencias`, descarga `/api/tareas/{tid}/evidencias/...` con verificación SHA-256, vista mínima de motor/categoría/casos y la regla que exige evidencia válida tanto del productor como del independiente. `requirements-azure.txt` incluye `azure-storage-file-share`.
+
+Verificación local actual: 48 pruebas nuevas superadas —16 contratos, 9 runner, 7 resolver, 12 build/orquestación, 3 evidencias API y 1 filtrado de clave Storage— además de 33 regresiones Azure, 11 de v4 y 27 del arnés. La validación real `app.verificar_azure_build_real` terminó con los seis controles en `OK`: aislamiento, productor histórico 28/28, independiente 4/4, cero pruebas, dependencia no soportada y limpieza final. La expectativa independiente se ajustó con aprobación del usuario para comprobar unicidad de IDs vigentes, permitiendo reutilización o incremento; la app histórica no fue modificada. No quedan grupos, blobs ni shares temporales. `build-v1` queda disponible de forma explícita y `legacy` se conserva como rollback.
+
+
+
+## Contrato web y evidencias de preparación · 19 de diciembre de 2026
+
+Se implementaron las cuatro mejoras solicitadas después de que una app fijara el puerto 8000 mientras la suite esperaba otro y el runner rechazara `tests=0, errors=1`:
+
+- `build-v1` comparte un contrato entre planificación, producción, corrección y verificación: `app.py` acepta `HOST`, `PORT` y `DB_PATH`. El runner asigna un puerto libre y una SQLite temporal, arranca y detiene el servidor, y expone `OR27_BASE_URL` y `OR27_DB_PATH`. Las suites web independientes deben usar la URL compartida y no pueden importar `subprocess` para arrancar otro servidor.
+- `runner/python/ejecutar.py` controla arranque, readiness y cierre, conserva `servidor.log` y devuelve `etapa`, `arranque` y `puerto`. Un fallo de readiness se clasifica `pruebas_fallidas` con un caso JUnit explícito, cero pruebas ejecutadas y log descargable.
+- `runner/python/unittest_runner.py` genera `<testcase>` para éxitos, fallos, omisiones y errores, incluidos `setUpClass`, `setUpModule`, importación, `tearDownClass` y subpruebas. JUnit y el supervisor distinguen `discovered` de `executed`; `app/ejecucion_contratos.py` vuelve a comprobar su coherencia.
+- La interfaz muestra etapa, estado y puerto de arranque, pruebas descubiertas/ejecutadas y el enlace `servidor.log`. Las regresiones cubren contrato correcto, puerto ignorado, salida anticipada y la familia de errores de preparación. La comprobación de navegador reserva ahora un puerto libre.
+
+Validación local: 189 pruebas automatizadas, inventario de 17 interfaces/139 entradas, AST de 13 archivos, `node --check app/ui.js` y navegador real escritorio/móvil superados. La primera aceptación ACI completa terminó 8/8 en `OK`; se reconstruyó el runner después para conservar también el puerto estructurado en fallos de readiness. Imagen final: `or27acrf6e0dad654.azurecr.io/or27/python-runner@sha256:3a48594ae17a1ae8ff26a22bcf345f6095e0f37f0c378dd3c7c37a79d58a26a1`. La aceptación final terminó **8/8 controles en OK** en 844,994 segundos: aislamiento, productor histórico 28/28, independiente 4/4, arranque incompatible diagnosticable, cero pruebas, contrato web correcto, dependencia no soportada y limpieza. El fallo real conserva `puerto` como entero, `etapa=arranque`, cero pruebas ejecutadas y `servidor.log`. Limpieza final comprobada: **0 grupos, 0 blobs y 0 shares**. El servidor web quedó reiniciado con `OR27_MOTOR_PRUEBAS=azure` y `OR27_AZURE_PIPELINE=build-v1`, respondiendo HTTP 200 en `http://127.0.0.1:8765/#nueva`.
+
+
+
+## Ciclo evolutivo del catálogo cyberpunk · 19 de diciembre de 2026
+
+Se ejecutó el ciclo solicitado de lanzar la tarea, revisar evidencias, corregir OR27 y repetir hasta cumplir. El intento final `20261219-145532-d2bce42cc5` terminó **COMPLETADA / APROBADA**, con **24/24 pruebas del productor y 6/6 independientes en Azure build-v1**, ambas con arranque correcto.
+
+Correcciones realizadas durante el ciclo:
+
+- Un `requirements.txt` vacío o con solo comentarios se clasifica `sin_dependencias`, salvo `pytest`; un lock vacío no exige wheels. Se omite el resolver cuando el manifiesto no tiene requisitos efectivos.
+- `unittest` descubre archivos anidados como `tests/test_app.py` aunque no exista `__init__.py`, con nombres únicos de módulo y errores de importación como evidencia JUnit.
+- La reparación independiente localiza el módulo que contiene el fallo, incluidas suites heredadas, y actualiza solo ese archivo y su hash.
+- El arranque web se detecta con el plan y los archivos actuales del proyecto. Un turno que solo modifica pruebas ya no ejecuta HTTP sin arrancar `app.py`.
+- Windows alcanzó el 100 % del disco al guardar la revisión. Se liberaron 11,33 MB de temporales propios de prueba y la tarea se reanudó hasta publicar el veredicto.
+
+La revisión externa, independiente del veredicto de OR27, ejerció crear, editar y eliminar desde el navegador, comprobó SQLite y persistencia después de reiniciar el servidor, ausencia de errores JavaScript, cian `#00f0ff`, fondo oscuro y ausencia de desbordamiento móvil. Capturas: `datos/revision-catalogo-escritorio.png` y `datos/revision-catalogo-movil.png`. El código de producción final coincide con esa revisión; solo cambió `tests/test_app.py`.
+
+Validaciones del arnés durante el ciclo: 20 contratos, 18 runner, 30 arnés, 14 build/orquestación, 8 resolver y 11 v4, además de una aceptación ACI específica para requirements con solo comentarios. Imagen final del runner: `or27acrf6e0dad654.azurecr.io/or27/python-runner@sha256:5ccf6d126c3b942c532733f833737287ffc498599844fba8477ecbd78a9add15`. Limpieza final: 0 grupos, 0 blobs y 0 shares temporales.

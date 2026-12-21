@@ -1,0 +1,3 @@
+# Se usa además FFmpeg con ffprobe en PATH y un modelo local de Whisper.
+numpy>=1.26,<3
+faster-whisper==1.2.1

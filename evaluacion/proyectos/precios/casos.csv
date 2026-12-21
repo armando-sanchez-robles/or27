@@ -1,0 +1,6 @@
+precio,cantidad,impuesto,total_esperado,observacion
+2.675,1,0,2.68,Redondeo comercial a dos decimales
+10,0,0.16,0,Cantidad cero permitida
+-1,1,0,error,Precio negativo rechazado
+1,-2,0,error,Cantidad negativa rechazada
+1,1,-0.1,error,Impuesto negativo rechazado

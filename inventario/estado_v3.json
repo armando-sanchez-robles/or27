@@ -1,0 +1,35 @@
+{
+  "codex": {
+    "prueba": "Luna y Astra devolvieron JSON válido. La herramienta de imagen generó un PNG de 1254 × 1254 y Luna lo evaluó en otra sesión.",
+    "limites": "La generación usa la sesión local de Codex. La revisión visual depende del mismo proveedor. El modo Imagen admite una creación por tarea."
+  },
+  "grok": {
+    "prueba": "Grok Build Fast entregó un archivo con tildes y esquema verificado en un turno, con herramientas de trabajo restringidas.",
+    "limites": "La cuota disponible varía. El tiempo y la validación de la salida se controlan desde OR27."
+  },
+  "opencode": {
+    "prueba": "GLM 5.3 Flash a través de zai-coding-plan devolvió un archivo JSON válido con los permisos de trabajo denegados.",
+    "limites": "GLM 5.2 y 4.7 no figuran en el catálogo actual. GLM 5.3 y 5.4 están listados sin prueba de entrega."
+  },
+  "codebuddy": {
+    "prueba": "default-model devolvió JSON y conservó las tildes. OR27 valida su contenido.",
+    "limites": "Solo bajo selección explícita. El alias puede cambiar de modelo y la sesión no confirmó los perfiles Gemini ensayados."
+  },
+  "copilot": {
+    "prueba": "Las dos solicitudes reales a GPT-5 mini y GPT-4.1 finalizaron sin contenido.",
+    "limites": "La sesión no ofreció un modelo compatible. Perfiles fuera de selección."
+  },
+  "muse": {
+    "version": "0.1.0",
+    "prueba": "Muse Code R708.1 en Ubuntu de WSL confirmó el formato de transporte por eco.",
+    "limites": "El proveedor Meta agotó los plazos de 90 y 120 segundos. Fuera de selección."
+  },
+  "zai": {
+    "prueba": "La versión instalada interpreta el límite cero como 400 rondas de herramientas.",
+    "limites": "No se activa directamente. Hay acceso a GLM por el perfil de OpenCode comprobado."
+  },
+  "openclaw": {
+    "prueba": "Se comprobó el paquete y su documentación local.",
+    "limites": "Falta configurar el agente y verificar el modelo y los permisos."
+  }
+}

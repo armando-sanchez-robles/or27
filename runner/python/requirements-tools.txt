@@ -1,0 +1,2 @@
+uv==0.8.13 \
+    --hash=sha256:2113cd877974b68ea2af64a2f2cc23708ba97066046e78efb72ba94e5fef617a

@@ -1,0 +1,314 @@
+[
+  {
+    "id": "claude",
+    "nombre": "Claude Code",
+    "version": "2.1.332",
+    "comando": "claude",
+    "capacidades": [
+      "stdin",
+      "JSON Schema",
+      "JSON",
+      "stream-json",
+      "MCP",
+      "sesiones",
+      "permisos",
+      "presupuesto USD",
+      "esfuerzo por llamada"
+    ],
+    "limites": "Se usó el esfuerzo predeterminado. Los costos son estimaciones de lista. Opus y Fable en reserva.",
+    "modelos": [
+      {
+        "id": "haiku",
+        "canonico": "claude-haiku-5-5",
+        "familia": "claude",
+        "estado": "Esquema verificado",
+        "esquema": true,
+        "contexto": 1000000,
+        "salida": 128000,
+        "modalidades": [
+          "texto"
+        ],
+        "prioridad": {
+          "texto": 1,
+          "codigo": 4,
+          "plan": 3,
+          "revision": 4,
+          "complejo": 5
+        }
+      },
+      {
+        "id": "sonnet",
+        "canonico": "claude-sonnet-5-5",
+        "familia": "claude",
+        "estado": "Esquema verificado",
+        "esquema": true,
+        "contexto": 1000000,
+        "salida": 128000,
+        "modalidades": [
+          "texto"
+        ],
+        "prioridad": {
+          "plan": 1,
+          "revision": 1,
+          "complejo": 1,
+          "codigo": 3,
+          "texto": 5
+        }
+      },
+      {
+        "id": "opus",
+        "canonico": "claude-opus-5-5",
+        "familia": "claude",
+        "estado": "Esquema verificado",
+        "esquema": true,
+        "contexto": 1000000,
+        "salida": 128000,
+        "modalidades": [
+          "texto"
+        ],
+        "prioridad": {}
+      },
+      {
+        "id": "fable",
+        "canonico": "claude-fable-5-2",
+        "familia": "claude",
+        "estado": "Esquema verificado",
+        "esquema": true,
+        "contexto": 1000000,
+        "salida": 128000,
+        "modalidades": [
+          "texto"
+        ],
+        "prioridad": {}
+      }
+    ],
+    "prueba": "Cuatro respuestas UTF-8 con esquema válido y sin herramientas externas."
+  },
+  {
+    "id": "qwen",
+    "nombre": "Qwen Code",
+    "version": "0.30.0",
+    "comando": "qwen",
+    "capacidades": [
+      "stdin",
+      "JSON Schema",
+      "JSON",
+      "stream-json",
+      "MCP",
+      "sesiones",
+      "presupuesto de herramientas",
+      "tiempo máximo",
+      "turnos",
+      "aislamiento opcional"
+    ],
+    "limites": "Las entradas visuales declaradas no se probaron. El alias duplicado y las rutas con 401 están fuera de la selección.",
+    "modelos": [
+      {
+        "id": "qwen3.8-max",
+        "perfil": 1,
+        "familia": "qwen",
+        "estado": "Esquema verificado",
+        "esquema": true,
+        "contexto": 1000000,
+        "modalidades": [
+          "texto",
+          "imagen",
+          "video"
+        ],
+        "esfuerzo": "low, medium, xhigh (predeterminado)",
+        "prioridad": {
+          "complejo": 4
+        }
+      },
+      {
+        "id": "qwen4-max",
+        "perfil": 1,
+        "familia": "qwen",
+        "estado": "Esquema verificado",
+        "esquema": true,
+        "contexto": 1000000,
+        "modalidades": [
+          "texto",
+          "imagen",
+          "video"
+        ],
+        "esfuerzo": "low, high (predeterminado), xhigh",
+        "prioridad": {
+          "plan": 2,
+          "codigo": 2,
+          "revision": 2,
+          "complejo": 2
+        }
+      },
+      {
+        "id": "qwen3.7-plus",
+        "perfil": 1,
+        "familia": "qwen",
+        "estado": "Alias ambiguo",
+        "esquema": false,
+        "contexto": 1000000,
+        "modalidades": [
+          "texto",
+          "imagen",
+          "video"
+        ],
+        "esfuerzo": "conmutador activado",
+        "prioridad": {}
+      },
+      {
+        "id": "qwen3.8-flash",
+        "perfil": 1,
+        "familia": "qwen",
+        "estado": "Esquema verificado",
+        "esquema": true,
+        "contexto": 1000000,
+        "modalidades": [
+          "texto",
+          "imagen",
+          "video"
+        ],
+        "esfuerzo": "low, medium, xhigh (predeterminado)",
+        "prioridad": {
+          "texto": 2,
+          "codigo": 5
+        }
+      },
+      {
+        "id": "deepseek-v4-pro-0813",
+        "perfil": 1,
+        "familia": "deepseek",
+        "estado": "Esquema verificado",
+        "esquema": true,
+        "contexto": 1000000,
+        "modalidades": [
+          "texto"
+        ],
+        "esfuerzo": "low, high (predeterminado), max",
+        "prioridad": {
+          "complejo": 3,
+          "revision": 3
+        }
+      },
+      {
+        "id": "deepseek-v4.1-flash",
+        "perfil": 1,
+        "familia": "deepseek",
+        "estado": "Esquema verificado",
+        "esquema": true,
+        "contexto": 1000000,
+        "modalidades": [
+          "texto",
+          "imagen"
+        ],
+        "esfuerzo": "low, high (predeterminado), max",
+        "prioridad": {
+          "codigo": 1,
+          "texto": 3,
+          "revision": 5
+        }
+      },
+      {
+        "id": "glm-5.3",
+        "perfil": 1,
+        "familia": "glm",
+        "estado": "Esquema verificado",
+        "esquema": true,
+        "contexto": 1000000,
+        "modalidades": [
+          "texto"
+        ],
+        "esfuerzo": "pensamiento activado",
+        "prioridad": {
+          "codigo": 6,
+          "texto": 4,
+          "revision": 6
+        }
+      },
+      {
+        "id": "qwen3.5-plus",
+        "perfil": 2,
+        "familia": "qwen",
+        "estado": "HTTP 401 anterior",
+        "esquema": false,
+        "contexto": 1000000,
+        "modalidades": [
+          "texto",
+          "imagen",
+          "video"
+        ],
+        "esfuerzo": "conmutador activado",
+        "prioridad": {}
+      },
+      {
+        "id": "qwen3.6-plus",
+        "perfil": 2,
+        "familia": "qwen",
+        "estado": "HTTP 401 anterior",
+        "esquema": false,
+        "contexto": 1000000,
+        "modalidades": [
+          "texto",
+          "imagen",
+          "video"
+        ],
+        "esfuerzo": "conmutador activado",
+        "prioridad": {}
+      },
+      {
+        "id": "qwen3.7-plus",
+        "perfil": 2,
+        "familia": "qwen",
+        "estado": "Alias ambiguo",
+        "esquema": false,
+        "contexto": 1000000,
+        "modalidades": [
+          "texto"
+        ],
+        "esfuerzo": "conmutador activado",
+        "prioridad": {}
+      },
+      {
+        "id": "glm-5",
+        "perfil": 2,
+        "familia": "glm",
+        "estado": "HTTP 401 anterior",
+        "esquema": false,
+        "contexto": 202752,
+        "modalidades": [
+          "texto"
+        ],
+        "esfuerzo": "pensamiento activado",
+        "prioridad": {}
+      },
+      {
+        "id": "kimi-k2.5",
+        "perfil": 2,
+        "familia": "kimi",
+        "estado": "HTTP 401 anterior",
+        "esquema": false,
+        "contexto": 262144,
+        "modalidades": [
+          "texto",
+          "imagen",
+          "video"
+        ],
+        "esfuerzo": "conmutador activado",
+        "prioridad": {}
+      },
+      {
+        "id": "MiniMax-M2.5",
+        "perfil": 2,
+        "familia": "minimax",
+        "estado": "HTTP 401 anterior",
+        "esquema": false,
+        "contexto": 196608,
+        "modalidades": [
+          "texto"
+        ],
+        "esfuerzo": "pensamiento activado",
+        "prioridad": {}
+      }
+    ],
+    "prueba": "Seis modelos devolvieron el objeto esperado mediante structured_result con presupuesto de herramientas ordinarias en cero."
+  }
+]
