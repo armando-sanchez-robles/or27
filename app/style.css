@@ -255,6 +255,41 @@ textarea::placeholder, input::placeholder { color: #728380; opacity: 1 }
 .message { margin-left: auto; background: #e2f3ea; width: fit-content; max-width: 92%; padding: 12px 16px; border-radius: 16px 4px 16px 16px }
 .message p { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px }
 
+/* Sandbox Interactivo Web / API en Cloud Run */
+.previewSandboxCard {
+  border-color: #9fd7c3;
+  background: linear-gradient(180deg, #f5fcf9 0%, #ffffff 68%);
+}
+.previewHeader { gap: 12px; flex-wrap: wrap }
+.previewTitleGroup { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.previewTitleGroup h2 { display: inline-flex; align-items: center; gap: 7px; color: #095946 }
+.previewActions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap }
+.previewSandboxCard > .meta { margin-top: 8px }
+.previewEmbedWrap {
+  margin-top: 14px;
+  border: 1px solid #c6dad2;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #fff;
+}
+.previewEmbedBar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #eef5f2;
+  border-bottom: 1px solid #d2e1db;
+}
+.previewEmbedBar select { padding: 5px 10px; font-size: .83rem; border-radius: 8px }
+.previewIframe {
+  display: block;
+  width: 100%;
+  height: min(64vh, 560px);
+  border: 0;
+  background: #fff;
+}
+
 .workspaceTabs {
   display: flex; gap: 4px; border-bottom: 1px solid var(--line);
   margin-top: 16px; overflow-x: auto; scrollbar-width: none;

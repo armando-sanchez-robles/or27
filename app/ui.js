@@ -109,7 +109,7 @@ async function api(path, options = {}) {
       : "No se pudo conectar con OR27. Se volverá a intentar.";
     throw new Error(message);
   }
-  if (response.status === 403 && opts.method === "POST" && !opts._retriedCsrf) {
+  if (response.status === 403 && ["POST", "DELETE", "PUT", "PATCH"].includes(opts.method) && !opts._retriedCsrf) {
     csrfToken = "";
     await ensureSession();
     return api(path, {...options, _retriedCsrf: true});
@@ -531,8 +531,8 @@ function ingestOR27Event(ev) {
       sub.className = "pill live";
       label("sandboxSubstate", `${p.lane || "sandbox"}: ${p.state}`);
     }
-    label("teleLane", p.lane === "cloud_run_job" ? "GCP Cloud Run Job" : p.lane === "vertex_sandbox" ? "Vertex AI Sandbox" : p.lane === "colab_mcp" ? "Google Colab GPU" : "Google Cloud");
-    consoleEntries.push({seq: ev.seq, category: "sandbox", line: `[${ts} · SANDBOX] ${p.lane || "gcp"} → ${p.state}${p.execution ? " (" + p.execution + ")" : ""}`});
+    label("teleLane", p.lane === "cloud_run_job" ? "GCP Cloud Run Job" : p.lane === "cloud_run_preview" ? "GCP Cloud Run Preview" : p.lane === "vertex_sandbox" ? "Vertex AI Sandbox" : p.lane === "colab_mcp" ? "Google Colab GPU" : "Google Cloud");
+    consoleEntries.push({seq: ev.seq, category: "sandbox", line: `[${ts} · SANDBOX] ${p.lane || "gcp"} → ${p.state}${p.execution ? " (" + p.execution + ")" : ""}${p.service ? " (" + p.service + ")" : ""}`});
     renderConsole();
   } else if (type === "MODEL_CALL_STARTED") {
     label("teleModel", p.profile || ev.actor || "—");
@@ -704,6 +704,161 @@ async function previewTextFile(tid, path) {
     notice("No se pudo abrir la vista previa: " + err.message);
   }
 }
+
+const previewKindNames = {
+  fullstack: "Full-Stack + DB",
+  api: "API REST",
+  frontend: "Frontend / SPA"
+};
+let previewBusy = false;
+
+function currentEmbedUrl(prev) {
+  if (!prev) return "";
+  const mode = $("embedTargetSelect").value;
+  if (mode === "console") return prev.console_url || "";
+  if (mode === "docs") return prev.docs_url || "";
+  return prev.local_url || "";
+}
+
+function drawPreviewSandbox(data) {
+  const flow = data.flujo || {};
+  const prev = flow.preview || null;
+  const isActive = prev?.estado === "activo" && Boolean(prev?.local_url);
+  const canPreview = Boolean(data.previsualizable || prev) && !running(data);
+  $("previewSandboxCard").hidden = !canPreview;
+  if (!canPreview) return;
+
+  const tipo = prev?.tipo || data.tipo_preview || "api";
+  label("previewKindBadge", previewKindNames[tipo] || "Web / API");
+
+  const currentTurn = flow.turno || 1;
+  const outdatedTurn = isActive && prev.turno && prev.turno !== currentTurn;
+
+  if (previewBusy) {
+    $("previewStatusPill").className = "pill live";
+    label("previewStatusPill", "Sincronizando Cloud Run…");
+  } else if (isActive) {
+    $("previewStatusPill").className = "pill " + (outdatedTurn ? "wait" : "ok");
+    label("previewStatusPill", outdatedTurn ? `Activo (Turno ${prev.turno} · hay cambios)` : "Activo · Cloud Run Privado");
+  } else if (prev?.estado === "detenido") {
+    $("previewStatusPill").className = "pill";
+    label("previewStatusPill", "Apagado (0 costo)");
+  } else {
+    $("previewStatusPill").className = "pill wait";
+    label("previewStatusPill", "Sin desplegar");
+  }
+
+  $("deployPreviewBtn").disabled = previewBusy;
+  label(
+    "deployPreviewBtn",
+    isActive
+      ? (outdatedTurn ? `Actualizar Sandbox (Turno ${currentTurn})` : "Redesplegar Sandbox")
+      : "Probar en Sandbox Cloud Run"
+  );
+
+  $("openPreviewTabLink").hidden = !isActive;
+  $("openApiConsoleLink").hidden = !isActive;
+  $("openSwaggerLink").hidden = !isActive || tipo === "frontend";
+  $("toggleEmbedPreviewBtn").hidden = !isActive;
+  $("destroyPreviewBtn").hidden = !isActive;
+  $("destroyPreviewBtn").disabled = previewBusy;
+
+  if (isActive) {
+    $("openPreviewTabLink").href = prev.local_url;
+    $("openApiConsoleLink").href = prev.console_url;
+    $("openSwaggerLink").href = prev.docs_url;
+    label(
+      "previewSandboxMeta",
+      `${prev.motor_detectado || "Cloud Run"} · Servicio ${prev.service_name} · Proxy OIDC privado (--no-allow-unauthenticated, scale-to-zero, UID 65534)`
+    );
+    label("toggleEmbedPreviewBtn", $("previewEmbedWrap").hidden ? "Vista integrada" : "Ocultar vista");
+  } else {
+    $("previewEmbedWrap").hidden = true;
+    $("previewIframe").removeAttribute("src");
+    label(
+      "previewSandboxMeta",
+      "Despliega un contenedor aislado privado (--no-allow-unauthenticated, scale-to-zero, UID 65534) en Google Cloud Run para probar interfaz, endpoints y base de datos en vivo."
+    );
+  }
+}
+
+$("deployPreviewBtn").onclick = async () => {
+  if (!selected || previewBusy) return;
+  previewBusy = true;
+  if (task) drawPreviewSandbox(task);
+  const fb = $("previewFeedback");
+  fb.hidden = false;
+  fb.textContent = "Empaquetando artefactos y desplegando servicio privado en Google Cloud Run (15–30 s)…";
+  try {
+    const meta = await api(`tareas/${encodeURIComponent(selected)}/preview`, {method: "POST"});
+    if (task && task.flujo) task.flujo.preview = meta;
+    lastDetail = "";
+    fb.textContent = `Sandbox activo en Cloud Run (${meta.motor_detectado || meta.service_name}). Ya puedes abrir la aplicación, la Consola API o probarla aquí mismo.`;
+    if (task) {
+      drawPreviewSandbox(task);
+      $("embedTargetSelect").value = (meta.tipo === "api") ? "console" : "app";
+      $("previewEmbedWrap").hidden = false;
+      $("previewIframe").src = currentEmbedUrl(meta);
+      label("toggleEmbedPreviewBtn", "Ocultar vista");
+    }
+  } catch (err) {
+    fb.textContent = "No se pudo desplegar el sandbox: " + err.message;
+  } finally {
+    previewBusy = false;
+    if (task) drawPreviewSandbox(task);
+  }
+};
+
+$("toggleEmbedPreviewBtn").onclick = () => {
+  const prev = task?.flujo?.preview;
+  if (!prev || prev.estado !== "activo") return;
+  const mostrar = $("previewEmbedWrap").hidden;
+  $("previewEmbedWrap").hidden = !mostrar;
+  if (mostrar) {
+    if (!$("previewIframe").getAttribute("src")) {
+      $("embedTargetSelect").value = (prev.tipo === "api") ? "console" : "app";
+      $("previewIframe").src = currentEmbedUrl(prev);
+    }
+  } else {
+    $("previewIframe").removeAttribute("src");
+  }
+  label("toggleEmbedPreviewBtn", mostrar ? "Ocultar vista" : "Vista integrada");
+};
+
+$("embedTargetSelect").onchange = () => {
+  const prev = task?.flujo?.preview;
+  if (!prev || prev.estado !== "activo" || $("previewEmbedWrap").hidden) return;
+  $("previewIframe").src = currentEmbedUrl(prev);
+};
+
+$("reloadEmbedPreviewBtn").onclick = () => {
+  const prev = task?.flujo?.preview;
+  if (!prev || prev.estado !== "activo") return;
+  const base = currentEmbedUrl(prev);
+  if (base) $("previewIframe").src = base + (base.includes("?") ? "&" : "?") + "_t=" + Date.now();
+};
+
+$("destroyPreviewBtn").onclick = async () => {
+  if (!selected || previewBusy) return;
+  previewBusy = true;
+  if (task) drawPreviewSandbox(task);
+  const fb = $("previewFeedback");
+  fb.hidden = false;
+  fb.textContent = "Eliminando servicio en Google Cloud Run y limpiando blobs en GCS…";
+  try {
+    const res = await api(`tareas/${encodeURIComponent(selected)}/preview`, {method: "DELETE"});
+    if (task && task.flujo) task.flujo.preview = {...(task.flujo.preview || {}), ...res};
+    lastDetail = "";
+    $("previewEmbedWrap").hidden = true;
+    $("previewIframe").removeAttribute("src");
+    fb.textContent = "Sandbox destruido y artefactos temporales limpiados en Google Cloud.";
+  } catch (err) {
+    fb.textContent = "No se pudo destruir el sandbox: " + err.message;
+  } finally {
+    previewBusy = false;
+    if (task) drawPreviewSandbox(task);
+  }
+};
 
 function drawFiles(item) {
   const paths = item.archivos || [];
@@ -1031,6 +1186,7 @@ function drawTask(data) {
   $("criteria").hidden = !flow.criterios?.length;
   $("criteriaList").replaceChildren(...(flow.criterios || []).map(item => node("li", "", item)));
   drawFiles(data);
+  drawPreviewSandbox(data);
 
   const reviews = flow.dictamenes || [];
   const latest = data.review && reviews.at(-1);
@@ -1247,6 +1403,10 @@ function resetLiveTaskState() {
   pendingGates.clear();
   $("sandboxSubstate").hidden = true;
   $("liveTimer").hidden = true;
+  $("previewSandboxCard").hidden = true;
+  $("previewEmbedWrap").hidden = true;
+  $("previewIframe").removeAttribute("src");
+  $("previewFeedback").hidden = true;
   renderConsole();
   renderSignalsAndGates();
 }

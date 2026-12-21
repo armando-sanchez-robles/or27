@@ -11,11 +11,12 @@ import secrets
 import threading
 from typing import Literal
 import unicodedata
+import urllib.parse
 import uuid
 import zipfile
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -28,10 +29,12 @@ from . import (
     estrategias,
     eventos,
     gcp_ejecucion,
+    gcp_preview,
     gcp_storage,
     imagen,
     memoria,
     observabilidad,
+    turnos,
 )
 from .almacen import backend_activo
 from .contratos import destino, ruta_valida
@@ -83,16 +86,33 @@ async def local(request: Request, call_next):
     if sec_site and sec_site not in ("same-origin", "none"):
         return JSONResponse({"detail": "Petición cross-site bloqueada por seguridad local de OR27."}, status_code=403)
 
+    ruta_req = request.url.path
+    es_preview = ruta_req == "/preview" or ruta_req.startswith("/preview/")
+    if ruta_req.startswith("/api/"):
+        referer = request.headers.get("referer") or ""
+        if referer:
+            ruta_ref = urllib.parse.urlsplit(referer).path or ""
+            if ruta_ref == "/preview" or ruta_ref.startswith("/preview/"):
+                return JSONResponse(
+                    {"detail": "Las aplicaciones del sandbox no pueden invocar la API interna de OR27."},
+                    status_code=403,
+                )
+
     es_mutacion = request.method in ("POST", "PUT", "DELETE", "PATCH")
-    es_stream = request.url.path.endswith("/stream")
+    es_stream = ruta_req.endswith("/stream")
     origin = request.headers.get("origin")
     if es_mutacion and origin and origin != str(request.base_url).rstrip("/"):
         return JSONResponse({"detail": "Usa la página local de OR27."}, status_code=403)
 
     if es_mutacion and _es_contexto_navegador(request):
-        tok_hdr = request.headers.get(CSRF_HEADER)
-        if not _token_valido(tok_hdr):
-            return JSONResponse({"detail": "Falta o es inválido el token anti-CSRF X-OR27-Token."}, status_code=403)
+        if es_preview:
+            tok_prev = request.headers.get(CSRF_HEADER) or request.cookies.get(CSRF_COOKIE)
+            if not _token_valido(tok_prev):
+                return JSONResponse({"detail": "Sesión local requerida para interactuar con el sandbox."}, status_code=403)
+        else:
+            tok_hdr = request.headers.get(CSRF_HEADER)
+            if not _token_valido(tok_hdr):
+                return JSONResponse({"detail": "Falta o es inválido el token anti-CSRF X-OR27-Token."}, status_code=403)
 
     if es_stream and _es_contexto_navegador(request):
         tok = (
@@ -106,7 +126,10 @@ async def local(request: Request, call_next):
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
-    if request.url.path in ("/", "/api/sesion", "/api/capacidades"):
+    if es_preview:
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
+        response.headers["Referrer-Policy"] = "same-origin"
+    if ruta_req in ("/", "/api/sesion", "/api/capacidades"):
         response.set_cookie(
             CSRF_COOKIE,
             _SESSION_CSRF,
@@ -518,6 +541,8 @@ def detalle(tid: str):
             for p in base.rglob("*")
             if p.is_file() and p.resolve().is_relative_to(base.resolve())
         )
+    t["previsualizable"] = gcp_preview.es_proyecto_previsualizable(t["archivos"])
+    t["tipo_preview"] = gcp_preview.clasificar_tipo_preview(t["archivos"])
     return t
 
 
@@ -871,6 +896,106 @@ def reiniciar(tid: str):
                 adjuntos_binarios=adjuntos_bin or None,
             )
         )
+
+
+def _archivos_para_preview(tid: str, t: dict) -> list[dict]:
+    if t["status"] in ("pendiente", "ejecutando"):
+        raise HTTPException(409, "Espera a que termine el turno actual antes de desplegar el sandbox.")
+    if t["status"] not in ("completada", "rechazada", "incierta") or not t.get("flujo"):
+        raise HTTPException(409, "La tarea aún no cuenta con entregables publicados para previsualizar.")
+    mapa: dict[str, str | bytes] = {}
+    try:
+        for item in turnos.proyecto_actual(t):
+            mapa[item["ruta"]] = item["contenido"]
+    except (Fallo, OSError, KeyError):
+        pass
+    for rel in sorted((t["flujo"].get("entregas") or {}).keys()):
+        if rel not in mapa:
+            f_rev = archivo_revisado(tid, rel)
+            mapa[rel] = f_rev.read_bytes()
+    for rel_in in sorted((t["flujo"].get("adjuntos_input") or {}).keys()):
+        if rel_in not in mapa:
+            ruta_in = _destino_entrega_seguro(db.TASKS / tid / "input", rel_in, True)
+            if ruta_in.is_file() and not ruta_in.is_symlink():
+                mapa[rel_in] = ruta_in.read_bytes()
+    return [{"ruta": k, "contenido": v} for k, v in sorted(mapa.items())]
+
+
+@app.get("/api/tareas/{tid}/preview")
+def obtener_estado_preview(tid: str):
+    t = detalle(tid)
+    return {
+        "id": tid,
+        "previsualizable": t["previsualizable"],
+        "tipo": t["tipo_preview"],
+        "preview": (t.get("flujo") or {}).get("preview"),
+    }
+
+
+@app.post("/api/tareas/{tid}/preview")
+def desplegar_preview_endpoint(tid: str):
+    t = tarea(tid)
+    archivos = _archivos_para_preview(tid, t)
+    if not gcp_preview.es_proyecto_previsualizable(archivos):
+        raise HTTPException(400, "Esta tarea no contiene archivos de aplicación web ni API previsualizables.")
+    try:
+        meta = gcp_preview.desplegar_preview(tid, archivos, turno=db.turno_actual(t))
+    except gcp_preview.ErrorPreviewGCP as exc:
+        raise HTTPException(502, str(exc)) from exc
+    with lock:
+        t_act = tarea(tid)
+        t_act["flujo"]["preview"] = meta
+        db.actualizar(t_act)
+    return meta
+
+
+@app.delete("/api/tareas/{tid}/preview")
+def destruir_preview_endpoint(tid: str):
+    t = tarea(tid)
+    try:
+        res = gcp_preview.destruir_preview(tid, turno=db.turno_actual(t))
+    except gcp_preview.ErrorPreviewGCP as exc:
+        raise HTTPException(502, str(exc)) from exc
+    with lock:
+        t_act = tarea(tid)
+        prev_actual = dict((t_act["flujo"].get("preview") or {}))
+        prev_actual.update(res)
+        t_act["flujo"]["preview"] = prev_actual
+        db.actualizar(t_act)
+    return res
+
+
+@app.get("/preview/{tid}")
+def redirigir_raiz_preview(tid: str):
+    tarea(tid)
+    return RedirectResponse(url=f"/preview/{tid}/", status_code=307)
+
+
+@app.api_route("/preview/{tid}/", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
+@app.api_route("/preview/{tid}/{subpath:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
+async def proxy_preview_cloud_run(request: Request, tid: str, subpath: str = ""):
+    t = tarea(tid)
+    prev = ((t.get("flujo") or {}).get("preview")) or {}
+    if prev.get("estado") != "activo" or not prev.get("service_uri"):
+        raise HTTPException(
+            409,
+            "El sandbox interactivo de esta tarea no está activo. Despliégalo desde el panel de OR27.",
+        )
+    cuerpo = await request.body()
+    try:
+        status, hdrs, resp_body = await asyncio.to_thread(
+            gcp_preview.proxificar_peticion_preview,
+            prev["service_uri"],
+            request.method,
+            subpath,
+            request.url.query,
+            dict(request.headers),
+            cuerpo,
+            tid,
+        )
+    except gcp_preview.ErrorPreviewGCP as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return Response(content=resp_body, status_code=status, headers=hdrs)
 
 
 @app.get("/")

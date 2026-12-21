@@ -1,0 +1,506 @@
+"""Sandbox interactivo privado en Google Cloud Run Services para previsualizar aplicaciones Full-Stack y APIs REST de OR27."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+
+from . import artefactos, eventos, gcp_ejecucion, gcp_storage, seguridad_gcp
+
+ENTRYPOINTS_BACKEND = frozenset(
+    {
+        "app.py",
+        "main.py",
+        "server.py",
+        "api.py",
+        "src/app.py",
+        "src/main.py",
+        "backend/app.py",
+        "backend/main.py",
+        "server.ts",
+        "app.ts",
+        "index.ts",
+        "src/server.ts",
+        "src/index.ts",
+        "server.mjs",
+        "server.js",
+        "app.js",
+        "index.mjs",
+    }
+)
+_OIDC_CACHE: dict[str, tuple[str, float]] = {}
+_OIDC_LOCK = threading.Lock()
+_TTL_OIDC_S = 45 * 60
+
+
+class ErrorPreviewGCP(RuntimeError):
+    pass
+
+
+def _normalizar_rutas(rutas_o_archivos) -> list[str]:
+    rutas: list[str] = []
+    for item in rutas_o_archivos or ():
+        if isinstance(item, dict):
+            r = str(item.get("ruta") or "")
+        else:
+            r = str(item or "")
+        limpia = r.replace("\\", "/").strip("/")
+        if limpia:
+            rutas.append(limpia)
+    return rutas
+
+
+def clasificar_tipo_preview(rutas_o_archivos) -> str:
+    """Clasifica los artefactos de una tarea en 'fullstack', 'api', 'frontend' o ''."""
+    rutas = [r.casefold() for r in _normalizar_rutas(rutas_o_archivos)]
+    if not rutas:
+        return ""
+    tiene_html = any(r.endswith((".html", ".htm")) for r in rutas)
+    tiene_backend = any(r in ENTRYPOINTS_BACKEND for r in rutas)
+    if tiene_backend and tiene_html:
+        return "fullstack"
+    if tiene_backend:
+        return "api"
+    if tiene_html:
+        return "frontend"
+    return ""
+
+
+def es_proyecto_previsualizable(rutas_o_archivos) -> bool:
+    return bool(clasificar_tipo_preview(rutas_o_archivos))
+
+
+def nombre_servicio_preview(task_id: str) -> str:
+    """Genera un identificador DNS válido y determinista (<25 chars) para Cloud Run Services."""
+    resumen = hashlib.sha256(str(task_id).encode("utf-8")).hexdigest()[:14]
+    return f"or27-prev-{resumen}"
+
+
+def obtener_id_token_oidc(audience_uri: str, *, forzar_refresco: bool = False) -> str:
+    """Emite en memoria (vía DPAPI, sin archivos en disco) un OIDC ID Token para invocar Cloud Run privado."""
+    aud = audience_uri.rstrip("/")
+    ahora = time.monotonic()
+    with _OIDC_LOCK:
+        if not forzar_refresco and aud in _OIDC_CACHE:
+            tok, exp = _OIDC_CACHE[aud]
+            if ahora < exp:
+                return tok
+
+    from google.auth.transport.requests import Request
+    from google.oauth2 import service_account
+
+    info_sa = seguridad_gcp.cargar_secreto_gcp()
+    creds = service_account.IDTokenCredentials.from_service_account_info(info_sa, target_audience=aud)
+    creds.refresh(Request())
+    if not creds.token:
+        raise ErrorPreviewGCP("No se pudo obtener un OIDC ID Token para el servicio privado de Cloud Run.")
+
+    with _OIDC_LOCK:
+        _OIDC_CACHE[aud] = (creds.token, time.monotonic() + _TTL_OIDC_S)
+    return creds.token
+
+
+def _esperar_operacion_run(sesion, op_name: str, plazo_s: float = 150.0) -> dict:
+    if not op_name:
+        return {}
+    fin = time.monotonic() + plazo_s
+    url = f"https://run.googleapis.com/v2/{op_name.lstrip('/')}"
+    while time.monotonic() < fin:
+        resp = sesion.get(url, timeout=20)
+        if resp.status_code >= 400:
+            raise ErrorPreviewGCP(f"Error consultando operación de Cloud Run ({resp.status_code}): {resp.text[:240]}")
+        datos = resp.json()
+        if datos.get("done"):
+            if "error" in datos:
+                err = datos["error"]
+                raise ErrorPreviewGCP(f"Cloud Run rechazó el despliegue del sandbox: {err.get('message') or err}")
+            return datos
+        time.sleep(1.5)
+    raise ErrorPreviewGCP("Se agotó el tiempo esperando a que Cloud Run activara la revisión del sandbox.")
+
+
+def _sondear_salud_preview(service_uri: str) -> str:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    fin = time.monotonic() + 25.0
+    ultimo_err = ""
+    while time.monotonic() < fin:
+        try:
+            tok = obtener_id_token_oidc(service_uri)
+            req = urllib.request.Request(
+                f"{service_uri.rstrip('/')}/_or27_health",
+                method="GET",
+                headers={"Authorization": f"Bearer {tok}", "Accept": "application/json"},
+            )
+            with opener.open(req, timeout=8) as resp:
+                datos = json.loads(resp.read().decode("utf-8", "replace"))
+                if resp.status == 200 and datos.get("ok"):
+                    return str(datos.get("motor") or "Cloud Run Sandbox")
+        except Exception as exc:
+            ultimo_err = str(exc)
+        time.sleep(1.0)
+    return f"Cloud Run Sandbox ({ultimo_err[:80]})" if ultimo_err else "Cloud Run Sandbox"
+
+
+def desplegar_preview(task_id: str, archivos: list[dict], *, turno: int = 1) -> dict:
+    """Empaqueta los artefactos de la tarea y despliega un Cloud Run Service privado (--no-allow-unauthenticated, scale-to-zero)."""
+    if not archivos:
+        raise ErrorPreviewGCP("La tarea no contiene archivos para desplegar en el sandbox.")
+    tipo = clasificar_tipo_preview(archivos)
+    if not tipo:
+        raise ErrorPreviewGCP("Los archivos de la tarea no contienen una aplicación web ni API previsualizable.")
+
+    ok_cfg, cfg, detalle = gcp_ejecucion.gcp_runner_disponible()
+    if not ok_cfg or cfg is None:
+        raise ErrorPreviewGCP(detalle)
+
+    try:
+        zip_bytes, sha_in = artefactos.empaquetar_zip_determinista(archivos)
+    except artefactos.ErrorArtefacto as exc:
+        raise ErrorPreviewGCP(str(exc)) from exc
+
+    service_name = nombre_servicio_preview(task_id)
+    blob_app = f"previews/{service_name}/app.zip"
+    blob_db = f"previews/{service_name}/db.sqlite3"
+
+    if task_id:
+        eventos.BUS.emitir(
+            task_id,
+            "SANDBOX_STATE",
+            {"state": "desplegando_preview", "lane": "cloud_run_preview", "service": service_name},
+            turno=turno,
+            actor="cloud-run",
+        )
+
+    with tempfile.TemporaryDirectory(prefix="or27-prev-stage-") as tmp:
+        ruta_zip = Path(tmp) / "app.zip"
+        ruta_zip.write_bytes(zip_bytes)
+        gcp_storage.subir_artefacto(ruta_zip, blob_app, content_type="application/zip")
+
+    existe_db = False
+    try:
+        cliente_gcs, _ = gcp_storage._cliente_gcs()
+        existe_db = cliente_gcs.bucket(cfg.bucket).blob(blob_db).exists()
+    except Exception:
+        existe_db = False
+
+    url_input = gcp_storage.url_firmada_v4(blob_app, metodo="GET", minutos=60)
+    url_db_get = gcp_storage.url_firmada_v4(blob_db, metodo="GET", minutos=60) if existe_db else ""
+    url_db_put = gcp_storage.url_firmada_v4(blob_db, metodo="PUT", minutos=60, content_type="application/octet-stream")
+
+    sesion = gcp_ejecucion._sesion_autorizada()
+    parent = f"projects/{cfg.project_id}/locations/{cfg.region}"
+    service_full = f"{parent}/services/{service_name}"
+
+    cuerpo_servicio = {
+        "description": f"OR27 Preview Sandbox privado (tarea {task_id})",
+        "ingress": "INGRESS_TRAFFIC_ALL",
+        "labels": {
+            "or27-role": "preview-sandbox",
+            "or27-turno": str(int(turno or 1)),
+        },
+        "template": {
+            "serviceAccount": cfg.runner_sa,
+            "timeout": "300s",
+            "maxInstanceRequestConcurrency": 40,
+            "scaling": {
+                "minInstanceCount": 0,
+                "maxInstanceCount": 1,
+            },
+            "containers": [
+                {
+                    "image": cfg.runner_image,
+                    "command": ["/opt/or27-tools/bin/python"],
+                    "args": ["-X", "utf8", "-B", "/opt/or27/preview_server.py"],
+                    "ports": [{"name": "http1", "containerPort": 8080}],
+                    "resources": {
+                        "limits": {"cpu": "1", "memory": "1Gi"},
+                        "cpuIdle": True,
+                        "startupCpuBoost": True,
+                    },
+                    "env": [
+                        {"name": "OR27_INPUT_URL", "value": url_input},
+                        {"name": "OR27_INPUT_SHA256", "value": sha_in},
+                        {"name": "OR27_DB_GET_URL", "value": url_db_get},
+                        {"name": "OR27_DB_PUT_URL", "value": url_db_put},
+                        {"name": "OR27_DEPLOY_NONCE", "value": f"t{turno}-{int(time.time())}"},
+                    ],
+                }
+            ],
+        },
+    }
+
+    resp_get = sesion.get(f"https://run.googleapis.com/v2/{service_full}", timeout=20)
+    if resp_get.status_code == 404:
+        resp_mut = sesion.post(
+            f"https://run.googleapis.com/v2/{parent}/services?serviceId={service_name}",
+            json=cuerpo_servicio,
+            timeout=30,
+        )
+    elif resp_get.status_code == 200:
+        resp_mut = sesion.patch(
+            f"https://run.googleapis.com/v2/{service_full}",
+            json=cuerpo_servicio,
+            timeout=30,
+        )
+    else:
+        raise ErrorPreviewGCP(f"Cloud Run devolvió HTTP {resp_get.status_code} al consultar el sandbox.")
+
+    if resp_mut.status_code >= 400:
+        raise ErrorPreviewGCP(f"Cloud Run rechazó crear/actualizar el sandbox ({resp_mut.status_code}): {resp_mut.text[:300]}")
+
+    op = resp_mut.json()
+    _esperar_operacion_run(sesion, op.get("name", ""))
+
+    resp_svc = sesion.get(f"https://run.googleapis.com/v2/{service_full}", timeout=20)
+    if resp_svc.status_code != 200:
+        raise ErrorPreviewGCP("El servicio de Cloud Run se creó pero no pudo describirse.")
+    uri = (resp_svc.json().get("uri") or "").rstrip("/")
+    if not uri.startswith("https://"):
+        raise ErrorPreviewGCP("Cloud Run no asignó una URL HTTPS al sandbox privado.")
+
+    motor_detectado = _sondear_salud_preview(uri)
+
+    if task_id:
+        eventos.BUS.emitir(
+            task_id,
+            "SANDBOX_STATE",
+            {"state": "preview_activo", "lane": "cloud_run_preview", "service": service_name, "motor": motor_detectado},
+            turno=turno,
+            actor="cloud-run",
+        )
+
+    return {
+        "estado": "activo",
+        "service_name": service_name,
+        "service_uri": uri,
+        "tipo": tipo,
+        "motor_detectado": motor_detectado,
+        "privado_iam": True,
+        "scale_to_zero": True,
+        "local_url": f"/preview/{task_id}/",
+        "console_url": f"/preview/{task_id}/_or27_console",
+        "docs_url": f"/preview/{task_id}/docs",
+        "sha256_paquete": sha_in,
+        "turno": int(turno or 1),
+        "actualizado": time.time(),
+    }
+
+
+def destruir_preview(task_id: str, *, turno: int = 1) -> dict:
+    """Elimina el Cloud Run Service privado y limpia los objetos temporales de GCS."""
+    ok_cfg, cfg, detalle = gcp_ejecucion.gcp_runner_disponible()
+    if not ok_cfg or cfg is None:
+        raise ErrorPreviewGCP(detalle)
+
+    service_name = nombre_servicio_preview(task_id)
+    service_full = f"projects/{cfg.project_id}/locations/{cfg.region}/services/{service_name}"
+    sesion = gcp_ejecucion._sesion_autorizada()
+
+    eliminado_servicio = False
+    resp_del = sesion.delete(f"https://run.googleapis.com/v2/{service_full}", timeout=30)
+    if resp_del.status_code == 404:
+        eliminado_servicio = False
+    elif resp_del.status_code < 400:
+        op = resp_del.json()
+        _esperar_operacion_run(sesion, op.get("name", ""), plazo_s=90.0)
+        eliminado_servicio = True
+    else:
+        raise ErrorPreviewGCP(f"No se pudo eliminar el sandbox en Cloud Run ({resp_del.status_code}).")
+
+    gcp_ejecucion._borrar_blobs_staging(
+        cfg,
+        [f"previews/{service_name}/app.zip", f"previews/{service_name}/db.sqlite3"],
+    )
+
+    if task_id:
+        eventos.BUS.emitir(
+            task_id,
+            "SANDBOX_STATE",
+            {"state": "limpio", "lane": "cloud_run_preview", "service": service_name},
+            turno=turno,
+            actor="cloud-run",
+        )
+
+    return {
+        "estado": "detenido",
+        "service_name": service_name,
+        "eliminado_cloud_run": eliminado_servicio,
+        "actualizado": time.time(),
+    }
+
+
+def reescribir_html_preview(html_bytes: bytes, task_id: str) -> bytes:
+    """Inyecta <base> y shim fetch/XHR para que rutas raíz (/api, /openapi.json, /static) funcionen bajo /preview/{tid}/."""
+    try:
+        texto = html_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return html_bytes
+
+    if "data-or27-preview-shim" in texto:
+        return html_bytes
+
+    prefijo = f"/preview/{task_id}"
+    # Reescribir atributos HTML con rutas relativas a la raíz (/foo -> /preview/{tid}/foo)
+    patron_attr = re.compile(r'(\b(?:href|src|action)\s*=\s*)(["\'])/(?!/|preview/)([^"\']*)\2', re.IGNORECASE)
+    texto = patron_attr.sub(rf"\1\2{prefijo}/\3\2", texto)
+
+    # Reescribir referencias directas a /openapi.json en Swagger UI / ReDoc
+    patron_openapi = re.compile(r"""(\burl\s*:\s*)(['"])/openapi\.json\2""")
+    texto = patron_openapi.sub(rf"\1\2{prefijo}/openapi.json\2", texto)
+
+    prefijo_json = json.dumps(prefijo)
+    shim = (
+        f'<base href="{prefijo}/">'
+        f"<script data-or27-preview-shim>"
+        f"(()=>{{const P={prefijo_json};"
+        f"const rw=u=>{{if(typeof u==='string'){{if(u.startsWith('/')&&!u.startsWith('//')&&!u.startsWith(P+'/')&&u!==P)return P+u;"
+        f"try{{const o=new URL(u,location.origin);if(o.origin===location.origin&&!o.pathname.startsWith(P+'/')&&o.pathname!==P)"
+        f"return P+o.pathname+o.search+o.hash;}}catch(_){{}}}}return u;}};"
+        f"const f0=window.fetch;if(f0)window.fetch=function(i,init){{"
+        f"if(typeof i==='string')return f0.call(this,rw(i),init);"
+        f"if(i instanceof URL)return f0.call(this,rw(i.toString()),init);"
+        f"if(i instanceof Request){{const nu=rw(i.url);if(nu!==i.url)i=new Request(nu,i);}}"
+        f"return f0.call(this,i,init);}};"
+        f"const x0=XMLHttpRequest.prototype.open;"
+        f"XMLHttpRequest.prototype.open=function(m,u,...r){{return x0.call(this,m,rw(u),...r);}};"
+        f"}})();</script>"
+    )
+
+    m_head = re.search(r"<head(?:\s[^>]*)?>", texto, re.IGNORECASE)
+    if m_head:
+        pos = m_head.end()
+        texto = texto[:pos] + shim + texto[pos:]
+    else:
+        texto = shim + texto
+    return texto.encode("utf-8")
+
+
+class _SinRedirecciones(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _reescribir_location(loc: str, service_uri: str, task_id: str) -> str:
+    prefijo = f"/preview/{task_id}"
+    base_srv = service_uri.rstrip("/")
+    if loc.startswith(base_srv + "/"):
+        return prefijo + loc[len(base_srv) :]
+    if loc == base_srv:
+        return prefijo + "/"
+    if loc.startswith("/") and not loc.startswith("//") and not loc.startswith(prefijo + "/"):
+        return prefijo + loc
+    return loc
+
+
+def _filtrar_cookie_entrante(valor_cookie: str) -> str:
+    """Elimina la cookie anti-CSRF interna de OR27 antes de reenviar cookies de sesión propias de la app."""
+    partes = []
+    for trozo in (valor_cookie or "").split(";"):
+        limpio = trozo.strip()
+        if not limpio:
+            continue
+        nombre = limpio.split("=", 1)[0].strip().lower()
+        if nombre == "or27_csrf":
+            continue
+        partes.append(limpio)
+    return "; ".join(partes)
+
+
+def _acotar_set_cookie_preview(valor_set_cookie: str, task_id: str) -> str | None:
+    """Acota cualquier cookie emitida por la app del sandbox estrictamente a Path=/preview/{tid}/."""
+    trozos = [p.strip() for p in (valor_set_cookie or "").split(";") if p.strip()]
+    if not trozos or "=" not in trozos[0]:
+        return None
+    par_principal = trozos[0]
+    nombre = par_principal.split("=", 1)[0].strip().lower()
+    if nombre == "or27_csrf":
+        return None
+    atributos = [
+        a for a in trozos[1:]
+        if not a.lower().startswith(("path=", "domain=", "samesite="))
+    ]
+    atributos.append(f"Path=/preview/{task_id}/")
+    atributos.append("SameSite=Strict")
+    return "; ".join([par_principal, *atributos])
+
+
+def proxificar_peticion_preview(
+    service_uri: str,
+    metodo: str,
+    subpath: str,
+    query: str,
+    headers_entrantes: dict[str, str],
+    cuerpo: bytes | None,
+    task_id: str,
+) -> tuple[int, dict[str, str], bytes]:
+    """Reenvía una petición local autenticada al Cloud Run Service privado usando OIDC ID Token."""
+    base_srv = service_uri.rstrip("/")
+    ruta_remota = "/" + (subpath or "").lstrip("/")
+    if query:
+        ruta_remota += "?" + query
+    url_remota = base_srv + ruta_remota
+
+    cabeceras_base: dict[str, str] = {}
+    for k, v in (headers_entrantes or {}).items():
+        kl = k.lower()
+        if kl in ("host", "connection", "content-length", "transfer-encoding", "accept-encoding", "x-or27-token"):
+            continue
+        if kl == "cookie":
+            filtrada = _filtrar_cookie_entrante(v)
+            if filtrada:
+                cabeceras_base["Cookie"] = filtrada
+            continue
+        if kl == "authorization":
+            # Preservar el Authorization propio de la app del usuario (JWT/Basic) sin chocar con IAM de Cloud Run
+            cabeceras_base["X-OR27-App-Authorization"] = v
+        else:
+            cabeceras_base[k] = v
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _SinRedirecciones())
+
+    def _enviar(forzar_refresco: bool = False) -> tuple[int, dict[str, str], bytes]:
+        tok = obtener_id_token_oidc(base_srv, forzar_refresco=forzar_refresco)
+        hdrs = dict(cabeceras_base)
+        hdrs["Authorization"] = f"Bearer {tok}"
+        req = urllib.request.Request(
+            url_remota,
+            data=cuerpo if metodo.upper() not in ("GET", "HEAD") else None,
+            method=metodo.upper(),
+            headers=hdrs,
+        )
+        try:
+            with opener.open(req, timeout=60) as resp:
+                return resp.status, dict(resp.headers.items()), resp.read()
+        except urllib.error.HTTPError as exc:
+            raw_err = exc.read() if exc.fp else b""
+            hdr_err = dict(exc.headers.items()) if exc.headers else {}
+            return exc.code, hdr_err, raw_err
+
+    status, resp_headers, resp_body = _enviar(forzar_refresco=False)
+    if status == 401 and "www-authenticate" in {k.lower() for k in resp_headers}:
+        status, resp_headers, resp_body = _enviar(forzar_refresco=True)
+
+    limpias: dict[str, str] = {}
+    content_type = "application/octet-stream"
+    for k, v in resp_headers.items():
+        kl = k.lower()
+        if kl == "content-type":
+            content_type = v
+            limpias["Content-Type"] = v
+        elif kl == "location":
+            limpias["Location"] = _reescribir_location(v, base_srv, task_id)
+        elif kl == "set-cookie":
+            acotada = _acotar_set_cookie_preview(v, task_id)
+            if acotada:
+                limpias["Set-Cookie"] = acotada
+        elif kl in ("cache-control", "x-request-id", "www-authenticate", "access-control-allow-origin"):
+            limpias[k] = v
+
+    if "text/html" in content_type.lower() and metodo.upper() != "HEAD":
+        resp_body = reescribir_html_preview(resp_body, task_id)
+
+    return status, limpias, resp_body

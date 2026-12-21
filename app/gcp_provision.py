@@ -259,6 +259,13 @@ def aprovisionar_runner(forzar_build: bool = False) -> dict:
             "--description=Runners aislados multi-runtime de OR27",
             f"--project={cfg.project_id}",
         )
+    _gcloud(
+        "artifacts", "repositories", "add-iam-policy-binding", AR_REPO,
+        f"--location={cfg.region}",
+        f"--member=serviceAccount:{cfg.control_sa}",
+        "--role=roles/artifactregistry.reader",
+        f"--project={cfg.project_id}",
+    )
 
     tag_imagen = f"{cfg.region}-docker.pkg.dev/{cfg.project_id}/{AR_REPO}/polyglot:1"
     desc = None
@@ -282,6 +289,7 @@ def aprovisionar_runner(forzar_build: bool = False) -> dict:
                 "runner/python/unittest_runner.py",
                 "runner/polyglot/Dockerfile",
                 "runner/polyglot/supervisor.py",
+                "runner/polyglot/preview_server.py",
             ):
                 destino = ctx / rel
                 destino.parent.mkdir(parents=True, exist_ok=True)

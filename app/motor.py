@@ -52,7 +52,10 @@ Conserva el orden de operaciones, los tipos y las estructuras públicas definida
     if ejecucion.build_v1_activo():
         texto += ("\nSi la entrega es una aplicación web Python con app.py, incluye el contrato siguiente en la "
                   "instrucción del paso que crea app.py, sin convertirlo en una funcionalidad visible adicional:\n"
-                  + ejecucion.contratos.CONTRATO_ARRANQUE_WEB)
+                  + ejecucion.contratos.CONTRATO_ARRANQUE_WEB
+                  + "\nEn el contenedor aislado de Google Cloud Run están preinstalados Python 3.13 "
+                  "(fastapi, uvicorn, flask, pydantic, sqlalchemy, aiosqlite, jinja2, pyjwt, bcrypt, httpx, "
+                  "openpyxl, reportlab, pillow, pypdf, python-docx, python-pptx, pytest), sqlite3 y Node.js/TypeScript (tsx).")
     if solo_txt(req):
         texto += "\nSe exige exactamente un paso, un solo archivo con extensión .txt y texto plano."
     actuales = archivos_trabajo(t)

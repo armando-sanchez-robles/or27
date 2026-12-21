@@ -145,6 +145,32 @@ def _detener_proceso(proc) -> None:
         proc.wait()
 
 
+def _comando_servidor_python(workspace: Path, entrada: Path, py_tools: str, puerto: int) -> list[str]:
+    import ast as _ast
+
+    texto = entrada.read_text(encoding="utf-8", errors="replace")
+    tiene_main = "__main__" in texto or ".serve_forever(" in texto or "uvicorn.run(" in texto or "app.run(" in texto
+    respeta_port_env = "PORT" in texto
+    try:
+        arbol = _ast.parse(texto)
+        asignados: set[str] = set()
+        for nodo in arbol.body:
+            if isinstance(nodo, _ast.Assign):
+                for t in nodo.targets:
+                    if isinstance(t, _ast.Name):
+                        asignados.add(t.id)
+            elif isinstance(nodo, _ast.AnnAssign) and isinstance(nodo.target, _ast.Name):
+                asignados.add(nodo.target.id)
+        if "app" in asignados and (not tiene_main or not respeta_port_env):
+            if "FastAPI" in texto or "Starlette" in texto:
+                return [py_tools, "-m", "uvicorn", "app:app", "--host", "127.0.0.1", "--port", str(puerto)]
+            if "Flask" in texto:
+                return [py_tools, "-m", "flask", "--app", "app", "run", "--host", "127.0.0.1", "--port", str(puerto)]
+    except SyntaxError:
+        pass
+    return [py_tools, "-B", str(entrada)]
+
+
 def _iniciar_web(workspace: Path, env_base: dict, dir_meta: Path):
     entrada = _ruta_segura_workspace(workspace, "app.py")
     if not entrada.is_file():
@@ -161,6 +187,7 @@ def _iniciar_web(workspace: Path, env_base: dict, dir_meta: Path):
         HOST="127.0.0.1",
         PORT=str(puerto),
         DB_PATH=str(db_path),
+        DATABASE_URL=f"sqlite:///{db_path.as_posix()}",
         OR27_BASE_URL=base_url,
         OR27_DB_PATH=str(db_path),
         NO_PROXY="127.0.0.1,localhost",
@@ -168,12 +195,13 @@ def _iniciar_web(workspace: Path, env_base: dict, dir_meta: Path):
         PYTHONUNBUFFERED="1",
     )
     py_tools = "/opt/or27-tools/bin/python" if Path("/opt/or27-tools/bin/python").is_file() else sys.executable
+    cmd_srv = _comando_servidor_python(workspace, entrada, py_tools, puerto)
     srv_log_path = dir_meta / "servidor.log"
     proc = None
     try:
         with srv_log_path.open("w", encoding="utf-8") as srv_log:
             proc = subprocess.Popen(
-                [py_tools, "-B", str(entrada)],
+                cmd_srv,
                 cwd=workspace,
                 env=env_web,
                 stdin=subprocess.DEVNULL,

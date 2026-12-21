@@ -2,9 +2,10 @@
 
 Plataforma de orquestación y verificación determinista (`G0 → G1 → G2`) respaldada al 100 % por **Google Cloud (`or27-lab-2026`, `us-central1`)** y **Google AI Ultra 20x + 30 TB**:
 
-- **Inferencia multi-familia independiente (`agy 1.5.31`):** 23 perfiles activos en dos familias independientes (**Gemini 4 Neon/Carbon/Helium/Hydrogen** y **Claude Opus/Sonnet 5.5**) con consenso por entropía `H` en decisiones frontera.
+- **Inferencia multi-familia independiente (`agy 1.6.1+`):** 23 perfiles activos en dos familias independientes (**Gemini 4 Neon/Carbon/Helium/Hydrogen** y **Claude Opus/Sonnet 5.5**) con consenso por entropía `H` en decisiones frontera.
 - **Persistencia 100 % Cloud:** **Cloud SQL for PostgreSQL 16 + `pgvector` (768d `gemini-embedding-001`)** mediante Cloud SQL Python Connector (IAM Auth, sin abrir IPs `/32` ni contraseñas estáticas), cola durable `jobs`, `event_log` *append-only*, artefactos calientes en **Google Cloud Storage (`gs://`)** y archivado a **Google Drive 30 TB**.
-- **Ejecución aislada sin Docker local (3 carriles automáticos):** **Vertex AI Code Execution Sandbox**, **Cloud Run Jobs políglota (`or27-polyglot-runner`, `UID 65534`, sin IAM, Signed URLs V4 + SHA-256)** para Python/Node/TypeScript/SQLite/FFmpeg/Office/PDF y **Google Colab MCP** para GPUs NVIDIA (`T4`/`L4`/`A100`/TPU), más multimodalidad nativa en **Vertex AI (`Imagen 3/4`, `Gemini Vision`, `Gemini Audio`)**.
+- **Ejecución aislada sin Docker local (3 carriles automáticos):** **Vertex AI Code Execution Sandbox**, **Cloud Run Jobs políglota (`or27-polyglot-runner`, `UID 65534`, sin IAM, Signed URLs V4 + SHA-256)** para Python/Node/TypeScript/SQLite/FFmpeg/Office/PDF y **Google Colab MCP** para GPUs NVIDIA (`T4`/`L4`/`A100`/TPU), más multimodalidad nativa en **Vertex AI (`Imagen 3/4`, edición de fotos de referencia con `gemini-2.5-flash-image`, `Gemini Vision`, `Gemini Audio`)**.
+- **Sandbox Interactivo Privado Web, Full-Stack y API REST (`Cloud Run Services`):** despliegue a 1 clic en `or27-prev-*` con `--no-allow-unauthenticated` (`HTTP 403` público), `scale-to-zero` (`0..1` instancias), `UID 65534` sin IAM, persistencia SQLite en GCS al apagar (`SIGTERM`), proxy local autenticado por **OIDC ID Token** (`/preview/{id}/`), **Consola Interactiva de API** (`/_or27_console`) y **Swagger UI** (`/docs`) con coexistencia transparente de JWT/cookies propios de la app.
 - **Observabilidad y UI en tiempo real:** componedor universal *drag & drop* (`multipart/form-data` en streaming), stream tipado **AG-UI + SSE (`Last-Event-ID` `subscribe-before-replay`)**, token anti-CSRF (`X-OR27-Token` + `Sec-Fetch-Site`), *tail* en vivo de Cloud Logging, comparador LCS de Diffs entre turnos, botón *kill-switch* **Cancelar** y trazas **OpenTelemetry GenAI** (`/api/salud`, `/api/tareas/{id}/otel`).
 
 ### Inicio rápido en modo 100 % Google Cloud (Windows PowerShell)
@@ -21,7 +22,7 @@ $env:OR27_MOTOR_PRUEBAS = "gcp"
 python -X utf8 -B -m uvicorn app.server:app --host 127.0.0.1 --port 8765
 ```
 
-Verificación completa offline (18 suites + simulación de caos MAST / `pass^k` + sintaxis UI):
+Verificación completa offline (19 suites + simulación de caos MAST / `pass^k` + sintaxis UI):
 
 ```powershell
 node --check app/ui.js

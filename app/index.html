@@ -218,6 +218,37 @@
           <div id="request" class="userBubble" hidden></div>
           <div id="messages" class="messages" aria-label="Conversación por turnos"></div>
 
+          <section id="previewSandboxCard" class="panel previewSandboxCard" hidden aria-label="Sandbox interactivo Web y API en Cloud Run">
+            <div class="sectionTop previewHeader">
+              <div class="previewTitleGroup">
+                <h2><svg aria-hidden="true"><use href="#i-cloud"/></svg> Sandbox Interactivo en Cloud Run</h2>
+                <span id="previewKindBadge" class="pill">Web / API</span>
+                <span id="previewStatusPill" class="pill">Listo para desplegar</span>
+              </div>
+              <div class="previewActions">
+                <button type="button" class="action smallBtn" id="deployPreviewBtn">Desplegar Sandbox</button>
+                <a class="outline smallBtn" id="openPreviewTabLink" href="#" target="_blank" rel="noopener" hidden>Abrir App</a>
+                <a class="outline smallBtn" id="openApiConsoleLink" href="#" target="_blank" rel="noopener" hidden>Consola API</a>
+                <a class="outline smallBtn" id="openSwaggerLink" href="#" target="_blank" rel="noopener" hidden>Swagger /docs</a>
+                <button type="button" class="outline smallBtn" id="toggleEmbedPreviewBtn" hidden>Vista integrada</button>
+                <button type="button" class="dangerBtn" id="destroyPreviewBtn" hidden>Apagar Sandbox</button>
+              </div>
+            </div>
+            <p id="previewSandboxMeta" class="meta">Despliega un contenedor aislado privado (--no-allow-unauthenticated, scale-to-zero, UID 65534) en Google Cloud Run para probar interfaz, endpoints y base de datos en vivo.</p>
+            <p id="previewFeedback" class="driveNotice" hidden></p>
+            <div id="previewEmbedWrap" class="previewEmbedWrap" hidden>
+              <div class="previewEmbedBar">
+                <select id="embedTargetSelect" aria-label="Vista activa del sandbox">
+                  <option value="app">Aplicación / Raíz (/)</option>
+                  <option value="console">Consola Interactiva de API (/_or27_console)</option>
+                  <option value="docs">Swagger UI (/docs)</option>
+                </select>
+                <button type="button" class="outline smallBtn" id="reloadEmbedPreviewBtn">Recargar vista</button>
+              </div>
+              <iframe id="previewIframe" class="previewIframe" title="Vista interactiva del Sandbox en Cloud Run" sandbox="allow-scripts allow-forms allow-same-origin allow-modals allow-downloads"></iframe>
+            </div>
+          </section>
+
           <div class="workspaceTabs" role="tablist" aria-label="Consola unificada del workspace">
             <button type="button" role="tab" class="wsTab active" data-tab="timeline" aria-selected="true">Timeline y Revisión</button>
             <button type="button" role="tab" class="wsTab" data-tab="logs" aria-selected="false">Logs Cloud <span id="logBadge" class="tabCount" hidden>0</span></button>

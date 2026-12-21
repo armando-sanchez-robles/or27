@@ -133,7 +133,7 @@ def es_app_web(plan, archivos=None):
     if any(ruta.endswith(".html") for ruta in rutas):
         return True
     texto = " ".join((paso.get("titulo", "") + " " + paso.get("instruccion", "")).casefold() for paso in plan)
-    return bool(re.search(r"\b(?:flask|fastapi|http\.server|servidor web|api rest|api json)\b", texto))
+    return bool(re.search(r"\b(?:flask|fastapi|uvicorn|http\.server|servidor web|api rest|api json|endpoints?)\b", texto))
 
 
 def hay_requisitos(texto):
