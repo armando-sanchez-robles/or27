@@ -16,12 +16,15 @@ function icon(name) {
   return svg;
 }
 function label(id, text) {
-  if ($(id).textContent !== text) $(id).textContent = text;
+  const el = $(id);
+  if (el && el.textContent !== text) el.textContent = text;
 }
 function current(link, active) {
+  if (!link) return;
   if (active) link.setAttribute("aria-current", "page");
   else link.removeAttribute("aria-current");
 }
+
 const tones = {
   completada: "ok", completado: "ok", correcto: "ok", APROBADO: "ok",
   pendiente: "wait", interrumpida: "wait", incierta: "wait", interrumpido: "wait", INCIERTO: "wait",
@@ -32,35 +35,84 @@ const stateNames = {
   completada: "Completada", bloqueada: "Bloqueada", rechazada: "Rechazada",
   completado: "Listo", correcto: "Correcto", interrumpido: "Interrumpido", error: "Error"
 };
-const roleNames = {plan: "Planificación", texto: "Texto", codigo: "Código", complejo: "Tarea compleja", revision: "Revisión", imagen: "Imagen", audio: "Audio", ejecucion: "Ejecución", pruebas: "Pruebas", memoria: "Memoria"};
-const modes = {
-  auto: ["Automático", "Describe la tarea o el resultado que necesitas…", "OR27 elige el tipo de tarea. Para adjuntar una grabación, selecciona Audio."],
-  texto: ["Texto", "Analiza un proyecto, pide cambios o crea una aplicación…", "Admite carpetas de texto y ejecuta en Docker las pruebas detectadas en el proyecto."],
-  imagen: ["Imagen", "Describe la escena, los colores y el estilo de la imagen…", "Codex genera una imagen en formato PNG."],
-  audio: ["Audio", "Indica qué quieres extraer de la grabación…", "La transcripción es local. Se puede enviar el texto a los modelos."],
-  ejecutar: ["Python", "Describe el cálculo o programa de Python que quieres ejecutar…", "OR27 escribe y ejecuta Python y muestra la salida."]
+const roleNames = {
+  plan: "Planificación", texto: "Texto", codigo: "Código", complejo: "Tarea compleja",
+  revision: "Revisión", imagen: "Imagen", audio: "Audio", ejecucion: "Ejecución",
+  pruebas: "Pruebas", verificacion: "Verificación G2", memoria: "Memoria"
 };
-const modo = () => $("form").elements.modo.value;
-let capabilities = {}, audioIssue = "", preferred = "", projectIssue = "";
-let projectReading = Promise.resolve([]);
-const running = task => task && ["pendiente", "ejecutando"].includes(task.status);
+const modeLabels = {
+  auto: "Automático",
+  texto: "Proyecto y Documentos",
+  ejecutar: "Sandbox Python",
+  imagen: "Vertex AI Imagen",
+  audio: "Audio DSP + Gemini"
+};
+
+const EXCLUDED_PATH = /(^|\/)(?:\.git|\.venv|node_modules|__pycache__)(?:\/|$)|(?:^|\/)(?:\.env|id_rsa|id_ed25519|[^/]+\.(?:pem|key|dpapi))$/i;
+const FORBIDDEN_EXT = /\.(?:exe|dll|msi|lnk|com|url|scr|bat|cmd|vbs|ps1|hta|reg)$/i;
+
+let csrfToken = "";
+let capabilities = {};
+let preferred = "";
+let stagedFiles = []; // [{file: File, relPath: string, kind: string}]
+let attachmentIssue = "";
+
+const running = t => t && ["pendiente", "ejecutando"].includes(t.status);
 const fmtDay = new Intl.DateTimeFormat("es-MX", {day: "numeric", month: "short"});
 const fmtTime = new Intl.DateTimeFormat("es-MX", {hour: "2-digit", minute: "2-digit"});
 const taskHash = id => "#tarea/" + encodeURIComponent(id);
+
 let selected = "", page = "", task = null, inventory = null, submitting = false;
 let recent = [], lastList = "", routeId = 0, lastDetail = "", timer, listCall, detailCall;
 let lostConnection = false;
+let activeTab = "timeline";
+
+// Estado en tiempo real SSE por tarea
+let eventSource = null;
+let sseTaskId = "";
+let sseLastSeq = 0;
+let consoleEntries = []; // [{seq, stream, actor, text, type}]
+let consoleFilter = "all";
+let diagnosticSignals = []; // [string]
+let pendingGates = new Map(); // gate_id -> payload
+let stopwatchTimer = null;
+
+async function ensureSession() {
+  if (csrfToken) return csrfToken;
+  try {
+    const res = await fetch("/api/sesion", {cache: "no-store"});
+    if (res.ok) {
+      const data = await res.json();
+      csrfToken = data.csrf_token || "";
+      if (data.telemetria) updateGlobalTelemetry(data.telemetria);
+    }
+  } catch (_) {}
+  return csrfToken;
+}
 
 async function api(path, options = {}) {
+  const opts = {cache: "no-store", ...options};
+  const headers = new Headers(opts.headers || {});
+  if (opts.method && opts.method !== "GET") {
+    await ensureSession();
+    if (csrfToken) headers.set("X-OR27-Token", csrfToken);
+  }
+  opts.headers = headers;
+
   let response;
   try {
-    response = await fetch("/api/" + path, {cache: "no-store", ...options});
+    response = await fetch("/api/" + path, opts);
   } catch (error) {
     if (error.name === "AbortError") throw error;
-    const message = options.method === "POST"
+    const message = opts.method === "POST"
       ? "No se pudo confirmar el envío. Revisa el historial antes de volver a intentarlo."
       : "No se pudo conectar con OR27. Se volverá a intentar.";
     throw new Error(message);
+  }
+  if (response.status === 403 && opts.method === "POST" && !opts._retriedCsrf) {
+    csrfToken = "";
+    await ensureSession();
+    return api(path, {...options, _retriedCsrf: true});
   }
   const data = await response.json().catch(() => null);
   if (!response.ok) {
@@ -69,8 +121,25 @@ async function api(path, options = {}) {
     throw new Error("No se pudo completar la solicitud (HTTP " + response.status + ").");
   }
   if (!data) throw new Error("OR27 devolvió una respuesta incompleta.");
+  if (data.csrf_token) csrfToken = data.csrf_token;
+  if (data.cloud) updateGlobalTelemetry(data.cloud);
   return data;
 }
+
+function updateGlobalTelemetry(cloud) {
+  if (!cloud) return;
+  const gcp = cloud.gcp || {};
+  const badge = $("cloudBadge");
+  if (badge) {
+    badge.className = "pill " + (gcp.disponible ? "ok" : "wait");
+    label("cloudBadgeText", gcp.disponible ? `${gcp.project_id || "GCP"} · ${gcp.region || "us-central1"}` : "Modo local");
+  }
+  const dbName = cloud.db_backend === "postgres" ? "Cloud SQL pgvector + GCS" : "SQLite local + GCS";
+  label("teleStorage", dbName);
+  const fams = (cloud.familias_activas || []).join(" + ");
+  label("teleQuota", cloud.ultra_20x_activo ? `Ultra 20x (${cloud.perfiles_activos} perf · ${fams || "multi"})` : `${cloud.perfiles_activos || 0} perfiles activos`);
+}
+
 function notice(message, retry) {
   $("notice").hidden = !message;
   $("notice").textContent = message || "";
@@ -81,7 +150,170 @@ function notice(message, retry) {
   }
 }
 
-// Mantener los enlaces de historial entre actualizaciones para conservar foco y desplazamiento.
+function classifyFile(name) {
+  const ext = (name.includes(".") ? "." + name.split(".").pop() : "").toLowerCase();
+  if ([".wav", ".mp3", ".m4a", ".ogg", ".aac", ".flac", ".opus", ".webm"].includes(ext)) return "Audio";
+  if ([".xlsx", ".xls", ".csv", ".tsv", ".parquet"].includes(ext)) return "Tabla";
+  if ([".pdf", ".docx", ".pptx"].includes(ext)) return "Documento";
+  if ([".png", ".jpg", ".jpeg", ".webp", ".svg"].includes(ext)) return "Imagen";
+  if ([".zip"].includes(ext)) return "ZIP";
+  if ([".sqlite", ".sqlite3", ".db", ".sql"].includes(ext)) return "SQL";
+  if ([".mp4"].includes(ext)) return "Video";
+  return "Código/Texto";
+}
+
+function humanSize(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1048576) return (bytes / 1024).toFixed(1) + " KiB";
+  return (bytes / 1048576).toFixed(2) + " MiB";
+}
+
+function detectAutomaticLane() {
+  const modoSel = $("modoSelect").value;
+  const carrilSel = $("carrilSelect").value;
+  const msg = $("message").value.trim().toLowerCase();
+  if (carrilSel !== "auto") {
+    return {
+      cloud_run_job: "Cloud Run Jobs Políglota (forzado)",
+      vertex_sandbox: "Vertex AI Sandbox (forzado)",
+      colab_mcp: "Google Colab MCP GPU (forzado)"
+    }[carrilSel] || "Google Cloud";
+  }
+  if (modoSel === "imagen" || (!stagedFiles.length && /^(?:por favor[\s,]+)?(?:genera|crea|dibuja|ilustra|disena|haz|produce|pinta)(?:me)?\s+(?:(?:un|una|el|la)\s+)?(?:imagen|ilustracion|foto|logo|dibujo|retrato|cartel|poster)\b/.test(msg))) {
+    return "Vertex AI Imagen + Gemini Vision";
+  }
+  if (modoSel === "audio" || (stagedFiles.length === 1 && stagedFiles[0].kind === "Audio")) {
+    return "FFmpeg DSP + Vertex AI Gemini Audio";
+  }
+  if (/\b(?:gpu|cuda|pytorch|entrenar|l4|a100|colab|tensor)\b/.test(msg)) {
+    return "Google Colab GPU / Cloud Run L4";
+  }
+  if (modoSel === "ejecutar") {
+    return "Cloud Run / Vertex Sandbox Python";
+  }
+  if (stagedFiles.some(f => ["Tabla", "Documento", "ZIP", "SQL", "Imagen"].includes(f.kind))) {
+    return "Cloud Run Políglota (/input ↔ /output GCS)";
+  }
+  return "Cloud Run Jobs Políglota + Compuertas G0–G2";
+}
+
+function updateAutoLaneUI() {
+  label("autoLaneText", detectAutomaticLane());
+}
+
+function validateStagedFiles() {
+  attachmentIssue = "";
+  if (stagedFiles.length > 500) {
+    attachmentIssue = "Se superó el máximo de 500 archivos adjuntos.";
+    return;
+  }
+  let total = 0;
+  for (const item of stagedFiles) {
+    total += item.file.size;
+    if (FORBIDDEN_EXT.test(item.relPath)) {
+      attachmentIssue = `Extensión ejecutable bloqueada por seguridad: ${item.relPath}`;
+      return;
+    }
+    if (item.file.size > 50 * 1024 * 1024) {
+      attachmentIssue = `El archivo ${item.relPath} supera los 50 MiB.`;
+      return;
+    }
+  }
+  if (total > 100 * 1024 * 1024) {
+    attachmentIssue = "El conjunto de adjuntos supera la cuota de 100 MiB.";
+  }
+}
+
+function renderAttachments() {
+  validateStagedFiles();
+  $("attachmentTray").hidden = stagedFiles.length === 0;
+  const totalBytes = stagedFiles.reduce((acc, x) => acc + x.file.size, 0);
+  label("attachmentSummary", `${stagedFiles.length} ${stagedFiles.length === 1 ? "archivo adjunto" : "archivos adjuntos"} (${humanSize(totalBytes)})`);
+  $("attachmentList").replaceChildren(...stagedFiles.map((item, idx) => {
+    const chip = node("span", "attChip");
+    const rm = node("button");
+    rm.type = "button";
+    rm.setAttribute("aria-label", "Quitar " + item.relPath);
+    rm.append(icon("close"));
+    rm.onclick = () => {
+      stagedFiles.splice(idx, 1);
+      renderAttachments();
+      resizeComposer();
+    };
+    chip.append(
+      node("span", "attKind", item.kind),
+      node("span", "attName", item.relPath),
+      node("span", "attSize", humanSize(item.file.size)),
+      rm
+    );
+    return chip;
+  }));
+  if (attachmentIssue) {
+    label("formError", attachmentIssue);
+    $("formError").hidden = false;
+  } else {
+    $("formError").hidden = true;
+  }
+  updateAutoLaneUI();
+}
+
+function addFilesFromList(fileList) {
+  const seen = new Set(stagedFiles.map(x => x.relPath.toLowerCase()));
+  for (const file of Array.from(fileList || [])) {
+    const rel = (file.webkitRelativePath || file.name).replaceAll("\\", "/").replace(/^\/+/, "");
+    if (!rel || EXCLUDED_PATH.test(rel)) continue;
+    if (seen.has(rel.toLowerCase())) continue;
+    seen.add(rel.toLowerCase());
+    stagedFiles.push({file, relPath: rel, kind: classifyFile(rel)});
+  }
+  renderAttachments();
+  resizeComposer();
+}
+
+function clearAllAttachments() {
+  stagedFiles = [];
+  attachmentIssue = "";
+  $("universalFiles").value = "";
+  $("projectFiles").value = "";
+  renderAttachments();
+  resizeComposer();
+}
+
+// Drag & Drop en el componedor universal
+["dragenter", "dragover"].forEach(evName => {
+  $("form").addEventListener(evName, ev => {
+    ev.preventDefault();
+    $("form").classList.add("dragging");
+    $("dropOverlay").hidden = false;
+  });
+});
+["dragleave", "drop"].forEach(evName => {
+  $("form").addEventListener(evName, ev => {
+    ev.preventDefault();
+    if (evName === "dragleave" && $("form").contains(ev.relatedTarget)) return;
+    $("form").classList.remove("dragging");
+    $("dropOverlay").hidden = true;
+    if (evName === "drop" && ev.dataTransfer?.files?.length) {
+      addFilesFromList(ev.dataTransfer.files);
+    }
+  });
+});
+
+$("universalFiles").onchange = () => {
+  addFilesFromList($("universalFiles").files);
+  $("universalFiles").value = "";
+};
+$("projectFiles").onchange = () => {
+  addFilesFromList($("projectFiles").files);
+  $("projectFiles").value = "";
+};
+$("clearAttachments").onclick = clearAllAttachments;
+$("modoSelect").onchange = $("carrilSelect").onchange = () => {
+  updateAutoLaneUI();
+  resizeComposer();
+};
+$("preferencia").onchange = () => { preferred = $("preferencia").value; };
+
 function drawList() {
   const nav = $("tasks");
   const links = new Map(Array.from(nav.querySelectorAll("a"), a => [a.dataset.id, a]));
@@ -104,13 +336,16 @@ function drawList() {
     const meta = link.lastElementChild;
     const date = new Date(item.created * 1000);
     meta.className = "taskMeta " + (tones[item.status] || "");
-    meta.replaceChildren(stateNames[item.status] || item.status,
-      node("time", "", (date.toDateString() === now ? fmtTime : fmtDay).format(date)));
+    meta.replaceChildren(
+      stateNames[item.status] || item.status,
+      node("time", "", (date.toDateString() === now ? fmtTime : fmtDay).format(date))
+    );
     current(link, item.id === selected);
     if (nav.children[index] !== link) nav.insertBefore(link, nav.children[index] || null);
   });
   for (const link of links.values()) link.remove();
 }
+
 function loadList() {
   if (listCall) return listCall;
   listCall = api("tareas").then(items => {
@@ -123,7 +358,7 @@ function loadList() {
     }
     lostConnection = false;
     $("connection").className = "ok";
-    label("connection", "Servidor local");
+    label("connection", "Conectado");
   }).catch(() => {
     lostConnection = true;
     $("connection").className = "bad";
@@ -133,9 +368,268 @@ function loadList() {
   return listCall;
 }
 
+function setActiveTab(tabName) {
+  activeTab = tabName;
+  for (const btn of document.querySelectorAll(".wsTab")) {
+    const isSel = btn.dataset.tab === tabName;
+    btn.classList.toggle("active", isSel);
+    btn.setAttribute("aria-selected", String(isSel));
+  }
+  for (const pane of ["timeline", "logs", "files", "tests"]) {
+    $("tab-" + pane).hidden = pane !== tabName;
+  }
+}
+for (const btn of document.querySelectorAll(".wsTab")) {
+  btn.onclick = () => setActiveTab(btn.dataset.tab);
+}
+
+for (const chip of document.querySelectorAll(".filterChip")) {
+  chip.onclick = () => {
+    consoleFilter = chip.dataset.stream;
+    for (const c of document.querySelectorAll(".filterChip")) c.classList.toggle("active", c === chip);
+    renderConsole();
+  };
+}
+$("copyLogsBtn").onclick = () => {
+  navigator.clipboard?.writeText($("cloudConsole").textContent || "");
+  label("copyLogsBtn", "Copiado");
+  setTimeout(() => label("copyLogsBtn", "Copiar"), 1400);
+};
+
+function renderConsole() {
+  const filtered = consoleEntries.filter(e => {
+    if (consoleFilter === "sandbox") return e.category === "sandbox";
+    if (consoleFilter === "model") return e.category === "model";
+    return true;
+  });
+  const count = consoleEntries.length;
+  $("logBadge").hidden = count === 0;
+  label("logBadge", String(count));
+  if (!filtered.length) {
+    label("cloudConsole", running(task)
+      ? "Conectado al bus OR27Event (SSE). Esperando salida de modelos o Cloud Run…"
+      : "Sin registros de consola para el filtro seleccionado.");
+    return;
+  }
+  const txt = filtered.map(e => e.line).join("\n");
+  label("cloudConsole", txt);
+  if ($("autoScrollLogs").checked) {
+    const el = $("cloudConsole");
+    el.scrollTop = el.scrollHeight;
+  }
+}
+
+function updatePipelineStepper(data) {
+  const st = data?.status || "pendiente";
+  const stage = (data?.stage || "").toLowerCase();
+  let activeIdx = 0;
+  if (st === "pendiente") activeIdx = 0;
+  else if (stage.includes("planific") || stage.includes("preparando") || stage.includes("g0")) activeIdx = 1;
+  else if (stage.includes("sandbox") || stage.includes("cloud run") || stage.includes("encolado")) activeIdx = 2;
+  else if (stage.includes("revisión") || stage.includes("verificación") || stage.includes("pruebas")) activeIdx = 4;
+  else if (st === "ejecutando") activeIdx = 3;
+  else activeIdx = 5;
+
+  const isErr = ["error", "bloqueada", "rechazada"].includes(st);
+  const items = Array.from($("pipelineStepper").children);
+  items.forEach((li, idx) => {
+    li.className = "";
+    if (st === "completada" || idx < activeIdx) li.classList.add("done");
+    else if (idx === activeIdx) li.classList.add(isErr ? "error" : (running(data) ? "active" : "done"));
+  });
+}
+
+function startStopwatch(createdEpoch) {
+  clearInterval(stopwatchTimer);
+  const tick = () => {
+    if (!task || !running(task)) {
+      $("liveTimer").hidden = true;
+      clearInterval(stopwatchTimer);
+      return;
+    }
+    const base = task.flujo?.turno_creado || createdEpoch || (Date.now() / 1000);
+    const sec = Math.max(0, Math.floor(Date.now() / 1000 - base));
+    $("liveTimer").hidden = false;
+    label("liveTimer", `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`);
+  };
+  tick();
+  stopwatchTimer = setInterval(tick, 1000);
+}
+
+function renderSignalsAndGates() {
+  $("signalsTray").hidden = diagnosticSignals.length === 0;
+  $("signalsTray").replaceChildren(...diagnosticSignals.slice(-8).map(txt => node("span", "signalChip", txt)));
+
+  const gates = Array.from(pendingGates.entries());
+  $("gatesTray").hidden = gates.length === 0;
+  $("gatesTray").replaceChildren(...gates.map(([gateId, g]) => {
+    const card = node("div", "gateCard");
+    const info = node("div");
+    info.append(
+      node("strong", "", "Aprobación requerida · " + (g.titulo || gateId)),
+      node("p", "", g.motivo || "Esta operación solicita privilegios elevados (red externa o GPU dedicada).")
+    );
+    const acts = node("div", "gateActions");
+    const okBtn = node("button", "action smallBtn", "Aprobar");
+    okBtn.type = "button";
+    okBtn.onclick = () => resolveGate(gateId, "aprobar");
+    const noBtn = node("button", "dangerBtn", "Rechazar");
+    noBtn.type = "button";
+    noBtn.onclick = () => resolveGate(gateId, "rechazar");
+    acts.append(okBtn, noBtn);
+    card.append(info, acts);
+    return card;
+  }));
+}
+
+async function resolveGate(gateId, decision) {
+  try {
+    await api(`tareas/${encodeURIComponent(selected)}/gates/${encodeURIComponent(gateId)}`, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({decision, comentario: ""})
+    });
+    pendingGates.delete(gateId);
+    renderSignalsAndGates();
+  } catch (err) {
+    notice(err.message);
+  }
+}
+
+function ingestOR27Event(ev) {
+  if (!ev || typeof ev !== "object") return;
+  if (ev.seq && ev.seq > sseLastSeq) sseLastSeq = ev.seq;
+  const type = ev.event_type;
+  const p = ev.payload || {};
+  const ts = ev.created ? fmtTime.format(new Date(ev.created * 1000)) : "";
+
+  if (type === "CONSOLE_CHUNK") {
+    const cat = ["cloud-run", "vertex-sandbox", "colab-mcp", "sandbox"].includes(ev.actor) ? "sandbox" : "model";
+    const text = (p.text || "").replace(/\n$/, "");
+    consoleEntries.push({seq: ev.seq, category: cat, line: `[${ts} · ${ev.actor || p.stream}] ${text}`});
+    renderConsole();
+  } else if (type === "SANDBOX_STATE") {
+    const sub = $("sandboxSubstate");
+    if (p.state === "limpio") {
+      sub.hidden = true;
+    } else {
+      sub.hidden = false;
+      sub.className = "pill live";
+      label("sandboxSubstate", `${p.lane || "sandbox"}: ${p.state}`);
+    }
+    label("teleLane", p.lane === "cloud_run_job" ? "GCP Cloud Run Job" : p.lane === "vertex_sandbox" ? "Vertex AI Sandbox" : p.lane === "colab_mcp" ? "Google Colab GPU" : "Google Cloud");
+    consoleEntries.push({seq: ev.seq, category: "sandbox", line: `[${ts} · SANDBOX] ${p.lane || "gcp"} → ${p.state}${p.execution ? " (" + p.execution + ")" : ""}`});
+    renderConsole();
+  } else if (type === "MODEL_CALL_STARTED") {
+    label("teleModel", p.profile || ev.actor || "—");
+    consoleEntries.push({seq: ev.seq, category: "model", line: `[${ts} · MODELO] ▶ ${p.stage} (${p.profile})${p.replay ? " [REPLAY CAPTURA]" : ""}`});
+    renderConsole();
+  } else if (type === "MODEL_CALL_FINISHED") {
+    const dur = p.duration_s != null ? ` en ${Number(p.duration_s).toFixed(1)}s` : "";
+    consoleEntries.push({seq: ev.seq, category: "model", line: `[${ts} · MODELO] ■ ${p.stage} → ${p.status}${dur}`});
+    renderConsole();
+  } else if (type === "DIAGNOSTIC_SIGNAL") {
+    if (p.gate === "G0") {
+      diagnosticSignals.push(`G0: ${p.estado}`);
+      diagnosticSignals.push(`Runtimes: ${(p.runtimes_permitidos || []).join(", ")}`);
+      if (p.contiene_sensibles) diagnosticSignals.push("PII protegida (argv CLI bloqueado)");
+    } else if (p.signal) {
+      diagnosticSignals.push(`${p.signal}: ${p.destino || p.archivo || ""}`);
+    }
+    renderSignalsAndGates();
+  } else if (type === "GATE_REQUESTED") {
+    const gid = p.gate_id || ("gate-" + ev.seq);
+    pendingGates.set(gid, p);
+    renderSignalsAndGates();
+  } else if (type === "GATE_RESOLVED") {
+    if (p.gate_id) pendingGates.delete(p.gate_id);
+    diagnosticSignals.push(`Gate ${p.gate_id}: ${p.decision}`);
+    renderSignalsAndGates();
+  } else if (type === "STATE_DELTA") {
+    if (task && ev.task_id === task.id) {
+      if (p.status) task.status = p.status;
+      if (p.stage) task.stage = p.stage;
+      if (p.veredicto !== undefined) task.veredicto = p.veredicto;
+      if (p.error !== undefined) task.error = p.error;
+      $("status").className = "pill " + (tones[task.status] || "");
+      label("status", stateNames[task.status] || task.status);
+      label("stage", task.stage || "");
+      $("cancelBtn").hidden = !running(task);
+      updatePipelineStepper(task);
+    }
+  } else if (["RUN_FINISHED", "RUN_ERROR", "RUN_CANCELLED"].includes(type)) {
+    consoleEntries.push({seq: ev.seq, category: "model", line: `[${ts} · OR27] ${type}`});
+    renderConsole();
+    refresh();
+  }
+}
+
+function closeSSE() {
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+  sseTaskId = "";
+  $("sseStatus").hidden = true;
+}
+
+async function connectSSE(tid) {
+  if (sseTaskId === tid && eventSource) return;
+  closeSSE();
+  sseTaskId = tid;
+
+  // Cargar historial de event_log primero para tareas terminadas o reconexión limpia
+  try {
+    const hist = await api(`tareas/${encodeURIComponent(tid)}/eventos?after=${sseLastSeq}`);
+    if (selected !== tid) return;
+    for (const ev of hist) ingestOR27Event(ev);
+  } catch (_) {}
+
+  if (!task || !running(task)) {
+    $("sseStatus").hidden = false;
+    $("sseStatus").className = "pill ok";
+    label("sseStatus", `EventLog · #${sseLastSeq}`);
+    return;
+  }
+
+  await ensureSession();
+  const q = new URLSearchParams({after: String(sseLastSeq)});
+  if (csrfToken) q.set("token", csrfToken);
+  const es = new EventSource(`/api/tareas/${encodeURIComponent(tid)}/stream?${q.toString()}`);
+  eventSource = es;
+  $("sseStatus").hidden = false;
+  $("sseStatus").className = "pill live";
+  label("sseStatus", "SSE en vivo");
+
+  const types = [
+    "RUN_STARTED", "RUN_FINISHED", "RUN_ERROR", "RUN_CANCELLED",
+    "STEP_STARTED", "STEP_FINISHED", "STEP_ERROR",
+    "MODEL_CALL_STARTED", "MODEL_CALL_FINISHED",
+    "SANDBOX_STATE", "CONSOLE_CHUNK", "STATE_DELTA",
+    "GATE_REQUESTED", "GATE_RESOLVED", "DIAGNOSTIC_SIGNAL", "COST_UPDATED"
+  ];
+  for (const tName of types) {
+    es.addEventListener(tName, msg => {
+      if (selected !== tid) return;
+      try {
+        ingestOR27Event(JSON.parse(msg.data));
+      } catch (_) {}
+    });
+  }
+  es.onerror = () => {
+    if (selected !== tid) return;
+    if (!running(task)) {
+      es.close();
+      eventSource = null;
+      $("sseStatus").className = "pill ok";
+      label("sseStatus", `Sincronizado · #${sseLastSeq}`);
+    }
+  };
+}
+
 function drawSteps(steps) {
   $("plan").hidden = !steps.length;
-  label("progress", steps.filter(item => item.estado === "completado").length + " de " + steps.length);
+  label("progress", steps.filter(item => item.estado === "completado").length + " de " + steps.length + " completados");
   steps.forEach((step, index) => {
     let row = $("steps").children[index];
     if (!row) {
@@ -150,22 +644,68 @@ function drawSteps(steps) {
     mark.className = "stepNumber " + tone;
     mark.replaceChildren(step.estado === "completado" ? icon("check") : String(index + 1));
     heading.replaceChildren(step.titulo);
-    if (step.modelo) heading.append(node("span", "meta", step.modelo));
+    if (step.modelo) {
+      heading.append(node("span", "meta", step.modelo));
+      if (step.estado === "ejecutando") label("teleModel", step.modelo);
+    }
     badge.className = "pill " + tone;
     badge.textContent = stateNames[step.estado] || step.estado;
-    row.lastElementChild.textContent = [step.instruccion, step.rutas?.join(" · ")].filter(Boolean).join("\n\n");
+    const deps = step.depende_de?.length ? `Depende de paso(s): ${step.depende_de.map(d => d + 1).join(", ")}` : "";
+    row.lastElementChild.textContent = [step.instruccion, deps, step.rutas?.join(" · ")].filter(Boolean).join("\n\n");
   });
   while ($("steps").children.length > steps.length) $("steps").lastElementChild.remove();
 }
+
+async function archiveToDrive(ruta = "") {
+  const fb = $("driveFeedback");
+  fb.hidden = false;
+  fb.textContent = "Archivando y verificando SHA-256 en Google Cloud / Drive 30 TB…";
+  try {
+    const res = await api(`tareas/${encodeURIComponent(selected)}/archivar-drive`, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ruta})
+    });
+    if (res.webViewLink) {
+      fb.textContent = `Guardado en Google Drive 30 TB: ${res.name} (SHA-256 ${res.sha256.slice(0, 12)}…) — ${res.webViewLink}`;
+    } else {
+      fb.textContent = `Respaldado en bóveda Cloud (${res.gs_uri}) · SHA-256 ${res.sha256.slice(0, 12)}…`;
+    }
+  } catch (err) {
+    fb.textContent = "No se pudo archivar en la nube: " + err.message;
+  }
+}
+$("archiveAllDriveBtn").onclick = () => archiveToDrive("");
+$("closeInlinePreview").onclick = () => { $("inlineFilePreviewWrap").hidden = true; };
+
+async function previewTextFile(tid, path) {
+  try {
+    const res = await fetch(`/api/tareas/${encodeURIComponent(tid)}/archivo/${path.split("/").map(encodeURIComponent).join("/")}`, {cache: "no-store"});
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const txt = await res.text();
+    label("inlinePreviewTitle", path);
+    label("inlineFilePreview", txt.slice(0, 80000));
+    $("inlineFilePreviewWrap").hidden = false;
+  } catch (err) {
+    notice("No se pudo abrir la vista previa: " + err.message);
+  }
+}
+
 function drawFiles(item) {
   const paths = item.archivos || [];
   const approved = item.status === "completada" && item.veredicto === "APROBADO";
-  $("filesCard").hidden = !paths.length;
-  label("filesTitle", approved ? "Archivos aprobados" : "Borradores");
-  $("draft").hidden = approved;
-  const key = JSON.stringify([item.id, item.flujo?.turno, paths]);
+  $("fileBadge").hidden = !paths.length;
+  label("fileBadge", String(paths.length));
+  label("filesTitle", approved ? "Entregables verificados (SHA-256)" : paths.length ? "Borradores retenidos" : "Sin archivos publicados aún");
+  $("draft").hidden = approved || !paths.length;
+  $("archiveAllDriveBtn").hidden = !paths.length;
+
+  const key = JSON.stringify([item.id, item.flujo?.turno, paths, approved]);
   if ($("files").dataset.key === key) return;
   $("files").dataset.key = key;
+  $("driveFeedback").hidden = true;
+  $("inlineFilePreviewWrap").hidden = true;
+
   $("analysisText").hidden = true;
   if (item.flujo?.modo === "audio" && paths.includes("analisis.txt")) {
     fetch("/api/tareas/" + encodeURIComponent(item.id) + "/archivo/analisis.txt", {cache: "no-store"})
@@ -174,12 +714,9 @@ function drawFiles(item) {
         if ($("files").dataset.key !== key) return;
         label("analysisText", text);
         $("analysisText").hidden = false;
-      }).catch(() => {
-        if ($("files").dataset.key !== key) return;
-        label("analysisText", "No se pudo verificar el informe para mostrarlo aquí.");
-        $("analysisText").hidden = false;
-      });
+      }).catch(() => {});
   }
+
   $("previewError").hidden = true;
   const preview = $("preview");
   preview.hidden = true;
@@ -189,52 +726,165 @@ function drawFiles(item) {
     preview.onerror = () => { $("previewError").hidden = false; };
     preview.src = "/api/tareas/" + encodeURIComponent(item.id) + "/imagen";
   }
+
+  const entregas = item.flujo?.entregas || {};
   $("files").replaceChildren(...paths.map(path => {
-    const link = node("a", "file");
-    link.href = "/api/tareas/" + encodeURIComponent(item.id) + "/archivo/" + path.split("/").map(encodeURIComponent).join("/");
-    link.download = path.split("/").pop();
-    link.setAttribute("aria-label", "Descargar " + path);
-    link.append(icon("file"), node("span", "", path), icon("download"));
-    return link;
+    const row = node("div", "fileRow");
+    const left = node("div", "fileMain");
+    const sha = entregas[path]?.sha256 ? ` · sha256:${entregas[path].sha256.slice(0, 8)}` : "";
+    left.append(icon("file"), node("span", "", path), node("small", "meta", sha));
+
+    const actions = node("div", "fileActions");
+    if (/\.(?:txt|md|py|js|mjs|ts|tsx|json|csv|tsv|html|css|sql|sh|yaml|yml|toml|xml)$/i.test(path)) {
+      const pBtn = node("button", "outline smallBtn", "Ver");
+      pBtn.type = "button";
+      pBtn.onclick = () => previewTextFile(item.id, path);
+      actions.append(pBtn);
+    }
+    const dBtn = node("button", "outline smallBtn", "Drive 30 TB");
+    dBtn.type = "button";
+    dBtn.onclick = () => archiveToDrive(path);
+
+    const dl = node("a", "outline smallBtn");
+    dl.href = "/api/tareas/" + encodeURIComponent(item.id) + "/archivo/" + path.split("/").map(encodeURIComponent).join("/");
+    dl.download = path.split("/").pop();
+    dl.append(icon("download"), node("span", "", "Descargar"));
+    actions.append(dBtn, dl);
+    row.append(left, actions);
+    return row;
   }));
+
+  setupDiffControls(item);
 }
+
+// Comparador LCS de Diffs entre turnos
+function computeUnifiedDiff(oldText, newText, labelA, labelB) {
+  const a = oldText.split("\n");
+  const b = newText.split("\n");
+  if (a.length * b.length > 400000) {
+    return [{cls: "diffHdr", text: `--- ${labelA} (${a.length} líneas)\n+++ ${labelB} (${b.length} líneas)\nArchivo extenso: comparación resumida por tamaño.`}];
+  }
+  const n = a.length, m = b.length;
+  const dp = Array.from({length: n + 1}, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const out = [
+    {cls: "diffHdr", text: `--- ${labelA}`},
+    {cls: "diffHdr", text: `+++ ${labelB}`}
+  ];
+  let i = 0, j = 0, changes = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      out.push({cls: "", text: "  " + a[i]});
+      i++; j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      out.push({cls: "diffDel", text: "- " + a[i++]});
+      changes++;
+    } else {
+      out.push({cls: "diffAdd", text: "+ " + b[j++]});
+      changes++;
+    }
+  }
+  while (i < n) { out.push({cls: "diffDel", text: "- " + a[i++]}); changes++; }
+  while (j < m) { out.push({cls: "diffAdd", text: "+ " + b[j++]}); changes++; }
+  if (!changes) return [{cls: "diffHdr", text: `Sin diferencias entre ${labelA} y ${labelB}.`}];
+  return out;
+}
+
+function setupDiffControls(item) {
+  const snaps = item.snapshots || [];
+  const paths = (item.archivos || []).filter(p => /\.(?:txt|md|py|js|mjs|ts|tsx|json|csv|html|css|sql|sh|yaml|yml|toml)$/i.test(p));
+  $("diffCard").hidden = snaps.length < 2 || !paths.length;
+  if ($("diffCard").hidden) return;
+
+  const fSel = $("diffFileSelect");
+  fSel.replaceChildren(...paths.map(p => new Option(p, p)));
+  const bSel = $("diffBaseTurn");
+  const tSel = $("diffTargetTurn");
+  bSel.replaceChildren(...snaps.map(s => new Option("Turno " + s.turno, String(s.turno))));
+  tSel.replaceChildren(...snaps.map(s => new Option("Turno " + s.turno, String(s.turno))));
+  if (snaps.length >= 2) {
+    bSel.value = String(snaps[snaps.length - 2].turno);
+    tSel.value = String(snaps[snaps.length - 1].turno);
+  }
+}
+
+$("runDiffBtn").onclick = async () => {
+  const file = $("diffFileSelect").value;
+  const tA = $("diffBaseTurn").value;
+  const tB = $("diffTargetTurn").value;
+  if (!file || !tA || !tB) return;
+  try {
+    const encPath = file.split("/").map(encodeURIComponent).join("/");
+    const [rA, rB] = await Promise.all([
+      fetch(`/api/tareas/${encodeURIComponent(selected)}/turnos/${tA}/archivo/${encPath}`),
+      fetch(`/api/tareas/${encodeURIComponent(selected)}/turnos/${tB}/archivo/${encPath}`)
+    ]);
+    const txtA = rA.ok ? await rA.text() : "(no existía en turno " + tA + ")";
+    const txtB = rB.ok ? await rB.text() : "(ausente en turno " + tB + ")";
+    const lines = computeUnifiedDiff(txtA, txtB, `${file} (Turno ${tA})`, `${file} (Turno ${tB})`);
+    $("diffOutput").replaceChildren(...lines.map(l => node("span", l.cls, l.text + "\n")));
+  } catch (err) {
+    label("diffOutput", "Error calculando diff: " + err.message);
+  }
+};
+
 function durationText(value) {
   const seconds = Math.round(Number(value));
   if (value == null || !Number.isFinite(seconds) || seconds < 0) return "";
   return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
 }
+
 function drawMedia(flow) {
-  $("taskMode").hidden = !modes[flow.modo];
-  label("taskMode", modes[flow.modo]?.[0] || "");
+  label("taskMode", modeLabels[flow.modo] || "Automático");
   const output = typeof flow.salida === "string" ? flow.salida : "";
   $("outputCard").hidden = !flow.ejecucion;
   label("runtime", flow.ejecucion?.motor || "");
+  if (flow.ejecucion?.motor) label("teleLane", flow.ejecucion.motor);
   label("output", output || "El programa terminó sin imprimir texto.");
-  const audio = flow.audio;
-  $("audioCard").hidden = !audio;
-  label("audioLength", durationText(audio?.duracion));
-  label("audioState", audio ? "Transcripción automática · " + audio.estado_transcripcion.replaceAll("_", " ") : "");
-  $("transcriptPanel").hidden = !audio?.transcripcion;
-  label("transcript", audio?.segmentos?.length
-    ? audio.segmentos.map(s => "[" + durationText(s.inicio) + " – " + durationText(s.fin) + "]  " + s.texto).join("\n")
-    : audio?.transcripcion || "");
+
+  const aud = flow.audio;
+  $("audioCard").hidden = !aud;
+  label("audioLength", durationText(aud?.duracion));
+  label("audioState", aud ? `${aud.motor || "Audio"} · ${aud.estado_transcripcion.replaceAll("_", " ")}` : "");
+  $("transcriptPanel").hidden = !aud?.transcripcion;
+  label("transcript", aud?.segmentos?.length
+    ? aud.segmentos.map(s => "[" + durationText(s.inicio) + " – " + durationText(s.fin) + "]  " + s.texto).join("\n")
+    : aud?.transcripcion || "");
 }
+
 function drawEvents(events) {
   $("eventsCard").hidden = !events.length;
   label("eventCount", String(events.length));
+  if (events.length) {
+    const lastModel = events[events.length - 1].model;
+    if (lastModel) label("teleModel", lastModel);
+  }
   $("events").replaceChildren(...events.map(event => {
     const row = node("div", "event");
     const title = node("div", "sectionTop");
-    title.append(node("strong", "", event.stage), node("span", "pill " + (tones[event.status] || ""), stateNames[event.status] || event.status));
-    const price = event.cost == null ? "Costo desconocido" : "USD " + Number(event.cost).toFixed(5) + " estimados";
+    title.append(
+      node("strong", "", event.stage),
+      node("span", "pill " + (tones[event.status] || ""), stateNames[event.status] || event.status)
+    );
+    const price = event.cost == null ? "Incluido en cuota / créditos" : "USD " + Number(event.cost).toFixed(5);
     const duration = event.duration == null ? "" : Number(event.duration).toFixed(1) + " s";
-    row.append(title, node("div", "meta", [event.model, event.modelo_real !== event.model && event.modelo_real,
-      roleNames[event.categoria] || event.categoria, duration, price].filter(Boolean).join(" · ")));
+    row.append(title, node("div", "meta", [
+      event.model,
+      event.modelo_real !== event.model && event.modelo_real,
+      roleNames[event.categoria] || event.categoria,
+      duration,
+      price
+    ].filter(Boolean).join(" · ")));
     if (event.motivo) row.append(node("p", "", event.motivo));
     if (event.detail) row.append(node("p", "notice", event.detail));
     return row;
   }));
 }
+
 function drawMessages(items) {
   $("messages").replaceChildren(...items.map(item => {
     const row = node("article", "message");
@@ -242,28 +892,38 @@ function drawMessages(items) {
     return row;
   }));
 }
+
 function drawTests(flow) {
   const results = [...(flow.pruebas || []), ...(flow.pruebas_independientes || [])];
-  $("testsCard").hidden = !results.length;
-  label("testsSummary", results.length ? results.map(r => r.ok === true ? "Correctas" : r.ok === false ? "Fallo" : "Sin ejecutar").join(" · ") : "");
+  $("testBadge").hidden = !results.length;
+  label("testBadge", String(results.length));
+  label("testsSummary", results.length
+    ? results.map(r => r.ok === true ? "Verde" : r.ok === false ? "Fallo" : "Sin evidencia").join(" · ")
+    : "No se ejecutaron suites en este turno.");
+  if (!results.length) {
+    $("tests").replaceChildren(node("p", "meta", "Las suites Python/Node/SQL y los inspectores deterministas G2 aparecerán aquí cuando la tarea las ejecute."));
+    return;
+  }
   $("tests").replaceChildren(...results.map(result => {
     const row = node("div", "testResult");
-    const state = result.ok === true ? "Correctas" : result.ok === false ? "Fallo" : "No ejecutadas";
-    const origen = result.origen ? result.origen + " · " : "";
-    row.append(node("strong", "", origen + (result.patron || "Pruebas") + " · " + state));
-    const meta = [result.motor, result.categoria,
-      result.etapa ? "fase " + result.etapa : "",
-      result.arranque && result.arranque !== "no_aplica" ? "arranque " + result.arranque : "",
-      Number.isInteger(result.puerto) ? "puerto " + result.puerto : "",
+    const state = result.ok === true ? "Superada" : result.ok === false ? "Fallo detectado" : "No concluyente";
+    const origen = result.origen === "independiente" ? "Verificador independiente G2 · " : "Suite del proyecto · ";
+    row.append(node("strong", "", origen + (result.patron || result.comando_id || "Ejecución") + " · " + state));
+    if (result.motor) label("teleLane", result.motor);
+    const meta = [
+      result.motor,
+      result.categoria,
       Number.isInteger(result.pruebas_descubiertas) ? result.pruebas_descubiertas + " descubiertos" : "",
-      Number.isInteger(result.pruebas_ejecutadas) ? result.pruebas_ejecutadas + " ejecutados" : ""].filter(Boolean).join(" · ");
+      Number.isInteger(result.pruebas_ejecutadas) ? result.pruebas_ejecutadas + " ejecutados" : "",
+      Array.isArray(result.artefactos) && result.artefactos.length ? result.artefactos.length + " artefactos inspeccionados" : ""
+    ].filter(Boolean).join(" · ");
     if (meta) row.append(node("p", "meta", meta));
     row.append(node("pre", "", result.ok === false ? result.error : result.salida || result.error || "Sin salida"));
     const evidencias = result.evidencias || [];
     if (evidencias.length) {
       const links = node("div", "evidenceLinks");
       for (const evidencia of evidencias) {
-        const link = node("a", "file", evidencia.ruta);
+        const link = node("a", "outline smallBtn", evidencia.ruta);
         link.href = "/api/tareas/" + encodeURIComponent(selected) + "/evidencias/" + result.turno + "/" + result.ronda + "/" + encodeURIComponent(result.origen || "productor") + "/" + evidencia.ruta.split("/").map(encodeURIComponent).join("/");
         link.download = evidencia.ruta.split("/").pop();
         links.append(link);
@@ -273,6 +933,7 @@ function drawTests(flow) {
     return row;
   }));
 }
+
 function drawVersions(data) {
   const snapshots = data.snapshots || [];
   $("versionsCard").hidden = !snapshots.length;
@@ -288,27 +949,43 @@ function drawVersions(data) {
     return button;
   }));
 }
+
 async function showVersion(turno) {
   try {
     const data = await api("tareas/" + encodeURIComponent(selected) + "/turnos/" + turno);
-    const links = data.archivos.map(path => {
-      const link = node("a", "file", path);
+    const allPaths = [...new Set([...(data.entregas || []), ...(data.archivos || [])])];
+    const links = allPaths.map(path => {
+      const link = node("a", "outline smallBtn", path);
       link.href = "/api/tareas/" + encodeURIComponent(selected) + "/turnos/" + turno + "/archivo/" + path.split("/").map(encodeURIComponent).join("/");
       link.download = path.split("/").pop();
       return link;
     });
-    $("versionFiles").replaceChildren(node("h3", "", "Archivos del turno " + turno), ...links);
+    const wrap = node("div", "evidenceLinks");
+    wrap.append(...links);
+    $("versionFiles").replaceChildren(node("h3", "", "Instantánea del turno " + turno), wrap);
   } catch (error) {
     notice(error.message);
   }
 }
+
 function drawTask(data) {
   const key = JSON.stringify(data);
+  const changedTask = !task || task.id !== data.id;
   if (lastDetail === key) return;
   lastDetail = key;
   task = data;
   const flow = data.flujo || {};
+
+  if (flow.g0 && !diagnosticSignals.length) {
+    diagnosticSignals.push(`G0: ${flow.g0.estado}`);
+    if (flow.g0.contiene_sensibles) diagnosticSignals.push("PII protegida");
+    renderSignalsAndGates();
+  }
+
   drawMedia(flow);
+  updatePipelineStepper(data);
+  startStopwatch(data.created);
+
   $("origin").hidden = !flow.origen;
   if (flow.origen) $("origin").href = taskHash(flow.origen);
   label("request", data.request);
@@ -316,23 +993,29 @@ function drawTask(data) {
   drawMessages(data.mensajes || []);
   drawTests(flow);
   drawVersions(data);
-  const memoria = flow.memoria || {};
-  label("memoryInfo", memoria.embeddings ? "Memoria: " + memoria.embeddings.replaceAll("_", " ") : "Memoria FTS5");
+
+  const mem = flow.memoria || {};
+  label("memoryInfo", mem.embeddings ? "Memoria híbrida: " + mem.embeddings.replaceAll("_", " ") : "Memoria híbrida FTS + pgvector");
+
   const date = new Date(data.created * 1000);
   label("when", fmtDay.format(date) + " · " + fmtTime.format(date));
   $("when").dateTime = date.toISOString();
   $("status").className = "pill " + (tones[data.status] || "");
   label("status", stateNames[data.status] || data.status);
   label("stage", data.stage || "");
+
+  $("cancelBtn").hidden = !running(data);
   $("error").hidden = !data.error;
   label("error", data.error || "");
   $("resume").hidden = !data.reanudable || !["error", "interrumpida"].includes(data.status);
   $("retry").hidden = !["error", "interrumpida", "rechazada", "incierta", "bloqueada"].includes(data.status);
   $("edit").hidden = running(data);
+
   drawSteps(data.plan || []);
   $("criteria").hidden = !flow.criterios?.length;
   $("criteriaList").replaceChildren(...(flow.criterios || []).map(item => node("li", "", item)));
   drawFiles(data);
+
   const reviews = flow.dictamenes || [];
   const latest = data.review && reviews.at(-1);
   const previous = reviews.length > 1 || (!data.review && reviews.length) ? reviews[0] : null;
@@ -346,39 +1029,62 @@ function drawTask(data) {
   label("review", latest ? content(latest) : data.review || "");
   $("previous").hidden = !previous;
   label("previousText", previous ? previous.veredicto + " · " + previous.revisor + "\n\n" + content(previous) : "");
+
   drawEvents(data.eventos || []);
   $("detail").hidden = false;
   $("chatForm").hidden = !data.flujo;
   resizeChat();
+
+  if (changedTask || (running(data) && !eventSource)) {
+    connectSSE(data.id);
+  }
 }
 
+$("cancelBtn").onclick = async () => {
+  if (!selected || !running(task)) return;
+  $("cancelBtn").disabled = true;
+  try {
+    await api(`tareas/${encodeURIComponent(selected)}/cancelar`, {method: "POST"});
+    await refresh();
+  } catch (err) {
+    notice(err.message);
+  } finally {
+    $("cancelBtn").disabled = false;
+  }
+};
+
+// Catálogo de inventario IA
 const modelState = model => model.activo ? "active" : model.reserva ? "reserve" : "other";
 const filterLabels = {active: "Activo", reserve: "En reserva", other: "Fuera de selección"};
 const normalize = text => String(text).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
 function describeModel(model) {
   const row = node("details");
   const summary = node("summary");
   const availability = modelState(model);
   const title = model.id + (model.perfil ? " · Perfil " + model.perfil : "");
-  summary.append(node("span", "", title), node("span", "pill " + ({active: "ok", reserve: "wait"}[availability] || ""), filterLabels[availability]));
+  summary.append(
+    node("span", "", title),
+    node("span", "pill " + ({active: "ok", reserve: "wait"}[availability] || ""), filterLabels[availability])
+  );
   const info = node("dl", "modelBody");
   function prop(name, value) {
     if (Array.isArray(value)) value = value.join(", ");
     if (value) info.append(node("dt", "", name), node("dd", "", value));
   }
-  prop("Modelo", model.canonico);
+  prop("Familia", model.familia);
+  prop("Modelo canónico", model.canonico);
   prop("Evidencia", model.estado?.replaceAll("_", " "));
   prop("Modalidades", model.modalidades);
   prop("Contexto", model.contexto && model.contexto.toLocaleString("es-MX") + " tokens");
-  prop("Salida máxima", model.salida && model.salida.toLocaleString("es-MX") + " tokens");
-  prop("Esfuerzo", model.esfuerzo);
   prop("Prioridad por rol", Object.entries(model.prioridad || {}).map(([role, n]) => (roleNames[role] || role) + " " + n));
   const stats = model.historial;
-  prop("Historial local", stats?.intentos ? stats.intentos + " intentos · " + stats.aprobados + " aprobaciones · " + stats.errores + " errores" : "Sin intentos registrados");
+  prop("Historial", stats?.intentos ? `${stats.intentos} intentos · ${stats.aprobados} aprobados · ${stats.errores} errores` : "Sin intentos registrados");
   prop("Notas", model.notas);
   row.append(summary, info);
   return row;
 }
+
 function drawCatalog() {
   if (!inventory) return;
   const query = normalize($("search").value.trim()).split(/\s+/);
@@ -386,15 +1092,14 @@ function drawCatalog() {
   const all = inventory.interfaces.flatMap(entry => entry.modelos);
   const count = all.filter(m => m.activo).length;
   const reserva = all.filter(m => m.reserva).length;
-  label("inventorySummary", inventory.interfaces.length + " interfaces · " + all.length + " perfiles · " + count + " activos · " + reserva + " en reserva · " + inventory.fecha);
+  label("inventorySummary", `${inventory.interfaces.length} interfaces · ${all.length} perfiles · ${count} activos (incluyendo Google AI Ultra 20x) · ${reserva} en reserva`);
   const expanded = new Set(Array.from($("interfaces").querySelectorAll(".cli[open]"), row => row.dataset.id));
   const rows = [];
   let found = 0;
   for (const cli of inventory.interfaces) {
     const base = [cli.nombre, cli.comando, cli.id, cli.version, ...cli.capacidades].join(" ");
     const matches = model => {
-      const text = normalize([base, model.id, model.canonico, model.estado, model.familia, model.esfuerzo,
-        model.modalidades, model.notas, ...Object.keys(model.prioridad || {})].join(" "));
+      const text = normalize([base, model.id, model.canonico, model.estado, model.familia, model.notas, ...Object.keys(model.prioridad || {})].join(" "));
       return query.every(term => text.includes(term)) && (!filter || modelState(model) === filter);
     };
     const models = cli.modelos.filter(matches);
@@ -406,18 +1111,15 @@ function drawCatalog() {
     const summary = node("summary");
     const caption = node("span", "caption", cli.nombre);
     caption.append(node("span", "meta", cli.comando + " · " + (cli.version || "Versión sin confirmar")));
-    summary.append(node("span", "symbol", cli.id.slice(0, 2).toUpperCase()), caption,
-      node("span", "meta", models.length === 1 ? "1 perfil" : models.length + " perfiles"));
+    summary.append(
+      node("span", "symbol", cli.id.slice(0, 2).toUpperCase()),
+      caption,
+      node("span", "meta", models.length === 1 ? "1 perfil" : models.length + " perfiles")
+    );
     const tags = node("div", "chips");
     tags.append(...cli.capacidades.map(cap => node("span", "", cap)));
     block.append(summary, tags);
-    for (const [title, text] of [["Prueba", cli.prueba], ["Límites", cli.limites]]) {
-      if (!text) continue;
-      const line = node("p");
-      line.append(node("strong", "", title + ". "), text);
-      block.append(line);
-    }
-    for (const [name, title] of [[cli.ficha, "Ficha técnica"], [cli.pruebas_v3, "Pruebas de la versión 3"]]) {
+    for (const [name, title] of [[cli.ficha, "Ficha técnica"], [cli.pruebas_v3, "Registro de sonda"]]) {
       if (typeof name !== "string" || !name) continue;
       const link = node("a", "sheet", title + " (.md)");
       link.href = "/api/fichas/" + encodeURIComponent(name.replace(/\.md$/, ""));
@@ -430,9 +1132,9 @@ function drawCatalog() {
     rows.push(block);
     found += models.length;
   }
-  label("results", rows.length ? (query[0] || filter ? found + " perfiles coinciden con el filtro." :
-    "Abre una interfaz para consultar sus pruebas y modelos. Solo los perfiles activos entran en la selección automática.") :
-    "Sin coincidencias. Prueba otro nombre o cambia el filtro.");
+  label("results", rows.length
+    ? (query[0] || filter ? `${found} perfiles coinciden con el filtro.` : "Perfiles verificados con herramientas deshabilitadas y aislamiento de credenciales.")
+    : "Sin coincidencias.");
   $("interfaces").replaceChildren(...rows);
 }
 $("search").oninput = $("availability").onchange = drawCatalog;
@@ -441,8 +1143,10 @@ function schedule() {
   clearTimeout(timer);
   if (document.hidden) return;
   const active = lostConnection || running(task) || recent.some(running);
-  timer = setTimeout(refresh, active ? 3000 : 15000);
+  // Con SSE activo el sondeo de respaldo es ligero (6s activo, 20s reposo)
+  timer = setTimeout(refresh, active ? (eventSource ? 6000 : 2500) : 20000);
 }
+
 async function refresh() {
   const activeRoute = routeId;
   const list = loadList();
@@ -457,7 +1161,7 @@ async function refresh() {
         delete $("notice").dataset.retrying;
       }
     } catch (error) {
-      if (activeRoute !== routeId) return;
+      if (activeRoute !== routeId || error.name === "AbortError") return;
       $("notice").dataset.retrying = "1";
       notice(error.message, refresh);
     } finally {
@@ -470,6 +1174,7 @@ async function refresh() {
   await list;
   if (activeRoute === routeId) schedule();
 }
+
 async function loadCatalog() {
   const activeRoute = routeId;
   try {
@@ -510,12 +1215,31 @@ $("sidebar").onclick = event => {
   if (mobile.matches) toggleMenu(false);
   if (link.id === "new" && page === "welcome") $("message").focus();
 };
+
+function resetLiveTaskState() {
+  closeSSE();
+  clearInterval(stopwatchTimer);
+  sseLastSeq = 0;
+  consoleEntries = [];
+  diagnosticSignals = [];
+  pendingGates.clear();
+  $("sandboxSubstate").hidden = true;
+  $("liveTimer").hidden = true;
+  renderConsole();
+  renderSignalsAndGates();
+}
+
 function route() {
   routeId++;
   detailCall?.abort();
   detailCall = null;
   clearTimeout(timer);
-  selected = location.hash.match(/^#tarea\/([\w-]+)$/)?.[1] || "";
+  const nextSelected = location.hash.match(/^#tarea\/([\w-]+)$/)?.[1] || "";
+  if (nextSelected !== selected) {
+    resetLiveTaskState();
+    setActiveTab("timeline");
+  }
+  selected = nextSelected;
   page = selected ? "detail" : location.hash === "#inventario" ? "catalog" : "welcome";
   task = null;
   lastDetail = "";
@@ -531,179 +1255,97 @@ function route() {
   $("versions").dataset.task = "";
   $("versionFiles").replaceChildren();
   $("scroll").scrollTop = 0;
-  $("review").scrollTop = 0;
-  label("title", {welcome: "Nueva tarea", detail: "Detalle de tarea", catalog: "Inventario de IA"}[page]);
-  document.title = $("title").textContent + " · OR27";
+  label("title", {welcome: "Nueva tarea", detail: "Workspace en vivo", catalog: "Inventario IA Ultra"}[page]);
+  document.title = $("title").textContent + " · OR27 Cloud";
   current($("catalogLink"), page === "catalog");
   current($("new"), page === "welcome");
   for (const link of $("tasks").querySelectorAll("a")) current(link, link.dataset.id === selected);
   if (page === "catalog") loadCatalog();
   if (page === "welcome") {
-    renderMode();
+    updateAutoLaneUI();
     loadComposer();
+    resizeComposer();
   }
   refresh();
 }
 
 function loadComposer() {
   const activeRoute = routeId;
-  // La comprobación de los motores locales puede tardar más que la consulta de modelos.
   api("capacidades").then(data => {
     if (routeId !== activeRoute) return;
     capabilities = data;
-    renderMode();
-  }).catch(() => {
-    if (routeId === activeRoute) notice("No se pudo consultar la disponibilidad de las herramientas.", loadComposer);
-  });
+    const motors = [
+      data.ejecutar?.disponible && data.ejecutar.motor,
+      data.imagen?.disponible && data.imagen.motor,
+      data.audio?.disponible && data.audio.motor
+    ].filter(Boolean);
+    label("capInfo", motors.length ? "Motores activos: " + motors.join(" · ") : "");
+    resizeComposer();
+  }).catch(() => {});
+
   api("inventario").then(data => {
     if (routeId !== activeRoute) return;
     inventory = data;
     const select = $("preferencia");
-    select.replaceChildren(new Option("Modelo automático", ""));
+    select.replaceChildren(new Option("Selección automática multi-familia (Gemini 4 + Claude 5.5)", ""));
     for (const cli of inventory.interfaces) {
       const group = node("optgroup");
       group.label = cli.nombre;
       for (const model of cli.modelos) {
         if (!model.activo && !model.reserva) continue;
-        const name = model.id + (model.reserva ? " · Reserva" : "");
+        const name = `${model.id} (${model.familia})${model.reserva ? " · Reserva" : ""}`;
         group.append(new Option(name, cli.id + ":" + model.id));
       }
       if (group.children.length) select.append(group);
     }
     select.value = preferred;
     if (select.selectedIndex < 0) select.value = preferred = "";
-  }).catch(() => {
-    if (routeId === activeRoute) notice("No se pudo actualizar la lista de modelos.", loadComposer);
-  });
+  }).catch(() => {});
 }
-
-function renderMode() {
-  const key = modo();
-  const cap = capabilities[key];
-  $("message").placeholder = modes[key][1];
-  $("attachment").hidden = key !== "audio";
-  $("projectAttachment").hidden = key !== "texto";
-  $("modelControl").hidden = key === "imagen";
-  $("imageEngine").hidden = key !== "imagen";
-  $("preferencia").disabled = submitting || key === "imagen";
-  const disabled = cap?.disponible === false;
-  const info = [];
-  if (disabled) info.push("Modo no disponible.");
-  if (cap?.detalle) info.push(cap.detalle);
-  let help = modes[key][2];
-  if (cap?.detalle && key === "imagen") help = "Codex genera un PNG.";
-  if (cap?.disponible && key === "ejecutar") help = cap.motor + ".";
-  if (cap?.detalle && key === "audio") {
-    help = cap.transcripcion ? "El texto puede enviarse a los modelos." : "La transcripción no está disponible.";
-  }
-  label("modeHelp", help);
-  label("capInfo", info.join(" "));
-  $("capInfo").classList.toggle("unavailable", disabled);
-  for (const button of $("examples").children) {
-    button.hidden = (button.dataset.mode === "texto") !== (key === "texto");
-  }
-  resizeComposer();
-}
-function changeMode(key) {
-  $("form").elements.modo.value = Object.hasOwn(modes, key) ? key : "auto";
-  $("formError").hidden = true;
-  renderMode();
-}
-$("preferencia").onchange = () => { preferred = $("preferencia").value; };
-$("modes").onchange = () => changeMode(modo());
-
-function audioChanged() {
-  const file = $("archivo").files[0];
-  const formats = "WAV, MP3, M4A, OGG, AAC, FLAC, OPUS o WEBM";
-  audioIssue = "";
-  if (file && !/\.(wav|mp3|m4a|ogg|aac|flac|opus|webm)$/i.test(file.name)) audioIssue = "Elige un archivo " + formats + ".";
-  else if (file && !file.size) audioIssue = "El archivo está vacío.";
-  else if (file?.size > 50 * 1024 * 1024) audioIssue = "El archivo supera los 50 MiB.";
-  label("audioName", file?.name || "Elegir audio");
-  const size = file && (file.size / 1048576).toLocaleString("es-MX", {maximumFractionDigits: 2}) + " MiB";
-  label("audioInfo", audioIssue || (file ? size : formats + " · Hasta 50 MiB y 10 minutos"));
-  $("removeFile").hidden = !file;
-  $("attachment").classList.toggle("invalid", Boolean(audioIssue));
-  $("formError").hidden = true;
-  resizeComposer();
-  if (!file || audioIssue) return;
-  // Los formatos sin decodificador en el navegador se comprueban también en el servidor.
-  const audio = new Audio();
-  const url = URL.createObjectURL(file);
-  audio.preload = "metadata";
-  audio.onloadedmetadata = audio.onerror = () => {
-    URL.revokeObjectURL(url);
-    if (file !== $("archivo").files[0] || !Number.isFinite(audio.duration)) return;
-    if (audio.duration > 600) audioIssue = "El audio supera los 10 minutos.";
-    label("audioInfo", audioIssue || size + " · " + durationText(audio.duration));
-    $("attachment").classList.toggle("invalid", Boolean(audioIssue));
-    resizeComposer();
-  };
-  audio.src = url;
-}
-function clearAudio() {
-  $("archivo").value = "";
-  audioChanged();
-}
-$("archivo").onchange = audioChanged;
-$("removeFile").onclick = clearAudio;
 
 function resizeComposer() {
   const input = $("message");
   input.style.height = "auto";
   input.style.height = input.scrollHeight + "px";
-  $("send").disabled = submitting || !input.value.trim() || capabilities[modo()]?.disponible === false ||
-    (modo() === "texto" && Boolean(projectIssue)) ||
-    (modo() === "audio" && (!$("archivo").files.length || Boolean(audioIssue)));
-  $("count").hidden = input.value.length < 10000;
+  const modoSel = $("modoSelect").value;
+  const faltaAudio = modoSel === "audio" && !stagedFiles.some(f => f.kind === "Audio");
+  $("send").disabled = submitting || input.value.trim().length < 3 || Boolean(attachmentIssue) || faltaAudio;
+  $("count").hidden = input.value.length < 9000;
   label("count", input.value.length + "/12000");
+  updateAutoLaneUI();
 }
+
 function resizeChat() {
   const input = $("chatMessage");
   input.style.height = "auto";
   input.style.height = input.scrollHeight + "px";
-  $("chatSend").disabled = submitting || running(task) || !input.value.trim();
+  $("chatSend").disabled = submitting || running(task) || input.value.trim().length < 3;
 }
-function projectPath(file) {
-  return (file.webkitRelativePath || file.name).replaceAll("\\", "/");
-}
-function clearProject() {
-  $("projectFiles").value = "";
-  projectIssue = "";
-  projectReading = Promise.resolve([]);
-  label("projectName", "Añadir carpeta de proyecto");
-  label("projectInfo", "Texto UTF-8 · hasta 500 archivos y 5 MiB");
-  $("projectAttachment").classList.remove("invalid");
-}
-function readProject() {
-  projectReading = (async () => {
-    const files = Array.from($("projectFiles").files);
-    const excluded = /(^|\/)(?:\.git|\.venv|node_modules|__pycache__)(?:\/|$)|(?:^|\/)(?:\.env|id_rsa|id_ed25519|[^/]+\.(?:pem|key))$/i;
-    const binary = /\.(?:exe|dll|zip|lnk|jpe?g|png|gif|webp|mp3|wav|mp4|mov|xlsx|docx|pptx|pdf|rar|msi|com|url|pyc)$/i;
-    const selected = files.filter(file => !excluded.test(projectPath(file)) && !binary.test(file.name));
-    projectIssue = "";
-    if (selected.length > 500) projectIssue = "La carpeta supera 500 archivos de texto.";
-    if (selected.reduce((total, file) => total + file.size, 0) > 5 * 1024 * 1024)
-      projectIssue = "La carpeta supera 5 MiB de texto.";
-    const archivos = [];
-    try {
-      for (const file of selected) {
-        const contenido = new TextDecoder("utf-8", {fatal: true}).decode(await file.arrayBuffer());
-        archivos.push({ruta: projectPath(file), contenido});
-      }
-    } catch (error) {
-      projectIssue = "Hay un archivo que no es texto UTF-8 válido.";
-    }
-    label("projectName", selected.length ? selected.length + " archivos de proyecto" : "Añadir carpeta de proyecto");
-    label("projectInfo", projectIssue || (files.length - selected.length + " archivos excluidos · " +
-      (selected.reduce((total, file) => total + file.size, 0) / 1048576).toFixed(2) + " MiB"));
-    $("projectAttachment").classList.toggle("invalid", Boolean(projectIssue));
-    resizeComposer();
-    return projectIssue ? [] : archivos;
-  })();
-  return projectReading;
-}
-$("projectFiles").onchange = readProject;
+
+$("examples").onclick = event => {
+  const button = event.target.closest("button");
+  if (!button || submitting) return;
+  $("modoSelect").value = button.dataset.mode || "auto";
+  $("message").value = button.dataset.prompt || "";
+  $("formError").hidden = true;
+  resizeComposer();
+  if ($("modoSelect").value === "audio" && !stagedFiles.length) {
+    $("universalFiles").click();
+  } else {
+    $("message").focus();
+  }
+};
+
+$("message").oninput = () => {
+  if (!attachmentIssue) $("formError").hidden = true;
+  resizeComposer();
+};
+$("message").onkeydown = event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !mobile.matches) {
+    event.preventDefault();
+    $("form").requestSubmit();
+  }
+};
 $("chatMessage").oninput = () => {
   $("chatError").hidden = true;
   resizeChat();
@@ -714,53 +1356,30 @@ $("chatMessage").onkeydown = event => {
     $("chatForm").requestSubmit();
   }
 };
-function fill(text) {
-  $("message").value = text;
-  $("formError").hidden = true;
-  resizeComposer();
-  $("message").focus();
-}
-$("examples").onclick = event => {
-  const button = event.target.closest("button");
-  if (button && !submitting) {
-    changeMode(button.dataset.mode);
-    fill(button.dataset.prompt);
-    if (modo() === "audio" && !$("archivo").files.length) $("archivo").focus();
-  }
-};
-$("message").oninput = () => {
-  $("formError").hidden = true;
-  resizeComposer();
-};
-$("message").onkeydown = event => {
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !mobile.matches) {
-    event.preventDefault();
-    $("form").requestSubmit();
-  }
-};
+
 async function send(path, body, seguimiento = false) {
   if (submitting) return;
   const activeRoute = routeId;
   submitting = true;
-  const controls = ["resume", "retry", "edit", "send", "message", "modes", "archivo", "removeFile", "preferencia",
-    "chatSend", "chatMessage", "projectFiles"];
-  for (const id of controls) $(id).disabled = true;
+  const controls = ["resume", "retry", "edit", "send", "message", "preferencia", "modoSelect", "carrilSelect", "chatSend", "chatMessage", "universalFiles", "projectFiles"];
+  for (const id of controls) if ($(id)) $(id).disabled = true;
   $("form").setAttribute("aria-busy", "true");
   $("formError").hidden = true;
   notice("");
   try {
     const options = {method: "POST"};
-    if (body instanceof FormData) options.body = body;
-    else if (body) {
+    if (body instanceof FormData) {
+      options.body = body;
+    } else if (body) {
       options.headers = {"Content-Type": "application/json"};
       options.body = JSON.stringify(body);
     }
     const result = await api(path, options);
     if (body && !seguimiento) {
       $("message").value = "";
-      clearAudio();
-      clearProject();
-      changeMode("auto");
+      $("modoSelect").value = "auto";
+      $("carrilSelect").value = "auto";
+      clearAllAttachments();
     }
     if (seguimiento) $("chatMessage").value = "";
     const id = result.id || selected;
@@ -769,70 +1388,86 @@ async function send(path, body, seguimiento = false) {
     else location.hash = taskHash(id);
   } catch (error) {
     if (activeRoute !== routeId) return;
-    if (body) {
+    if (seguimiento) {
+      label("chatError", error.message);
+      $("chatError").hidden = false;
+    } else if (body) {
       label("formError", error.message);
       $("formError").hidden = false;
-    } else notice(error.message);
+    } else {
+      notice(error.message);
+    }
   } finally {
     submitting = false;
-    for (const id of controls) $(id).disabled = false;
+    for (const id of controls) if ($(id)) $(id).disabled = false;
     $("form").removeAttribute("aria-busy");
-    renderMode();
+    resizeComposer();
     resizeChat();
   }
 }
-$("form").onsubmit = async event => {
+
+$("form").onsubmit = event => {
   event.preventDefault();
   const mensaje = $("message").value.trim();
   if (mensaje.length < 3) {
-    label("formError", "Escribe al menos tres caracteres para describir la tarea.");
+    label("formError", "Escribe al menos 3 caracteres para describir la tarea.");
     $("formError").hidden = false;
     return;
   }
   if ($("send").disabled) return;
-  const tipo = modo();
-  const preferencia = tipo === "imagen" ? "" : $("preferencia").value;
-  if (tipo === "audio") {
-    const form = new FormData();
-    form.append("mensaje", mensaje);
-    form.append("preferencia", preferencia);
-    form.append("archivo", $("archivo").files[0]);
-    send("audio", form);
-  } else {
-    const archivos = tipo === "texto" ? await projectReading : [];
-    if (projectIssue) {
-      label("formError", projectIssue);
-      $("formError").hidden = false;
-      return;
+  const modo = $("modoSelect").value;
+  const carril = $("carrilSelect").value;
+  const preferencia = modo === "imagen" ? "" : $("preferencia").value;
+
+  if (stagedFiles.length > 0 || carril !== "auto") {
+    const fd = new FormData();
+    fd.append("mensaje", mensaje);
+    fd.append("preferencia", preferencia);
+    fd.append("modo", modo);
+    fd.append("carril", carril);
+    fd.append("rutas_relativas", JSON.stringify(stagedFiles.map(x => x.relPath)));
+    for (const item of stagedFiles) {
+      fd.append("archivos", item.file, item.file.name);
     }
-    send("tareas", {mensaje, modo: tipo, preferencia, archivos});
+    send("tareas/universal", fd);
+  } else {
+    send("tareas", {mensaje, modo, preferencia, archivos: []});
   }
 };
+
 $("chatForm").onsubmit = event => {
   event.preventDefault();
   const mensaje = $("chatMessage").value.trim();
   if (mensaje.length < 3 || running(task)) return;
-  send("tareas/" + selected + "/mensajes", {mensaje, modo: task.flujo?.modo || "texto", preferencia: ""}, true);
+  send("tareas/" + encodeURIComponent(selected) + "/mensajes", {
+    mensaje,
+    modo: task?.flujo?.modo || "texto",
+    preferencia: ""
+  }, true);
 };
-$("retry").onclick = () => send("tareas/" + selected + "/reiniciar");
-$("resume").onclick = () => send("tareas/" + selected + "/reanudar");
+
+$("retry").onclick = () => send("tareas/" + encodeURIComponent(selected) + "/reiniciar");
+$("resume").onclick = () => send("tareas/" + encodeURIComponent(selected) + "/reanudar");
 $("edit").onclick = () => {
+  if (!task) return;
   const {request, flujo} = task;
   window.addEventListener("hashchange", () => {
-    clearAudio();
-    changeMode(flujo?.modo || "texto");
+    clearAllAttachments();
+    $("modoSelect").value = flujo?.modo || "auto";
     preferred = flujo?.preferencia || "";
     $("preferencia").value = preferred;
     if ($("preferencia").selectedIndex < 0) $("preferencia").value = "";
-    fill(request);
-    if (modo() === "audio") label("audioName", "Vuelve a elegir el audio para esta nueva tarea");
+    $("message").value = request;
+    resizeComposer();
+    $("message").focus();
   }, {once: true});
   location.hash = "#nueva";
 };
+
 window.addEventListener("hashchange", route);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) clearTimeout(timer);
   else refresh();
 });
-audioChanged();
+ensureSession();
 route();

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Nueva tarea · OR27</title>
+  <title>Nueva tarea · OR27 Cloud</title>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/ui.js" defer></script>
 </head>
@@ -19,18 +19,20 @@
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="M16 16l5 5"/></symbol>
     <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7"/></symbol>
     <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
-    <symbol id="i-insert" viewBox="0 0 24 24"><path d="M19 19 5 5m0 12V5h12"/></symbol>
     <symbol id="i-code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM13 2v7h7M8 13h8M8 17h5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
     <symbol id="i-sheet" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 10h20M2 15h20M9 10v10"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 2v13m-5-5 5 5 5-5m-16 6v3a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2v-3"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 13 5 5L20 6"/></symbol>
-    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M6 3h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H9l-6 4V6a3 3 0 0 1 3-3z"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 2 9 4v5c0 5-3 8-9 11-6-3-9-6-9-11V6zM8 12l3 3 5-6"/></symbol>
-    <symbol id="i-auto" viewBox="0 0 24 24"><path d="M3 6h5a4 4 0 0 1 4 4v4a4 4 0 0 0 4 4h5M3 18h5a4 4 0 0 0 4-4v-4a4 4 0 0 1 4-4h5m-3-3 3 3-3 3m0 6 3 3-3 3"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M17.5 19H7a4.5 4.5 0 0 1-.9-8.9A6 6 0 0 1 17.8 9a4 4 0 0 1-.3 8z"/></symbol>
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m4 19 5-5 3 3 5-6 4 5"/></symbol>
     <symbol id="i-audio" viewBox="0 0 24 24"><path d="M2 10v4m4-8v12m4-16v20m4-15v10m4-12v14m4-10v6"/></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 4 3-4 3m6 0h6"/></symbol>
+    <symbol id="i-diff" viewBox="0 0 24 24"><path d="M12 3v18M5 8h4M7 6v4m8-2h4M5 16h4m6 0h4"/></symbol>
   </svg>
 
   <a class="skip" href="#main" id="skip">Ir al contenido</a>
@@ -41,179 +43,309 @@
       <button class="mobile icon" id="close" aria-label="Cerrar menú"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
     <a id="new" href="#nueva" class="action"><svg aria-hidden="true"><use href="#i-add"/></svg>Nueva tarea</a>
-    <a id="catalogLink" href="#inventario"><svg aria-hidden="true"><use href="#i-grid"/></svg>Inventario de IA</a>
+    <a id="catalogLink" href="#inventario"><svg aria-hidden="true"><use href="#i-grid"/></svg>Inventario IA Ultra</a>
     <h2 class="eyebrow">Tareas recientes</h2>
     <nav aria-label="Historial de tareas" id="tasks"></nav>
-    <div class="sidebarFoot">OR27 <span>Versión 4</span></div>
+    <div class="sidebarFoot">OR27 <span>Google Cloud · v4.1</span></div>
   </aside>
 
   <main id="main" tabindex="-1">
     <header>
       <button class="mobile icon" id="menu" aria-label="Abrir menú" aria-controls="sidebar" aria-expanded="false"><svg aria-hidden="true"><use href="#i-menu"/></svg></button>
-      <span class="trail">Orquestador <svg aria-hidden="true"><use href="#i-right"/></svg></span>
+      <span class="trail">OR27 Cloud <svg aria-hidden="true"><use href="#i-right"/></svg></span>
       <strong id="title">Nueva tarea</strong>
-      <span id="connection" role="status">Conectando</span>
+      <div class="headerTelemetry">
+        <span id="cloudBadge" class="pill ok" title="Infraestructura Google Cloud activa"><svg aria-hidden="true"><use href="#i-cloud"/></svg><span id="cloudBadgeText">GCP us-central1</span></span>
+        <span id="sseStatus" class="pill" hidden>SSE inactivo</span>
+        <span id="connection" role="status">Conectando</span>
+      </div>
     </header>
+
     <div id="scroll">
       <div class="shell">
         <div id="notice" class="notice" role="alert" hidden></div>
-        <div id="loading" role="status" hidden>Cargando…</div>
+        <div id="loading" role="status" hidden>Cargando espacio de trabajo…</div>
 
         <section id="welcome" aria-labelledby="intro">
-          <svg class="motif" viewBox="0 0 230 80" aria-hidden="true">
-            <g fill="none" stroke="#83bca9" stroke-width="1.5">
-              <path d="M8 40h82m-55-23h21c18 0 15 23 34 23m-55 23h21c18 0 15-23 34-23m132 0h-82m55-23h-21c-18 0-15 23-34 23m55 23h-21c-18 0-15-23-34-23"/>
-              <g fill="#fff"><circle cx="10" cy="40" r="4"/><circle cx="35" cy="17" r="4"/><circle cx="35" cy="63" r="4"/><circle cx="220" cy="40" r="4"/><circle cx="195" cy="17" r="4"/><circle cx="195" cy="63" r="4"/></g>
-              <circle cx="115" cy="40" r="31" fill="#ecf7f0" stroke="#cae4d7"/>
-            </g>
-            <use href="#i-logo" x="96" y="21" width="38" height="38"/>
-          </svg>
-          <h1 id="intro">¿En qué trabajamos hoy?</h1>
-          <p>Describe lo que quieres hacer. OR27 coordina los modelos y revisa la entrega.</p>
-          <form id="form">
-            <fieldset id="modes">
-              <legend class="reader">Tipo de tarea</legend>
-              <label><input type="radio" name="modo" value="auto" checked><span><svg aria-hidden="true"><use href="#i-auto"/></svg>Auto</span></label>
-              <label><input type="radio" name="modo" value="texto"><span><svg aria-hidden="true"><use href="#i-file"/></svg>Texto</span></label>
-              <label><input type="radio" name="modo" value="imagen"><span><svg aria-hidden="true"><use href="#i-image"/></svg>Imagen</span></label>
-              <label><input type="radio" name="modo" value="audio"><span><svg aria-hidden="true"><use href="#i-audio"/></svg>Audio</span></label>
-              <label><input type="radio" name="modo" value="ejecutar"><span><svg aria-hidden="true"><use href="#i-code"/></svg>Ejecutar</span></label>
-            </fieldset>
-            <div id="attachment" hidden>
-              <label id="upload">
-                <input type="file" id="archivo" name="archivo" class="reader" aria-label="Elegir audio" accept=".wav,.mp3,.m4a,.ogg,.aac,.flac,.opus,.webm">
-                <svg aria-hidden="true"><use href="#i-upload"/></svg>
-                <span><strong id="audioName">Elegir audio</strong><span id="audioInfo">Hasta 50 MiB y 10 minutos</span></span>
-              </label>
-              <button type="button" id="removeFile" hidden aria-label="Quitar audio"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+          <div class="heroBadge"><svg aria-hidden="true"><use href="#i-cloud"/></svg><span>Google AI Ultra 20x · Cloud Run Políglota · Vertex AI · Cloud SQL pgvector</span></div>
+          <h1 id="intro">¿Qué tarea ejecutamos hoy?</h1>
+          <p>Describe cualquier objetivo o arrastra archivos (código, Excel, PDF, CSV, ZIP, imágenes o audio). OR27 selecciona automáticamente el carril aislado en Google Cloud y verifica la entrega con compuertas deterministas <code>G0 → G1 → G2</code>.</p>
+
+          <form id="form" class="universalComposer">
+            <div id="dropOverlay" class="dropOverlay" hidden>
+              <svg aria-hidden="true"><use href="#i-upload"/></svg>
+              <strong>Suelta archivos o carpetas aquí</strong>
+              <span>Streaming directo sin cargar proyectos enteros como JSON en memoria</span>
             </div>
-            <div id="projectAttachment" hidden>
-              <label id="projectUpload">
-                <input type="file" id="projectFiles" class="reader" aria-label="Elegir carpeta de proyecto" webkitdirectory multiple>
-                <svg aria-hidden="true"><use href="#i-upload"/></svg>
-                <span><strong id="projectName">Añadir carpeta de proyecto</strong><span id="projectInfo">Texto UTF-8 · hasta 500 archivos y 5 MiB</span></span>
-              </label>
+
+            <textarea id="message" aria-label="Descripción de la tarea" aria-describedby="hint" rows="3" required maxlength="12000" placeholder="Ej. Crea una API REST con pruebas, analiza archivos adjuntos, genera un reporte verificable o transcribe una grabación…"></textarea>
+
+            <div id="attachmentTray" class="attachmentTray" hidden>
+              <div class="trayHeader">
+                <strong id="attachmentSummary">0 adjuntos</strong>
+                <button type="button" id="clearAttachments" class="textBtn">Quitar todos</button>
+              </div>
+              <div id="attachmentList" class="attachmentList"></div>
             </div>
-            <textarea id="message" aria-label="Descripción de la tarea" aria-describedby="hint" rows="3" required maxlength="12000" placeholder="Describe la tarea o el resultado que necesitas…"></textarea>
-            <div class="toolbar">
-              <label id="modelControl">
-                <span class="reader">Modelo preferido</span>
-                <select id="preferencia" name="preferencia" aria-label="Modelo preferido"><option value="">Modelo automático</option></select>
-              </label>
-              <span id="imageEngine" hidden>Codex</span>
-              <span id="count" hidden></span>
-              <button id="send" class="action" type="submit" disabled>Enviar <svg aria-hidden="true"><use href="#i-up"/></svg></button>
+
+            <div class="composerBar">
+              <div class="attachActions">
+                <label class="chipBtn" title="Adjuntar archivos (código, PDF, XLSX, CSV, ZIP, PNG, WAV, MP3, MP4…)">
+                  <input type="file" id="universalFiles" class="reader" multiple>
+                  <svg aria-hidden="true"><use href="#i-upload"/></svg><span>Adjuntar archivos</span>
+                </label>
+                <label class="chipBtn" title="Adjuntar carpeta completa de proyecto">
+                  <input type="file" id="projectFiles" class="reader" webkitdirectory multiple>
+                  <svg aria-hidden="true"><use href="#i-folder"/></svg><span>Carpeta</span>
+                </label>
+                <span id="autoLaneBadge" class="lanePill"><svg aria-hidden="true"><use href="#i-cloud"/></svg><span id="autoLaneText">Carril automático · Google Cloud</span></span>
+              </div>
+
+              <div class="submitActions">
+                <span id="count" class="meta" hidden></span>
+                <button id="send" class="action" type="submit" disabled>Ejecutar <svg aria-hidden="true"><use href="#i-up"/></svg></button>
+              </div>
             </div>
+
+            <details id="advancedOptions" class="advancedDrawer">
+              <summary>Opciones avanzadas de modelo y carril Cloud</summary>
+              <div class="advancedGrid">
+                <label>
+                  <span>Modelo preferido (Ultra 20x / Reserva)</span>
+                  <select id="preferencia" name="preferencia" aria-label="Modelo preferido">
+                    <option value="">Selección automática multi-familia (Gemini 4 + Claude 5.5)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Tipo de flujo</span>
+                  <select id="modoSelect" name="modo" aria-label="Tipo de flujo">
+                    <option value="auto" selected>Automático (detección por intención y adjuntos)</option>
+                    <option value="texto">Proyecto / Código / Documentos verificados</option>
+                    <option value="ejecutar">Ejecución directa Python en Sandbox Cloud</option>
+                    <option value="imagen">Imagen PNG + Revisión Visual (Vertex AI)</option>
+                    <option value="audio">Audio DSP + Transcripción (FFmpeg + Gemini Audio)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Carril de cómputo aislado</span>
+                  <select id="carrilSelect" name="carril" aria-label="Carril Cloud">
+                    <option value="auto" selected>Automático (Vertex / Cloud Run / Colab GPU)</option>
+                    <option value="cloud_run_job">Cloud Run Jobs Políglota (UID 65534, sin IAM)</option>
+                    <option value="vertex_sandbox">Vertex AI Code Execution Sandbox</option>
+                    <option value="colab_mcp">Google Colab MCP (NVIDIA L4 / A100 / TPU)</option>
+                  </select>
+                </label>
+              </div>
+            </details>
           </form>
-          <p id="formError" role="alert" hidden></p>
+
+          <p id="formError" class="notice" role="alert" hidden></p>
+
           <div id="hint" aria-live="polite">
             <svg aria-hidden="true"><use href="#i-shield"/></svg>
-            <div><span id="modeHelp"></span> <span id="capInfo"></span></div>
+            <div><span id="modeHelp">Frontera cero-credenciales: ningún modelo recibe llaves de GCP, base de datos ni acceso al host.</span> <span id="capInfo"></span></div>
           </div>
+
           <div id="examples" aria-label="Ejemplos de tareas">
-            <button data-mode="imagen" data-prompt="Crea una ilustración panorámica de las montañas de Oaxaca al amanecer, con magueyes en primer plano y una paleta de tonos tierra. Sin texto.">
-              <svg aria-hidden="true"><use href="#i-image"/></svg><strong>Crear una imagen</strong><span>Amanecer en la sierra de Oaxaca</span>
+            <button type="button" data-mode="auto" data-prompt="Crea un módulo Python finanzas.py con funciones para tasa interna de retorno y amortización francesa, junto con test_finanzas.py usando unittest para validar casos borde.">
+              <svg aria-hidden="true"><use href="#i-code"/></svg><strong>Proyecto con pruebas Cloud Run</strong><span>Módulo financiero + verificación independiente</span>
             </button>
-            <button data-mode="audio" data-prompt="Transcribe la grabación y resume los acuerdos, las personas responsables y las fechas que se mencionan.">
-              <svg aria-hidden="true"><use href="#i-audio"/></svg><strong>Analizar un audio</strong><span>Transcripción y acuerdos de una reunión</span>
+            <button type="button" data-mode="ejecutar" data-prompt="Escribe y ejecuta en Python una simulación Monte Carlo de 50,000 trayectorias para estimar pi y el percentil 95 de una cartera anualizada; imprime métricas resumidas.">
+              <svg aria-hidden="true"><use href="#i-terminal"/></svg><strong>Cálculo en Sandbox Cloud</strong><span>Simulación numérica aislada con salida verificada</span>
             </button>
-            <button data-mode="ejecutar" data-prompt="Escribe y ejecuta un programa de Python que calcule el promedio y la mediana de 18, 27, 31, 22 y 42. Imprime ambos resultados con dos decimales.">
-              <svg aria-hidden="true"><use href="#i-code"/></svg><strong>Ejecutar Python</strong><span>Calcular el promedio y la mediana</span>
+            <button type="button" data-mode="imagen" data-prompt="Crea una ilustración panorámica de las montañas de Oaxaca al amanecer, con magueyes en primer plano y paleta de tonos tierra cálidos. Sin texto.">
+              <svg aria-hidden="true"><use href="#i-image"/></svg><strong>Generar imagen (Vertex AI)</strong><span>Imagen PNG + revisor visual independiente</span>
             </button>
-            <button data-mode="texto" hidden data-prompt="Crea un archivo de texto en español con los patrones de diseño de agentes de IA. Para cada patrón incluye cuándo usarlo y un ejemplo práctico.">
-              <svg aria-hidden="true"><use href="#i-file"/></svg><strong>Redactar una guía</strong><span>Patrones de agentes de IA en un archivo TXT</span>
+            <button type="button" data-mode="texto" data-prompt="Crea un único archivo index.html con CSS y JavaScript integrados para gestionar inventario con búsqueda instantánea, exportación CSV y resumen de costos.">
+              <svg aria-hidden="true"><use href="#i-file"/></svg><strong>Aplicación web autocontenida</strong><span>HTML/CSS/JS listo para usar</span>
             </button>
-            <button data-mode="texto" hidden data-prompt="Crea un único archivo index.html con CSS y JavaScript integrados para registrar gastos por categoría, calcular el total y guardar los datos en el navegador.">
-              <svg aria-hidden="true"><use href="#i-code"/></svg><strong>Crear una página</strong><span>Control de gastos en un solo archivo HTML</span>
+            <button type="button" data-mode="texto" data-prompt="Genera una plantilla CSV de control de hitos de ingeniería con columnas id, entregable, responsable, riesgo, estado, fecha_compromiso y 5 filas realistas.">
+              <svg aria-hidden="true"><use href="#i-sheet"/></svg><strong>Tabla estructurada CSV</strong><span>Esquema uniforme validado por inspector G2</span>
             </button>
-            <button data-mode="texto" hidden data-prompt="Genera una plantilla CSV para dar seguimiento a proyectos. Incluye nombre, responsable, estado, fecha límite y tres filas de ejemplo.">
-              <svg aria-hidden="true"><use href="#i-sheet"/></svg><strong>Preparar una tabla</strong><span>Seguimiento de proyectos en formato CSV</span>
+            <button type="button" data-mode="audio" data-prompt="Transcribe la grabación adjunta y resume los acuerdos, responsables y fechas mencionadas citando marcas de tiempo.">
+              <svg aria-hidden="true"><use href="#i-audio"/></svg><strong>Analizar grabación de audio</strong><span>Métricas DSP + transcripción automática</span>
             </button>
           </div>
         </section>
 
-        <section id="detail" hidden aria-label="Detalle de tarea">
-          <div class="sectionTop"><span class="pill" id="taskMode" hidden></span><h1>Tu solicitud</h1><time id="when"></time></div>
-          <a class="origin" id="origin" hidden>Ver intento anterior</a>
-          <div id="request" hidden></div>
-          <div id="messages" class="messages" aria-label="Conversación"></div>
-          <div class="sectionTop">
-            <h2 class="response"><svg aria-hidden="true"><use href="#i-logo"/></svg>OR27</h2>
-            <span id="status" class="pill" role="status"></span>
+        <section id="detail" hidden aria-label="Workspace de ejecución en vivo">
+          <div id="telemetryStrip" class="telemetryStrip" aria-label="Telemetría fija Cloud e IA">
+            <div class="teleItem"><span class="teleLabel">Modelo activo</span><strong id="teleModel">—</strong></div>
+            <div class="teleItem"><span class="teleLabel">Carril Cloud</span><strong id="teleLane">Google Cloud</strong></div>
+            <div class="teleItem"><span class="teleLabel">Persistencia</span><strong id="teleStorage">Cloud SQL + GCS</strong></div>
+            <div class="teleItem"><span class="teleLabel">FinOps / Cuota</span><strong id="teleQuota">Ultra 20x · Protegido</strong></div>
           </div>
-          <p id="stage" aria-live="polite"></p>
+
+          <div class="sectionTop detailHeader">
+            <div class="detailMetaLeft">
+              <span class="pill" id="taskMode">Auto</span>
+              <time id="when"></time>
+              <a class="origin" id="origin" hidden>Ver intento anterior</a>
+            </div>
+            <div class="detailMetaRight">
+              <span id="liveTimer" class="timerBadge" hidden>00:00</span>
+              <span id="status" class="pill" role="status"></span>
+              <button type="button" class="dangerBtn" id="cancelBtn" hidden><svg aria-hidden="true"><use href="#i-stop"/></svg>Cancelar</button>
+            </div>
+          </div>
+
+          <div id="liveProgressCard" class="panel progressPanel">
+            <div class="progressTop">
+              <div class="response"><svg aria-hidden="true"><use href="#i-logo"/></svg><span id="stage" aria-live="polite">Preparando…</span></div>
+              <span id="sandboxSubstate" class="pill" hidden></span>
+            </div>
+            <ol id="pipelineStepper" class="pipelineStepper" aria-label="Etapas de ejecución">
+              <li data-step="queue">Encolado</li>
+              <li data-step="plan">G0 · Plan DAG</li>
+              <li data-step="sandbox">Sandbox Cloud</li>
+              <li data-step="exec">Ejecución</li>
+              <li data-step="verify">Verificación G2</li>
+              <li data-step="done">Entregado</li>
+            </ol>
+            <div id="signalsTray" class="signalsTray" hidden aria-label="Señales diagnósticas"></div>
+            <div id="gatesTray" class="gatesTray" hidden aria-label="Compuertas de aprobación humana"></div>
+          </div>
+
           <p id="error" class="notice" hidden></p>
+
           <div class="actions">
-            <button class="action" id="resume" hidden>Reanudar</button>
-            <button class="outline" id="retry" hidden>Nuevo intento</button>
-            <button class="outline" id="edit" hidden>Editar en una tarea nueva</button>
+            <button class="action" id="resume" type="button" hidden>Reanudar tarea</button>
+            <button class="outline" id="retry" type="button" hidden>Nuevo intento</button>
+            <button class="outline" id="edit" type="button" hidden>Duplicar / Editar</button>
           </div>
+
+          <div id="request" class="userBubble" hidden></div>
+          <div id="messages" class="messages" aria-label="Conversación por turnos"></div>
+
+          <div class="workspaceTabs" role="tablist" aria-label="Consola unificada del workspace">
+            <button type="button" role="tab" class="wsTab active" data-tab="timeline" aria-selected="true">Timeline y Revisión</button>
+            <button type="button" role="tab" class="wsTab" data-tab="logs" aria-selected="false">Logs Cloud <span id="logBadge" class="tabCount" hidden>0</span></button>
+            <button type="button" role="tab" class="wsTab" data-tab="files" aria-selected="false">Archivos, Artefactos y Diffs <span id="fileBadge" class="tabCount" hidden>0</span></button>
+            <button type="button" role="tab" class="wsTab" data-tab="tests" aria-selected="false">Pruebas y Verificación <span id="testBadge" class="tabCount" hidden>0</span></button>
+          </div>
+
+          <div id="tab-timeline" class="tabPane">
+            <section id="plan" class="panel" hidden>
+              <div class="sectionTop"><h2>Plan de ejecución (DAG)</h2><span id="progress" class="meta"></span></div>
+              <div id="steps"></div>
+              <details id="criteria" hidden>
+                <summary>Criterios contractuales de aceptación</summary>
+                <ul id="criteriaList"></ul>
+              </details>
+            </section>
+
+            <section id="reviewCard" class="panel" hidden>
+              <div class="sectionTop"><h2>Revisión adversarial independiente y Compuerta G2</h2><span id="verdict" class="pill"></span></div>
+              <p class="meta" id="reviewedBy"></p>
+              <div id="review" tabindex="0" aria-label="Dictamen de la revisión"></div>
+              <details id="previous" hidden>
+                <summary>Revisión de ronda previa</summary>
+                <p id="previousText"></p>
+              </details>
+            </section>
+
+            <section id="audioCard" class="panel" hidden>
+              <div class="sectionTop"><h2>Análisis DSP y Transcripción de Audio</h2><span id="audioLength" class="meta"></span></div>
+              <p id="audioState" class="meta"></p>
+              <div id="analysisText" tabindex="0" hidden></div>
+              <details id="transcriptPanel" hidden><summary>Transcripción con marcas de tiempo</summary><div id="transcript" tabindex="0"></div></details>
+            </section>
+
+            <section id="outputCard" class="panel" hidden>
+              <div class="sectionTop"><h2>Salida verificada del Sandbox</h2><span id="runtime" class="meta"></span></div>
+              <pre id="output" tabindex="0" aria-label="Salida de ejecución"></pre>
+            </section>
+
+            <details id="eventsCard" class="panel" hidden>
+              <summary>Registro auditable de llamadas a modelos <span id="eventCount"></span></summary>
+              <div id="events"></div>
+            </details>
+          </div>
+
+          <div id="tab-logs" class="tabPane" hidden>
+            <section class="panel consolePanel">
+              <div class="consoleToolbar">
+                <div class="consoleFilters">
+                  <button type="button" class="filterChip active" data-stream="all">Todos</button>
+                  <button type="button" class="filterChip" data-stream="sandbox">Cloud Run / Vertex / Colab</button>
+                  <button type="button" class="filterChip" data-stream="model">Modelos y Eventos</button>
+                </div>
+                <div class="consoleControls">
+                  <label class="autoScrollLabel"><input type="checkbox" id="autoScrollLogs" checked> Auto-scroll</label>
+                  <button type="button" id="copyLogsBtn" class="outline smallBtn">Copiar</button>
+                </div>
+              </div>
+              <pre id="cloudConsole" class="cloudConsole" tabindex="0" aria-live="off">Esperando eventos en tiempo real desde Google Cloud y el bus OR27Event…</pre>
+            </section>
+          </div>
+
+          <div id="tab-files" class="tabPane" hidden>
+            <section id="filesCard" class="panel">
+              <div class="sectionTop">
+                <div>
+                  <h2 id="filesTitle">Archivos y Artefactos</h2>
+                  <p id="draft" class="meta" hidden>Estos archivos aún no cuentan con veredicto APROBADO en G2.</p>
+                </div>
+                <div class="driveActions">
+                  <button type="button" id="archiveAllDriveBtn" class="outline smallBtn" hidden><svg aria-hidden="true"><use href="#i-cloud"/></svg>Guardar paquete en Drive 30 TB / Bóveda</button>
+                </div>
+              </div>
+              <p id="driveFeedback" class="driveNotice" hidden></p>
+              <img id="preview" hidden alt="Vista previa de la imagen generada">
+              <p id="previewError" class="meta" hidden>No se pudo cargar la vista previa.</p>
+              <div id="files"></div>
+              <div id="inlineFilePreviewWrap" class="inlinePreviewWrap" hidden>
+                <div class="sectionTop"><strong id="inlinePreviewTitle">Vista previa</strong><button type="button" id="closeInlinePreview" class="textBtn">Cerrar</button></div>
+                <pre id="inlineFilePreview" class="inlinePreview"></pre>
+              </div>
+            </section>
+
+            <section id="diffCard" class="panel" hidden>
+              <div class="sectionTop">
+                <h2><svg aria-hidden="true"><use href="#i-diff"/></svg> Comparador de Diffs entre Turnos</h2>
+                <div class="diffControls">
+                  <select id="diffFileSelect" aria-label="Archivo a comparar"></select>
+                  <select id="diffBaseTurn" aria-label="Turno base"></select>
+                  <select id="diffTargetTurn" aria-label="Turno destino"></select>
+                  <button type="button" id="runDiffBtn" class="outline smallBtn">Comparar</button>
+                </div>
+              </div>
+              <pre id="diffOutput" class="diffOutput">Selecciona un archivo y dos turnos para inspeccionar los cambios línea por línea.</pre>
+            </section>
+
+            <details id="versionsCard" class="panel" hidden>
+              <summary>Instantáneas inmutables por turno <span id="versionCount"></span></summary>
+              <div id="versions"></div>
+              <div id="versionFiles"></div>
+            </details>
+          </div>
+
+          <div id="tab-tests" class="tabPane" hidden>
+            <section id="testsCard" class="panel">
+              <div class="sectionTop"><h2>Suites ejecutadas e inspectores G2</h2><span id="testsSummary" class="meta"></span></div>
+              <div id="tests"></div>
+            </section>
+          </div>
+
           <form id="chatForm" class="chatForm">
-            <label for="chatMessage">Continuar esta tarea</label>
-            <textarea id="chatMessage" rows="2" maxlength="12000" placeholder="Pide una corrección, ampliación o nueva prueba dentro del mismo chat…"></textarea>
+            <label for="chatMessage">Continuar en este espacio de trabajo (siguiente turno)</label>
+            <textarea id="chatMessage" rows="2" maxlength="12000" placeholder="Pide una iteración, nueva funcionalidad, corrección o prueba adicional sobre los artefactos actuales…"></textarea>
             <div class="toolbar">
               <span id="memoryInfo" class="meta"></span>
-              <button id="chatSend" class="action" type="submit" disabled>Enviar al mismo chat <svg aria-hidden="true"><use href="#i-up"/></svg></button>
+              <button id="chatSend" class="action" type="submit" disabled>Enviar turno <svg aria-hidden="true"><use href="#i-up"/></svg></button>
             </div>
             <p id="chatError" role="alert" hidden></p>
           </form>
-          <section id="audioCard" class="panel" hidden>
-            <div class="sectionTop"><h2>Audio</h2><span id="audioLength" class="meta"></span></div>
-            <p id="audioState" class="meta"></p>
-            <div id="analysisText" tabindex="0" hidden></div>
-            <details id="transcriptPanel" hidden><summary>Transcripción</summary><div id="transcript" tabindex="0"></div></details>
-          </section>
-          <section id="outputCard" class="panel" hidden>
-            <div class="sectionTop"><h2>Salida de Python</h2><span id="runtime" class="meta"></span></div>
-            <pre id="output" tabindex="0" aria-label="Salida de Python"></pre>
-          </section>
-          <section id="testsCard" class="panel" hidden>
-            <div class="sectionTop"><h2>Pruebas del proyecto</h2><span id="testsSummary" class="meta"></span></div>
-            <div id="tests"></div>
-          </section>
-          <section id="plan" class="panel" hidden>
-            <div class="sectionTop"><h2>Plan de trabajo</h2><span id="progress"></span></div>
-            <div id="steps"></div>
-            <details id="criteria" hidden>
-              <summary>Criterios de entrega</summary>
-              <ul id="criteriaList"></ul>
-            </details>
-          </section>
-          <section id="filesCard" class="panel" hidden>
-            <h2 id="filesTitle">Archivos</h2>
-            <p id="draft">Estos archivos aún no tienen la aprobación del revisor.</p>
-            <img id="preview" hidden alt="Vista previa de la imagen generada">
-            <p id="previewError" class="meta" hidden>No se pudo cargar la vista previa.</p>
-            <div id="files"></div>
-          </section>
-          <details id="versionsCard" class="panel" hidden>
-            <summary>Versiones por turno <span id="versionCount"></span></summary>
-            <div id="versions"></div>
-            <div id="versionFiles"></div>
-          </details>
-          <section id="reviewCard" class="panel" hidden>
-            <div class="sectionTop"><h2>Revisión independiente</h2><span id="verdict" class="pill"></span></div>
-            <p class="meta" id="reviewedBy"></p>
-            <div id="review" tabindex="0" aria-label="Dictamen de la revisión"></div>
-            <details id="previous" hidden>
-              <summary>Primera revisión</summary>
-              <p id="previousText"></p>
-            </details>
-          </section>
-          <details id="eventsCard" class="panel" hidden>
-            <summary>Actividad de modelos <span id="eventCount"></span></summary>
-            <div id="events"></div>
-          </details>
         </section>
 
         <section id="catalog" hidden aria-labelledby="inventoryTitle">
-          <h1 id="inventoryTitle">Inventario de IA</h1>
+          <h1 id="inventoryTitle">Inventario de IA · Google AI Ultra 20x y Reservas</h1>
           <p id="inventorySummary"></p>
           <div class="filters">
-            <label><svg aria-hidden="true"><use href="#i-search"/></svg><input id="search" type="search" placeholder="Buscar CLI, modelo o capacidad" aria-label="Buscar CLI, modelo o capacidad"></label>
+            <label><svg aria-hidden="true"><use href="#i-search"/></svg><input id="search" type="search" placeholder="Buscar CLI, familia (Gemini 4, Claude 5.5) o capacidad" aria-label="Buscar CLI, modelo o capacidad"></label>
             <select id="availability" aria-label="Filtrar por disponibilidad">
               <option value="">Todos los estados</option>
-              <option value="active">Activos</option>
+              <option value="active">Activos en selección</option>
               <option value="reserve">En reserva</option>
               <option value="other">Fuera de selección</option>
             </select>

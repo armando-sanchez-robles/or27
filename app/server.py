@@ -1,26 +1,48 @@
+import asyncio
+from contextlib import asynccontextmanager
 import copy
 import hashlib
+import hmac
 import json
-import re
-import uuid
-import unicodedata
-import threading
+import os
 from pathlib import Path
+import re
+import secrets
+import threading
 from typing import Literal
-from contextlib import asynccontextmanager
+import unicodedata
+import uuid
+import zipfile
 
-from fastapi import FastAPI, HTTPException, Request, Form, File, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import estado as db
-from . import audio, cola, ejecucion, eventos, imagen, memoria
+from . import artefactos, audio, cola, ejecucion, estado as db, eventos, gcp_ejecucion, gcp_storage, imagen, memoria
+from .almacen import backend_activo
 from .contratos import destino, ruta_valida
 from .motor import ejecutar
 from .proveedores import CATALOGO, RUTAS, Fallo
 
 lock = threading.Lock()
+CSRF_COOKIE = "or27_csrf"
+CSRF_HEADER = "x-or27-token"
+_SESSION_CSRF = secrets.token_urlsafe(32)
+
+
+def token_csrf_actual() -> str:
+    return _SESSION_CSRF
+
+
+def _es_contexto_navegador(request: Request) -> bool:
+    if (os.getenv("OR27_REQUIRE_CSRF") or "") == "1":
+        return True
+    return any(h in request.headers for h in ("sec-fetch-site", "origin", "cookie")) or ("token" in request.query_params)
+
+
+def _token_valido(recibido: str | None) -> bool:
+    return bool(recibido) and hmac.compare_digest(str(recibido), _SESSION_CSRF)
 
 
 @asynccontextmanager
@@ -32,28 +54,58 @@ async def lifespan(app):
     despachador.iniciar()
     try:
         app.state.despachador = despachador
+        app.state.csrf_token = _SESSION_CSRF
         yield
     finally:
         despachador.detener()
 
 
-app = FastAPI(title="OR27", version="4.0", lifespan=lifespan)
+app = FastAPI(title="OR27", version="4.1", lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 
 
 @app.middleware("http")
 async def local(request: Request, call_next):
+    sec_site = (request.headers.get("sec-fetch-site") or "").strip().casefold()
+    if sec_site and sec_site not in ("same-origin", "none"):
+        return JSONResponse({"detail": "Petición cross-site bloqueada por seguridad local de OR27."}, status_code=403)
+
+    es_mutacion = request.method in ("POST", "PUT", "DELETE", "PATCH")
+    es_stream = request.url.path.endswith("/stream")
     origin = request.headers.get("origin")
-    if request.method == "POST" and origin and origin != str(request.base_url).rstrip("/"):
+    if es_mutacion and origin and origin != str(request.base_url).rstrip("/"):
         return JSONResponse({"detail": "Usa la página local de OR27."}, status_code=403)
+
+    if es_mutacion and _es_contexto_navegador(request):
+        tok_hdr = request.headers.get(CSRF_HEADER)
+        if not _token_valido(tok_hdr):
+            return JSONResponse({"detail": "Falta o es inválido el token anti-CSRF X-OR27-Token."}, status_code=403)
+
+    if es_stream and _es_contexto_navegador(request):
+        tok = (
+            request.headers.get(CSRF_HEADER)
+            or request.cookies.get(CSRF_COOKIE)
+            or request.query_params.get("token")
+        )
+        if not _token_valido(tok):
+            return JSONResponse({"detail": "Stream SSE requiere sesión local autenticada (CSRF)."}, status_code=403)
+
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
+    if request.url.path in ("/", "/api/sesion", "/api/capacidades"):
+        response.set_cookie(
+            CSRF_COOKIE,
+            _SESSION_CSRF,
+            httponly=True,
+            samesite="strict",
+            path="/",
+        )
     return response
 
 
 class ArchivoProyecto(BaseModel):
-    ruta: str = Field(min_length=1, max_length=150)
+    ruta: str = Field(min_length=1, max_length=180)
     contenido: str = Field(max_length=2000000)
 
 
@@ -64,13 +116,33 @@ class Solicitud(BaseModel):
     archivos: list[ArchivoProyecto] = Field(default_factory=list, max_length=500)
 
 
+class ResolucionGate(BaseModel):
+    decision: Literal["aprobar", "rechazar"]
+    comentario: str = Field(default="", max_length=1000)
+
+
+class SolicitudDrive(BaseModel):
+    ruta: str = Field(default="", max_length=180)
+    carpeta_id: str = Field(default="", max_length=128)
+    convertir_workspace: bool = False
+
+
 def validar_solicitud(mensaje, preferencia):
-    mensaje = mensaje.strip()
+    mensaje = (mensaje or "").strip()
     if not 3 <= len(mensaje) <= 12000 or "\0" in mensaje:
         raise HTTPException(400, "Describe la tarea en 3 a 12 000 caracteres.")
     if preferencia and (preferencia not in RUTAS or not RUTAS[preferencia].binario):
         raise HTTPException(400, "El perfil elegido no está disponible.")
     return mensaje
+
+
+def _ruta_excluida_seguridad(nombre: str) -> bool:
+    partes = nombre.split("/")
+    return (
+        any(p in (".git", ".venv", "node_modules", "__pycache__") for p in partes)
+        or partes[-1].lower() in (".env", "id_rsa", "id_ed25519")
+        or partes[-1].lower().endswith((".pem", ".key", ".dpapi"))
+    )
 
 
 def archivos_proyecto(items):
@@ -82,10 +154,7 @@ def archivos_proyecto(items):
             ruta_valida(nombre)
         except Fallo as exc:
             raise HTTPException(400, str(exc)) from exc
-        partes = nombre.split("/")
-        if (any(p in (".git", ".venv", "node_modules", "__pycache__") for p in partes)
-                or partes[-1].lower() in (".env", "id_rsa", "id_ed25519")
-                or partes[-1].lower().endswith((".pem", ".key"))):
+        if _ruta_excluida_seguridad(nombre):
             raise HTTPException(400, "El proyecto contiene una ruta excluida por seguridad o tamaño.")
         clave = nombre.casefold()
         if clave in archivos:
@@ -144,17 +213,59 @@ def detectar(mensaje):
     texto = "".join(c for c in unicodedata.normalize("NFD", mensaje.lower().strip()) if not unicodedata.combining(c))
     if re.search(r"\b(?:no|sin)\s+(?:(?:lo|la|quiero|que|llegar|a|debes|vayas)\s+)*(?:ejecut|corr)", texto):
         return "texto"
-    if re.match(r"^(?:por favor[\s,]+)?(?:genera|crea|dibuja|ilustra|disena|haz|produce|pinta)(?:me)?\s+(?:(?:un|una|el|la)\s+)?(?:imagen|ilustracion|foto|logo|dibujo|retrato|cartel|poster)\b", texto):
+    if re.match(
+        r"^(?:por favor[\s,]+)?(?:genera|crea|dibuja|ilustra|disena|haz|produce|pinta)(?:me)?\s+"
+        r"(?:(?:un|una|el|la)\s+)?(?:imagen|ilustracion|foto|logo|dibujo|retrato|cartel|poster)\b",
+        texto,
+    ):
         return "imagen"
     if re.search(r"\b(?:ejecuta|ejecutalo|ejecutame|corre)\b", texto) and re.search(
-            r"\b(?:python|script|programa|codigo)\b", texto):
+        r"\b(?:python|script|programa|codigo)\b", texto
+    ):
         return "ejecutar"
     return "texto"
 
 
+def _resumen_cloud_y_telemetria() -> dict:
+    gcp_disp = gcp_ejecucion.disponible()
+    perfiles_activos = [r for r in RUTAS.values() if r.binario and r.prioridad]
+    familias = sorted({r.familia for r in perfiles_activos})
+    drive_oauth = False
+    try:
+        if os.name == "nt" and os.getenv("LOCALAPPDATA"):
+            drive_oauth = (Path(os.environ["LOCALAPPDATA"]) / "OR27" / "seguridad" / "gcp-drive-oauth.dpapi").is_file()
+    except OSError:
+        drive_oauth = False
+    return {
+        "db_backend": backend_activo(),
+        "gcp": gcp_disp,
+        "colab_mcp": gcp_ejecucion.colab_configurado(),
+        "drive_30tb": {
+            "disponible": bool(drive_oauth or os.getenv("OR27_DRIVE_FOLDER_ID") or gcp_disp.get("disponible")),
+            "oauth_vinculado": drive_oauth,
+            "carpeta_configurada": bool(os.getenv("OR27_DRIVE_FOLDER_ID")),
+        },
+        "perfiles_activos": len(perfiles_activos),
+        "familias_activas": familias,
+        "ultra_20x_activo": any(r.cli == "agy" for r in perfiles_activos),
+        "presupuesto_gcp": "Protección activa (1,800 MXN créditos / 20 MXN tarjeta neta)",
+    }
+
+
+@app.get("/api/sesion")
+def sesion():
+    return {"csrf_token": _SESSION_CSRF, "telemetria": _resumen_cloud_y_telemetria()}
+
+
 @app.get("/api/capacidades")
 def capacidades():
-    return dict(imagen=imagen.disponible(), audio=audio.disponible(), ejecutar=ejecucion.disponible())
+    return dict(
+        imagen=imagen.disponible(),
+        audio=audio.disponible(),
+        ejecutar=ejecucion.disponible(),
+        csrf_token=_SESSION_CSRF,
+        cloud=_resumen_cloud_y_telemetria(),
+    )
 
 
 def tarea(tid):
@@ -184,9 +295,11 @@ def inventario():
             m["reserva"] = bool(ruta and ruta.binario and not ruta.prioridad)
             if ruta and not ruta.binario:
                 m["estado"] = "No se detectó el ejecutable con la versión inventariada al arrancar."
-            m["historial"] = historial.get((ruta.clave, ruta.version) if ruta else None,
-                                            {"intentos": 0, "aprobados": 0, "errores": 0})
-    return {"fecha": "2026-12-13", "interfaces": interfaces}
+            m["historial"] = historial.get(
+                (ruta.clave, ruta.version) if ruta else None,
+                {"intentos": 0, "aprobados": 0, "errores": 0},
+            )
+    return {"fecha": "2026-12-21", "interfaces": interfaces}
 
 
 @app.get("/api/fichas/{ficha}")
@@ -217,13 +330,22 @@ def crear(body: Solicitud):
         raise HTTPException(400, "Adjunta un archivo en el modo Audio.")
     if archivos and modo != "texto":
         raise HTTPException(400, "Los proyectos de archivos usan el modo Texto.")
-    return encolar(db.crear(mensaje, modo=modo, preferencia=body.preferencia if modo != "imagen" else "",
-                            archivos=archivos))
+    return encolar(
+        db.crear(
+            mensaje,
+            modo=modo,
+            preferencia=body.preferencia if modo != "imagen" else "",
+            archivos=archivos,
+        )
+    )
 
 
 @app.post("/api/audio")
-def subir_audio(archivo: UploadFile = File(...), mensaje: str = Form("Analiza el audio adjunto."),
-                preferencia: str = Form("")):
+def subir_audio(
+    archivo: UploadFile = File(...),
+    mensaje: str = Form("Analiza el audio adjunto."),
+    preferencia: str = Form(""),
+):
     mensaje = validar_solicitud(mensaje, preferencia)
     ext = Path(archivo.filename or "").suffix.lower()
     if ext not in audio.EXTENSIONES:
@@ -236,6 +358,114 @@ def subir_audio(archivo: UploadFile = File(...), mensaje: str = Form("Analiza el
     return encolar(db.crear(mensaje, modo="audio", preferencia=preferencia, adjunto=(ext, contenido)))
 
 
+def _leer_upload_streaming(upload: UploadFile, max_bytes: int) -> bytes:
+    trozos: list[bytes] = []
+    total = 0
+    while True:
+        chunk = upload.file.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(413, f"El adjunto {upload.filename!r} excede el límite permitido.")
+        trozos.append(chunk)
+    return b"".join(trozos)
+
+
+@app.post("/api/tareas/universal")
+def crear_universal(
+    mensaje: str = Form(...),
+    preferencia: str = Form(""),
+    modo: str = Form("auto"),
+    carril: str = Form("auto"),
+    rutas_relativas: str = Form("[]"),
+    archivos: list[UploadFile] = File(default=[]),
+):
+    """Componedor universal en streaming multipart/form-data (código, documentos, tablas, ZIP, imágenes, audio/video)."""
+    mensaje = validar_solicitud(mensaje, preferencia)
+    if modo not in ("auto", "texto", "imagen", "audio", "ejecutar"):
+        raise HTTPException(400, "Modo de ejecución inválido.")
+    if carril not in ("auto", "cloud_run_job", "vertex_sandbox", "colab_mcp"):
+        raise HTTPException(400, "Carril Cloud inválido.")
+    try:
+        mapa_rutas = json.loads(rutas_relativas or "[]")
+        if not isinstance(mapa_rutas, list):
+            raise ValueError
+    except ValueError as exc:
+        raise HTTPException(400, "rutas_relativas debe ser una lista JSON válida.") from exc
+
+    if len(archivos) > artefactos.CUOTAS_ARTEFACTOS["max_archivos_input"]:
+        raise HTTPException(413, "Se superó el número máximo de archivos adjuntos (500).")
+
+    # Si hay un único archivo de audio y modo es auto o audio, usar tubería DSP + transcripción
+    if len(archivos) == 1:
+        ext_unico = Path(archivos[0].filename or "").suffix.lower()
+        if ext_unico in audio.EXTENSIONES and modo in ("auto", "audio"):
+            datos_audio = _leer_upload_streaming(archivos[0], audio.MAX_BYTES)
+            if not datos_audio:
+                raise HTTPException(400, "El archivo de audio adjunto está vacío.")
+            return encolar(db.crear(mensaje, modo="audio", preferencia=preferencia, adjunto=(ext_unico, datos_audio)))
+
+    archivos_texto: list[tuple[str, str]] = []
+    adjuntos_binarios: list[tuple[str, bytes]] = []
+    vistos: set[str] = set()
+    total_bytes = 0
+
+    for idx, up in enumerate(archivos):
+        rel = (mapa_rutas[idx] if idx < len(mapa_rutas) and isinstance(mapa_rutas[idx], str) else (up.filename or "")).replace("\\", "/").lstrip("/")
+        if _ruta_excluida_seguridad(rel):
+            continue
+        try:
+            artefactos.ruta_artefacto_valida(rel)
+        except artefactos.ErrorArtefacto as exc:
+            raise HTTPException(400, str(exc)) from exc
+        clave = rel.casefold()
+        if clave in vistos:
+            raise HTTPException(400, f"Ruta adjunta duplicada: {rel}")
+        vistos.add(clave)
+        raw = _leer_upload_streaming(up, artefactos.CUOTAS_ARTEFACTOS["max_bytes_por_artefacto"])
+        total_bytes += len(raw)
+        if total_bytes > artefactos.CUOTAS_ARTEFACTOS["max_bytes_input"]:
+            raise HTTPException(413, "El conjunto de adjuntos supera 100 MiB.")
+
+        es_texto_puro = False
+        try:
+            ruta_valida(rel)
+            texto_dec = raw.decode("utf-8")
+            if "\0" not in texto_dec and len(raw) <= 2 * 1024 * 1024:
+                es_texto_puro = True
+                archivos_texto.append((rel, texto_dec))
+        except (Fallo, UnicodeDecodeError):
+            es_texto_puro = False
+
+        if not es_texto_puro:
+            adjuntos_binarios.append((rel, raw))
+
+    modo_efectivo = modo
+    if modo_efectivo == "auto":
+        if archivos_texto or adjuntos_binarios:
+            modo_efectivo = "texto"
+        else:
+            modo_efectivo = detectar(mensaje)
+
+    if modo_efectivo == "audio":
+        raise HTTPException(400, "Adjunta una pista de audio compatible (WAV, MP3, M4A, FLAC, OGG, Opus o WebM).")
+
+    tid = db.crear(
+        mensaje,
+        modo=modo_efectivo,
+        preferencia=preferencia if modo_efectivo != "imagen" else "",
+        archivos=archivos_texto,
+        adjuntos_binarios=adjuntos_binarios,
+    )
+    if carril != "auto" or adjuntos_binarios:
+        t_creada = db.obtener(tid)
+        if carril != "auto":
+            t_creada["flujo"]["carril_preferido"] = carril
+        db.actualizar(t_creada)
+    return encolar(tid)
+
+
 def reanudable(t):
     return t["status"] in ("interrumpida", "error") and t["flujo"].get("version") in (2, 3, 4)
 
@@ -246,20 +476,39 @@ def detalle(tid: str):
     t["eventos"] = db.eventos_tarea(tid)
     t["reanudable"] = reanudable(t)
     t["mensajes"] = db.mensajes(tid)
-    t["snapshots"] = [{k: s[k] for k in ("turno", "status", "veredicto", "created")}
-                      for s in db.snapshots(tid)]
+    t["snapshots"] = [
+        {k: s[k] for k in ("turno", "status", "veredicto", "created")}
+        for s in db.snapshots(tid)
+    ]
     base = db.TASKS / tid / "resultado"
     if t["flujo"]:
         t["archivos"] = sorted(t["flujo"]["entregas"]) if t["status"] in ("completada", "rechazada", "incierta") else []
     else:
-        t["archivos"] = sorted(p.relative_to(base).as_posix() for p in base.rglob("*")
-                               if p.is_file() and p.resolve().is_relative_to(base.resolve()))
+        t["archivos"] = sorted(
+            p.relative_to(base).as_posix()
+            for p in base.rglob("*")
+            if p.is_file() and p.resolve().is_relative_to(base.resolve())
+        )
     return t
+
+
+def _destino_entrega_seguro(base: Path, path: str, es_entrega_registrada: bool) -> Path:
+    if es_entrega_registrada:
+        try:
+            artefactos.ruta_artefacto_valida(path)
+        except artefactos.ErrorArtefacto as exc:
+            raise HTTPException(404, "Ruta inválida.") from exc
+        resuelto = (base / path).resolve()
+        if base.is_symlink() or resuelto.is_symlink() or not resuelto.is_relative_to(base.resolve()):
+            raise HTTPException(404, "Ruta fuera del directorio de resultados.")
+        return resuelto
+    return destino(base, path)
 
 
 def archivo_revisado(tid, path):
     t = tarea(tid)
-    if t["flujo"] and (path not in t["flujo"]["entregas"] or t["status"] not in ("completada", "rechazada", "incierta")):
+    registrada = bool(t["flujo"] and path in t["flujo"]["entregas"])
+    if t["flujo"] and (not registrada or t["status"] not in ("completada", "rechazada", "incierta")):
         raise HTTPException(404, "Archivo no publicado.")
     try:
         base = db.TASKS / tid / "resultado"
@@ -268,7 +517,7 @@ def archivo_revisado(tid, path):
             if file.is_symlink() or base.is_symlink() or file.resolve().parent != base.resolve():
                 raise HTTPException(404, "Ruta inválida.")
         else:
-            file = destino(base, path)
+            file = _destino_entrega_seguro(base, path, registrada)
     except Fallo:
         raise HTTPException(404, "Ruta inválida.")
     if not file.is_file():
@@ -318,8 +567,13 @@ def continuar(tid: str, body: Solicitud):
             raise HTTPException(409, "Esta tarea antigua no tiene un flujo compatible con el chat.")
         mensaje = validar_solicitud(body.mensaje, body.preferencia)
         if t["flujo"].get("version") != 4:
-            t["flujo"].update(version=4, turno=1, turno_creado=t["created"],
-                              actual=t["request"], proyecto=uuid.uuid4().hex)
+            t["flujo"].update(
+                version=4,
+                turno=1,
+                turno_creado=t["created"],
+                actual=t["request"],
+                proyecto=uuid.uuid4().hex,
+            )
         t["flujo"]["preferencia"] = body.preferencia or t["flujo"].get("preferencia", "")
         db.nuevo_turno(t, mensaje)
         return encolar(tid)
@@ -333,10 +587,16 @@ def detalle_turno(tid: str, turno: int):
     except KeyError:
         raise HTTPException(404, "No se encontró el turno.")
     manifest = json.loads(snap["manifest"])
-    return {"turno": turno, "status": snap["status"], "veredicto": snap["veredicto"],
-            "review": snap["review"], "archivos": sorted(manifest.get("proyecto", {})),
-            "entregas": sorted(manifest.get("entregas", {})), "pruebas": manifest.get("pruebas", []),
-            "memoria": manifest.get("memoria", {})}
+    return {
+        "turno": turno,
+        "status": snap["status"],
+        "veredicto": snap["veredicto"],
+        "review": snap["review"],
+        "archivos": sorted(manifest.get("proyecto", {})),
+        "entregas": sorted(manifest.get("entregas", {})),
+        "pruebas": manifest.get("pruebas", []),
+        "memoria": manifest.get("memoria", {}),
+    }
 
 
 @app.get("/api/tareas/{tid}/turnos/{turno}/archivo/{path:path}")
@@ -356,7 +616,7 @@ def archivo_turno(tid: str, turno: int, path: str):
             base = db.TASKS / tid / "registros" / f"turno-{info['turno']}" / f"version-{info['version']}" / str(info["evento"])
         else:
             base = db.TASKS / tid / "registros" / f"version-{info['version']}" / str(info["evento"])
-        file = destino(base, path)
+        file = _destino_entrega_seguro(base, path, True)
     except (KeyError, Fallo):
         raise HTTPException(404, "Archivo de turno no encontrado.")
     if not file.is_file() or _sha256_archivo(file) != info["sha256"]:
@@ -372,6 +632,146 @@ def eventos_stream_historial(tid: str, after: int = 0, limit: int = 500):
     return eventos.BUS.historial(tid, desde_seq=after, limite=limit)
 
 
+def _formatear_sse(ev: dict) -> str:
+    seq = ev.get("seq", 0)
+    tipo = ev.get("event_type", "OR27_EVENT")
+    datos = json.dumps(ev, ensure_ascii=False)
+    return f"id: {seq}\nevent: {tipo}\ndata: {datos}\n\n"
+
+
+@app.get("/api/tareas/{tid}/stream")
+async def stream_eventos_sse(request: Request, tid: str, after: int = 0, once: int = 0):
+    """Stream SSE tipado estilo AG-UI con subscribe-before-replay y reconexión Last-Event-ID."""
+    t_inicial = tarea(tid)
+    last_id_hdr = (request.headers.get("last-event-id") or "").strip()
+    desde_seq = after
+    if last_id_hdr.lstrip("-").isdigit():
+        desde_seq = max(desde_seq, int(last_id_hdr))
+
+    async def _generador():
+        yield f": connected task={tid} after={desde_seq}\n\n"
+        if once:
+            for ev in eventos.BUS.historial(tid, desde_seq=desde_seq, limite=1000):
+                yield _formatear_sse(ev)
+            return
+
+        iterador = eventos.BUS.suscribir_con_replay(tid, desde_seq=desde_seq).__aiter__()
+        # Si la tarea ya estaba en estado terminal antes de suscribirse, emitir replay completo y cerrar limpio
+        ya_terminal = t_inicial["status"] not in ("pendiente", "ejecutando")
+        while True:
+            if await request.is_disconnected():
+                break
+            try:
+                timeout_s = 0.15 if ya_terminal else 15.0
+                ev = await asyncio.wait_for(iterador.__anext__(), timeout=timeout_s)
+                yield _formatear_sse(ev)
+                if ev.get("event_type") in ("RUN_FINISHED", "RUN_ERROR", "RUN_CANCELLED"):
+                    break
+                if ev.get("event_type") == "STATE_DELTA":
+                    st = (ev.get("payload") or {}).get("status", "")
+                    if st and st not in ("pendiente", "ejecutando"):
+                        ya_terminal = True
+            except asyncio.TimeoutError:
+                if ya_terminal:
+                    break
+                yield ": heartbeat\n\n"
+            except StopAsyncIteration:
+                break
+
+    return StreamingResponse(
+        _generador(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/tareas/{tid}/gates/{gate_id}")
+def resolver_gate(tid: str, gate_id: str, body: ResolucionGate):
+    with lock:
+        t = tarea(tid)
+        gates = t["flujo"].setdefault("gates_resueltos", {})
+        gates[gate_id] = {"decision": body.decision, "comentario": body.comentario}
+        db.actualizar(t)
+        ev = eventos.BUS.emitir(
+            tid,
+            "GATE_RESOLVED",
+            {"gate_id": gate_id, "decision": body.decision, "comentario": body.comentario},
+            turno=db.turno_actual(t),
+            actor="usuario",
+        )
+        return {"id": tid, "gate_id": gate_id, "decision": body.decision, "seq": ev["seq"]}
+
+
+@app.post("/api/tareas/{tid}/archivar-drive")
+def archivar_drive(tid: str, body: SolicitudDrive):
+    """Exporta un archivo aprobado (o el paquete ZIP completo de la tarea) a Google Drive 30 TB / GCS."""
+    t = tarea(tid)
+    if t["status"] not in ("completada", "rechazada", "incierta") or not t["flujo"].get("entregas"):
+        raise HTTPException(409, "La tarea aún no tiene archivos publicados para archivar.")
+
+    import tempfile
+    from . import seguridad_gcp
+
+    carpeta_id = body.carpeta_id.strip() or (os.getenv("OR27_DRIVE_FOLDER_ID") or "").strip()
+    with tempfile.TemporaryDirectory(prefix="or27-drive-exp-") as tmp:
+        tmp_dir = Path(tmp)
+        if body.ruta:
+            origen = archivo_revisado(tid, body.ruta)
+            nombre_remoto = f"OR27-{tid}-{Path(body.ruta).name}"
+        else:
+            origen = tmp_dir / f"OR27-{tid}-entrega.zip"
+            with zipfile.ZipFile(origen, "w", zipfile.ZIP_DEFLATED) as zf:
+                for rel in sorted(t["flujo"]["entregas"]):
+                    f_rev = archivo_revisado(tid, rel)
+                    zf.write(f_rev, arcname=rel)
+            nombre_remoto = origen.name
+
+        # Intentar credencial OAuth de usuario para Drive 30 TB personal; si no, archivar en bóveda GCS + Drive SA si hay carpeta compartida
+        ruta_oauth = (
+            Path(os.environ["LOCALAPPDATA"]) / "OR27" / "seguridad" / "gcp-drive-oauth.dpapi"
+            if os.name == "nt" and os.getenv("LOCALAPPDATA")
+            else None
+        )
+        resultado = {}
+        if ruta_oauth and ruta_oauth.is_file():
+            from google.auth.transport.requests import Request as AuthReq
+            from google.oauth2.credentials import Credentials
+
+            info_oauth = json.loads(seguridad_gcp.desproteger(ruta_oauth.read_bytes()).decode("utf-8"))
+            creds = Credentials.from_authorized_user_info(info_oauth)
+            if not creds.valid and creds.refresh_token:
+                creds.refresh(AuthReq())
+            res_drive = gcp_storage.archivar_en_drive_30tb(origen, nombre_remoto, creds, carpeta_id=carpeta_id)
+            resultado = {"destino": "google_drive_30tb", **res_drive}
+        elif carpeta_id:
+            creds_sa = seguridad_gcp.credenciales_gcp(scopes=("https://www.googleapis.com/auth/drive",))
+            res_drive = gcp_storage.archivar_en_drive_30tb(origen, nombre_remoto, creds_sa, carpeta_id=carpeta_id)
+            resultado = {"destino": "google_drive_compartido", **res_drive}
+        else:
+            blob_boveda = f"boveda/{tid}/{nombre_remoto}"
+            subido = gcp_storage.subir_artefacto(origen, blob_boveda)
+            url_descarga = gcp_storage.url_firmada_v4(blob_boveda, metodo="GET", minutos=60)
+            resultado = {
+                "destino": "gcs_boveda",
+                "gs_uri": subido["gs_uri"],
+                "sha256": subido["sha256"],
+                "signed_url": url_descarga,
+                "nota": "Archivado en bóveda GCS verificada por SHA-256. Configura gcp-drive-oauth.dpapi u OR27_DRIVE_FOLDER_ID para sincronizar directo a una carpeta de Google Drive 30 TB.",
+            }
+
+        eventos.BUS.emitir(
+            tid,
+            "DIAGNOSTIC_SIGNAL",
+            {"signal": "ARCHIVADO_CLOUD", "destino": resultado["destino"], "archivo": nombre_remoto},
+            turno=db.turno_actual(t),
+        )
+        return resultado
+
+
 @app.post("/api/tareas/{tid}/cancelar")
 def cancelar(tid: str):
     with lock:
@@ -381,8 +781,12 @@ def cancelar(tid: str):
         afectados = cola.solicitar_cancelacion(tid)
         actual = db.obtener(tid)
         if actual["status"] in ("pendiente", "ejecutando"):
-            db.actualizar(actual, status="interrumpida", stage="Cancelada por el usuario",
-                          error="Ejecución cancelada por solicitud del usuario.")
+            db.actualizar(
+                actual,
+                status="interrumpida",
+                stage="Cancelada por el usuario",
+                error="Ejecución cancelada por solicitud del usuario.",
+            )
         return {"id": tid, "cancelados": afectados, "status": "interrumpida"}
 
 
@@ -415,9 +819,23 @@ def reiniciar(tid: str):
             if not path.is_file() or path.is_symlink():
                 raise HTTPException(409, "Vuelve a adjuntar el proyecto original.")
             archivos.append((nombre, path.read_text(encoding="utf-8")))
-        return encolar(db.crear(t["request"], origen=tid, modo=flow.get("modo", "texto"),
-                                preferencia=flow.get("preferencia", ""), adjunto=entrada,
-                                archivos=archivos, proyecto_id=flow.get("proyecto")))
+        adjuntos_bin = []
+        for nombre_bin in flow.get("adjuntos_input", {}):
+            ruta_bin = _destino_entrega_seguro(db.TASKS / tid / "input", nombre_bin, True)
+            if ruta_bin.is_file() and not ruta_bin.is_symlink():
+                adjuntos_bin.append((nombre_bin, ruta_bin.read_bytes()))
+        return encolar(
+            db.crear(
+                t["request"],
+                origen=tid,
+                modo=flow.get("modo", "texto"),
+                preferencia=flow.get("preferencia", ""),
+                adjunto=entrada,
+                archivos=archivos,
+                proyecto_id=flow.get("proyecto"),
+                adjuntos_binarios=adjuntos_bin or None,
+            )
+        )
 
 
 @app.get("/")

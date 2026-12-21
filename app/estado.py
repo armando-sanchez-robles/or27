@@ -355,9 +355,31 @@ def actualizar(t, snapshot=False, **fields):
     exportar(t)
     if snapshot:
         _exportar_snapshot(t, *snapshot_data)
+    if fields.keys() & {"status", "stage", "veredicto", "plan", "error"}:
+        try:
+            from . import eventos
+
+            eventos.BUS.emitir(
+                t["id"],
+                "STATE_DELTA",
+                {
+                    "status": t["status"],
+                    "stage": t["stage"],
+                    "veredicto": t["veredicto"],
+                    "error": t["error"],
+                    "generation": t["generation"],
+                    "plan": [
+                        {"titulo": p.get("titulo", ""), "estado": p.get("estado", ""), "modelo": p.get("modelo", "")}
+                        for p in (t.get("plan") or [])
+                    ],
+                },
+                turno=turno_actual(t),
+            )
+        except Exception:
+            pass
 
 
-def crear(mensaje, origen=None, modo="texto", preferencia="", adjunto=None, archivos=None, proyecto_id=None):
+def crear(mensaje, origen=None, modo="texto", preferencia="", adjunto=None, archivos=None, proyecto_id=None, adjuntos_binarios=None):
     tid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:10]
     root = TASKS / tid
     for name in ("resultado", "registros", "revisiones"):
@@ -376,6 +398,14 @@ def crear(mensaje, origen=None, modo="texto", preferencia="", adjunto=None, arch
         extension, contenido = adjunto
         flow["entrada"] = "audio" + extension
         guardar(root / "entrada" / flow["entrada"], contenido)
+    if adjuntos_binarios:
+        flow["adjuntos_input"] = {}
+        for nombre_bin, datos_bin in adjuntos_binarios:
+            guardar(root / "input" / nombre_bin, datos_bin)
+            flow["adjuntos_input"][nombre_bin] = {
+                "bytes": len(datos_bin),
+                "sha256": hashlib.sha256(datos_bin).hexdigest(),
+            }
     if es_postgres():
         from .almacen import repositorio_pg
 

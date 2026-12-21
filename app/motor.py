@@ -323,7 +323,9 @@ def ejecutar(tid):
     try:
         db.actualizar(t, status="ejecutando", stage="Preparando tarea", error="")
         req_actual = solicitud(t)
-        rutas_base = list((t["flujo"].get("archivos_proyecto") or {}).keys())
+        rutas_base = list((t["flujo"].get("archivos_proyecto") or {}).keys()) + list(
+            (t["flujo"].get("adjuntos_input") or {}).keys()
+        )
         if t["flujo"].get("entrada"):
             rutas_base.append(t["flujo"]["entrada"])
         adjuntos_meta = [{"ruta": r, "contenido": b""} for r in rutas_base]
