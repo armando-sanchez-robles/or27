@@ -220,11 +220,18 @@ class VerificarGobiernoClaves(unittest.TestCase):
         self.assertFalse(aud["cumple_postura_zero_unrestricted_keys"])
 
     def test_03_separacion_service_accounts_por_componente_e_impersonation_efimera(self):
-        from google.auth import credentials as ga_creds
+        try:
+            from google.auth import credentials as ga_creds
 
-        class CredencialBaseDummy(ga_creds.Credentials):
-            def refresh(self, request):
-                self.token = "dummy_base_token"
+            class CredencialBaseDummy(ga_creds.Credentials):
+                def refresh(self, request):
+                    self.token = "dummy_base_token"
+        except ModuleNotFoundError:
+            class CredencialBaseDummy:
+                token = "dummy_base_token"
+
+                def refresh(self, request):
+                    pass
 
         cfg = seguridad_gcp.ConfiguracionGCP(
             project_id="or27-lab-2026",

@@ -31,7 +31,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg sqlite3
           python -m pip install --upgrade pip
-          python -m pip install fastapi uvicorn pydantic httpx python-multipart pillow openpyxl numpy ruff sqlite-vec pypdf reportlab python-docx python-pptx
+          python -m pip install fastapi uvicorn pydantic httpx python-multipart pillow openpyxl numpy ruff sqlite-vec pypdf reportlab python-docx python-pptx google-auth
 
       - name: Validar sintaxis UI (ui.js)
         run: node --check app/ui.js

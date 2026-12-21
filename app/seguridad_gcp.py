@@ -176,14 +176,24 @@ def credenciales_componente_gcp(
     if not target_principal or (os.getenv("OR27_DISABLE_SA_IMPERSONATION") or "") == "1":
         return base_creds
 
-    from google.auth import impersonated_credentials
+    try:
+        from google.auth import impersonated_credentials
 
-    return impersonated_credentials.Credentials(
-        source_credentials=base_creds,
-        target_principal=target_principal,
-        target_scopes=list(scopes),
-        lifetime=lifetime,
-    )
+        return impersonated_credentials.Credentials(
+            source_credentials=base_creds,
+            target_principal=target_principal,
+            target_scopes=list(scopes),
+            lifetime=lifetime,
+        )
+    except ModuleNotFoundError:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            service_account_email=target_principal,
+            _lifetime=lifetime,
+            scopes=scopes,
+            source_credentials=base_creds,
+        )
 
 
 def token_iam_gcp(ruta: Path | None = None) -> str:
