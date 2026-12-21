@@ -184,6 +184,22 @@ CREATE TABLE IF NOT EXISTS orquestador.virtual_api_keys (
 
 CREATE INDEX IF NOT EXISTS virtual_api_keys_tenant_idx ON orquestador.virtual_api_keys (tenant_id, status);
 
+-- Bitácora forense append-only de uso, rotación y denegación de credenciales (cero secretos)
+CREATE TABLE IF NOT EXISTS orquestador.credential_audit_log (
+    id BIGSERIAL PRIMARY KEY,
+    action TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT '',
+    tenant_id TEXT NOT NULL DEFAULT '',
+    key_id TEXT NOT NULL DEFAULT '',
+    key_prefix TEXT NOT NULL DEFAULT '',
+    resource TEXT NOT NULL DEFAULT '',
+    detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created DOUBLE PRECISION NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS credential_audit_created_idx ON orquestador.credential_audit_log (created DESC, outcome);
+
 -- Cola durable de trabajos con leases, heartbeats, reintentos y cancelación real
 CREATE TABLE IF NOT EXISTS orquestador.jobs (
     id TEXT PRIMARY KEY,
@@ -286,6 +302,7 @@ BEGIN
         -- Tablas de auditoría / replay: estrictamente append-only (sin DELETE ni mutación de payload)
         EXECUTE format('GRANT SELECT, INSERT ON orquestador.event_log TO %I', rol_runtime);
         EXECUTE format('GRANT SELECT, INSERT ON orquestador.cost_ledger TO %I', rol_runtime);
+        EXECUTE format('GRANT SELECT, INSERT ON orquestador.credential_audit_log TO %I', rol_runtime);
         EXECUTE format('GRANT SELECT, INSERT, UPDATE (calidad) ON orquestador.events TO %I', rol_runtime);
         EXECUTE format('GRANT SELECT, INSERT, UPDATE (event_id) ON orquestador.captures TO %I', rol_runtime);
     END IF;

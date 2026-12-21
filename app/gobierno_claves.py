@@ -76,6 +76,23 @@ def asegurar_tablas_gobierno() -> None:
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS virtual_api_keys_tenant_idx ON orquestador.virtual_api_keys (tenant_id, status)"
                 )
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS orquestador.credential_audit_log (
+                        id BIGSERIAL PRIMARY KEY,
+                        action TEXT NOT NULL,
+                        outcome TEXT NOT NULL,
+                        actor TEXT NOT NULL DEFAULT '',
+                        tenant_id TEXT NOT NULL DEFAULT '',
+                        key_id TEXT NOT NULL DEFAULT '',
+                        key_prefix TEXT NOT NULL DEFAULT '',
+                        resource TEXT NOT NULL DEFAULT '',
+                        detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        created DOUBLE PRECISION NOT NULL
+                    )"""
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS credential_audit_created_idx ON orquestador.credential_audit_log (created DESC, outcome)"
+                )
         else:
             db.DB.parent.mkdir(parents=True, exist_ok=True)
             with db.conexion() as conn:
@@ -101,6 +118,23 @@ def asegurar_tablas_gobierno() -> None:
                 )
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS virtual_api_keys_tenant_idx ON virtual_api_keys (tenant_id, status)"
+                )
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS credential_audit_log (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        action TEXT NOT NULL,
+                        outcome TEXT NOT NULL,
+                        actor TEXT NOT NULL DEFAULT '',
+                        tenant_id TEXT NOT NULL DEFAULT '',
+                        key_id TEXT NOT NULL DEFAULT '',
+                        key_prefix TEXT NOT NULL DEFAULT '',
+                        resource TEXT NOT NULL DEFAULT '',
+                        detail TEXT NOT NULL DEFAULT '{}',
+                        created REAL NOT NULL
+                    )"""
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS credential_audit_created_idx ON credential_audit_log (created DESC, outcome)"
                 )
         _TABLAS_GOB_LISTAS.add(clave_db)
 
@@ -677,4 +711,209 @@ def auditar_gcp_api_keys(*, keys_fetcher=None, ahora_ts: float | None = None) ->
             if accesible and len(evaluadas) == 0
             else error_msg
         ),
+    }
+
+
+_PATRON_SECRETO_EN_LOG = re.compile(r"or27_vk_[0-9a-f]{8}_[A-Za-z0-9_-]{8,}")
+
+
+def _sanitizar_texto_auditoria(texto: str) -> str:
+    return _PATRON_SECRETO_EN_LOG.sub("or27_vk_<redacted>", str(texto or ""))[:400]
+
+
+def _sanitizar_detalle_auditoria(detalle: dict | None) -> dict:
+    if not isinstance(detalle, dict):
+        return {}
+    limpio = {}
+    for k, v in detalle.items():
+        ks = str(k)
+        if ks.casefold() in ("api_key", "raw_key", "private_key", "pepper", "secret", "token", "authorization"):
+            continue
+        if isinstance(v, (int, float, bool)) or v is None:
+            limpio[ks] = v
+        elif isinstance(v, (list, tuple)):
+            limpio[ks] = [_sanitizar_texto_auditoria(str(x)) for x in v[:30]]
+        else:
+            limpio[ks] = _sanitizar_texto_auditoria(str(v))
+    return limpio
+
+
+def registrar_evento_credencial(
+    *,
+    action: str,
+    outcome: str,
+    actor: str = "",
+    tenant_id: str = "",
+    key_id: str = "",
+    key_prefix: str = "",
+    resource: str = "",
+    detail: dict | None = None,
+    created: float | None = None,
+) -> int:
+    """Inserta un evento inmutable en credential_audit_log garantizando cero secretos en claro."""
+    asegurar_tablas_gobierno()
+    ahora = time.time() if created is None else float(created)
+    detalle_seguro = json.dumps(_sanitizar_detalle_auditoria(detail), ensure_ascii=False)
+    params = (
+        _sanitizar_texto_auditoria(action),
+        "allow" if outcome == "allow" else "deny",
+        _sanitizar_texto_auditoria(actor),
+        _sanitizar_texto_auditoria(tenant_id),
+        _sanitizar_texto_auditoria(key_id),
+        _sanitizar_texto_auditoria(key_prefix)[:24],
+        _sanitizar_texto_auditoria(resource),
+        detalle_seguro,
+        ahora,
+    )
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            fila = conn.execute(
+                """INSERT INTO orquestador.credential_audit_log (
+                    action, outcome, actor, tenant_id, key_id, key_prefix, resource, detail, created
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s) RETURNING id""",
+                params,
+            ).fetchone()
+            return int(fila["id"])
+    with db.conexion() as conn:
+        cur = conn.execute(
+            """INSERT INTO credential_audit_log (
+                action, outcome, actor, tenant_id, key_id, key_prefix, resource, detail, created
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            params,
+        )
+        return int(cur.lastrowid)
+
+
+registrar_hook_auditoria(registrar_evento_credencial)
+
+
+def listar_bitacora_credenciales(*, tenant_id: str = "", outcome: str = "", limite: int = 100) -> list[dict]:
+    asegurar_tablas_gobierno()
+    tope = max(1, min(500, int(limite)))
+    conds = []
+    vals: list = []
+    ph = "%s" if es_postgres() else "?"
+    if tenant_id.strip():
+        conds.append(f"tenant_id = {ph}")
+        vals.append(tenant_id.strip())
+    if outcome in ("allow", "deny"):
+        conds.append(f"outcome = {ph}")
+        vals.append(outcome)
+    where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
+    tabla = "orquestador.credential_audit_log" if es_postgres() else "credential_audit_log"
+    sql = f"SELECT * FROM {tabla} {where_sql} ORDER BY id DESC LIMIT {tope}"
+
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            filas = [dict(r) for r in conn.execute(sql, tuple(vals)).fetchall()]
+    else:
+        with db.conexion() as conn:
+            filas = [dict(r) for r in conn.execute(sql, tuple(vals)).fetchall()]
+
+    for f in filas:
+        if isinstance(f.get("detail"), str):
+            try:
+                f["detail"] = json.loads(f["detail"])
+            except ValueError:
+                f["detail"] = {}
+    return filas
+
+
+def parsear_entrada_cloud_audit_log(entry: dict) -> dict:
+    """Normaliza una entrada ProtoPayload de Google Cloud Audit Logs (Admin Activity / Data Access)."""
+    proto = entry.get("protoPayload") if isinstance(entry.get("protoPayload"), dict) else {}
+    auth_info = proto.get("authenticationInfo") if isinstance(proto.get("authenticationInfo"), dict) else {}
+    status_obj = proto.get("status") if isinstance(proto.get("status"), dict) else {}
+    req_meta = proto.get("requestMetadata") if isinstance(proto.get("requestMetadata"), dict) else {}
+    codigo = int(status_obj.get("code") or 0)
+    return {
+        "timestamp": str(entry.get("timestamp") or ""),
+        "log_name": str(entry.get("logName") or "").rsplit("/", 1)[-1],
+        "service_name": str(proto.get("serviceName") or ""),
+        "method_name": str(proto.get("methodName") or ""),
+        "principal_email": str(auth_info.get("principalEmail") or ""),
+        "caller_ip": str(req_meta.get("callerIp") or ""),
+        "resource_name": _sanitizar_texto_auditoria(str(proto.get("resourceName") or "")),
+        "outcome": "allow" if codigo == 0 else "deny",
+        "status_code": codigo,
+        "severity": str(entry.get("severity") or "INFO"),
+    }
+
+
+def _consultar_cloud_logging_audit_en_vivo(project_id: str, limite: int = 30) -> list[dict]:
+    from google.auth.transport.requests import Request
+
+    creds = credenciales_gcp(scopes=("https://www.googleapis.com/auth/logging.read", "https://www.googleapis.com/auth/cloud-platform"))
+    creds.refresh(Request())
+    filtro = (
+        'logName:("cloudaudit.googleapis.com%2Factivity" OR "cloudaudit.googleapis.com%2Fdata_access") '
+        'AND protoPayload.serviceName=("secretmanager.googleapis.com" OR "iam.googleapis.com" '
+        'OR "iamcredentials.googleapis.com" OR "apikeys.googleapis.com")'
+    )
+    cuerpo = json.dumps(
+        {
+            "resourceNames": [f"projects/{project_id}"],
+            "filter": filtro,
+            "orderBy": "timestamp desc",
+            "pageSize": max(1, min(100, int(limite))),
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        "https://logging.googleapis.com/v2/entries:list",
+        data=cuerpo,
+        method="POST",
+        headers={"Authorization": f"Bearer {creds.token}", "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        datos = json.loads(resp.read().decode("utf-8") or "{}")
+    return list(datos.get("entries") or [])
+
+
+def auditoria_forense_credenciales(
+    *,
+    tenant_id: str = "",
+    outcome: str = "",
+    limite: int = 50,
+    incluir_cloud_audit_logs: bool = True,
+    cloud_logging_fetcher=None,
+) -> dict:
+    """Correlaciona la bitácora interna de Virtual Keys con Google Cloud Audit Logs (Secret Manager / IAM)."""
+    locales = listar_bitacora_credenciales(tenant_id=tenant_id, outcome=outcome, limite=limite)
+    denegados = sum(1 for x in locales if x["outcome"] == "deny")
+
+    cloud_entries = []
+    cloud_ok = False
+    cloud_nota = ""
+    if incluir_cloud_audit_logs:
+        try:
+            proj = cargar_config_gcp().project_id if cloud_logging_fetcher is None else PROYECTO_AUTORIZADO
+            raw_entries = (cloud_logging_fetcher or _consultar_cloud_logging_audit_en_vivo)(proj, min(50, int(limite)))
+            cloud_entries = [parsear_entrada_cloud_audit_log(e) for e in raw_entries]
+            cloud_ok = True
+        except (ErrorSeguridadGCP, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            cloud_nota = f"Cloud Audit Logs no consultado en modo offline ({str(exc)[:180]})."
+
+    return {
+        "project_id": PROYECTO_AUTORIZADO,
+        "virtual_keys_audit": {
+            "total_eventos": len(locales),
+            "denegaciones_detectadas": denegados,
+            "eventos": locales,
+        },
+        "gcp_cloud_audit_logs": {
+            "disponible": cloud_ok,
+            "total_eventos": len(cloud_entries),
+            "servicios_monitoreados": [
+                "secretmanager.googleapis.com",
+                "iam.googleapis.com",
+                "iamcredentials.googleapis.com",
+                "apikeys.googleapis.com",
+            ],
+            "eventos": cloud_entries,
+            "nota": cloud_nota,
+        },
     }

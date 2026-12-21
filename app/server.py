@@ -458,6 +458,21 @@ def gobierno_auditar_gcp_keys():
     return gobierno_claves.auditar_gcp_api_keys()
 
 
+@app.get("/api/gobierno/auditoria")
+def gobierno_auditoria_forense(
+    tenant_id: str = "",
+    outcome: Literal["", "allow", "deny"] = "",
+    limite: int = 50,
+    cloud_logs: bool = False,
+):
+    return gobierno_claves.auditoria_forense_credenciales(
+        tenant_id=tenant_id,
+        outcome=outcome,
+        limite=max(1, min(200, int(limite))),
+        incluir_cloud_audit_logs=bool(cloud_logs),
+    )
+
+
 @app.get("/api/capacidades")
 def capacidades():
     return dict(

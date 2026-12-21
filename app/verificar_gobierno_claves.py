@@ -263,6 +263,76 @@ class VerificarGobiernoClaves(unittest.TestCase):
         self.assertEqual(imp_ai.service_account_email, "or27-sa-ai-caller@or27-lab-2026.iam.gserviceaccount.com")
         self.assertLessEqual(imp_ai._lifetime, 3600)
 
+    def test_04_bitacora_forense_credenciales_cero_fuga_secretos_y_cloud_audit_logs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with (
+                patch.object(db, "DB", base / "gov_t4.sqlite"),
+                patch.object(db, "TASKS", base / "tareas"),
+                patch.dict(os.environ, {"OR27_DB_BACKEND": "sqlite"}, clear=False),
+            ):
+                db.iniciar()
+                gobierno_claves.asegurar_tablas_gobierno()
+
+                emitida = gobierno_claves.emitir_clave_virtual(
+                    nombre="Servicio Pagos",
+                    tenant_id="pagos-mx",
+                    allowed_models=["gemini-*"],
+                    ahora_ts=5000.0,
+                )
+                raw_secret = emitida["api_key"]
+
+                # Uso exitoso
+                gobierno_claves.autenticar_clave_virtual(raw_secret, modelo_solicitado="gemini-3-flash-preview", ahora_ts=5005.0)
+                # Intento denegado 403 (modelo fuera de allowlist)
+                with self.assertRaises(gobierno_claves.ErrorGobiernoClave):
+                    gobierno_claves.autenticar_clave_virtual(raw_secret, modelo_solicitado="claude-opus-5-5-high", ahora_ts=5010.0)
+                # Intento denegado 401 (secreto falso inyectado para comprobar que tampoco queda en el log!)
+                llave_falsa = emitida["key_prefix"] + "_SecretoFalsoQueNoDebeQuedarEnLogs12345"
+                with self.assertRaises(gobierno_claves.ErrorGobiernoClave):
+                    gobierno_claves.autenticar_clave_virtual(llave_falsa, ahora_ts=5015.0)
+
+                def _mock_cloud_logging(_proj, _lim):
+                    return [
+                        {
+                            "timestamp": "2026-12-21T20:00:00Z",
+                            "logName": "projects/or27-lab-2026/logs/cloudaudit.googleapis.com%2Fdata_access",
+                            "severity": "INFO",
+                            "protoPayload": {
+                                "serviceName": "secretmanager.googleapis.com",
+                                "methodName": "google.cloud.secretmanager.v1.SecretManagerService.AccessSecretVersion",
+                                "authenticationInfo": {
+                                    "principalEmail": "or27-sa-orchestrator@or27-lab-2026.iam.gserviceaccount.com"
+                                },
+                                "requestMetadata": {"callerIp": "34.120.10.1"},
+                                "resourceName": "projects/14036266998/secrets/or27-vk-hmac-pepper/versions/1",
+                                "status": {"code": 0},
+                            },
+                        }
+                    ]
+
+                rep = gobierno_claves.auditoria_forense_credenciales(
+                    incluir_cloud_audit_logs=True,
+                    cloud_logging_fetcher=_mock_cloud_logging,
+                )
+                self.assertGreaterEqual(rep["virtual_keys_audit"]["total_eventos"], 4)
+                self.assertEqual(rep["virtual_keys_audit"]["denegaciones_detectadas"], 2)
+                self.assertTrue(rep["gcp_cloud_audit_logs"]["disponible"])
+                ev_gcp = rep["gcp_cloud_audit_logs"]["eventos"][0]
+                self.assertEqual(ev_gcp["service_name"], "secretmanager.googleapis.com")
+                self.assertEqual(ev_gcp["principal_email"], "or27-sa-orchestrator@or27-lab-2026.iam.gserviceaccount.com")
+                self.assertEqual(ev_gcp["outcome"], "allow")
+
+                # Garantía criptográfica: ni el secreto legítimo ni el falso aparecen jamás en la bitácora serializada
+                volcado = repr(rep)
+                self.assertNotIn(raw_secret, volcado)
+                self.assertNotIn("SecretoFalsoQueNoDebeQuedarEnLogs12345", volcado)
+
+                client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+                r_aud = client.get("/api/gobierno/auditoria?outcome=deny")
+                self.assertEqual(r_aud.status_code, 200)
+                self.assertEqual(r_aud.json()["virtual_keys_audit"]["total_eventos"], 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
