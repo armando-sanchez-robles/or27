@@ -5,8 +5,11 @@ import math
 import os
 from pathlib import Path
 import re
+import threading
+import time
 
-from . import estado as db
+from . import estado as db, eventos
+from .almacen import es_postgres
 
 ESCALA_MILLON = 1_000_000
 CAMPOS_TARIFA_MODELO = (
@@ -292,3 +295,363 @@ def calcular_costo_operacion(
             "compute": round(costo_compute, 8),
         },
     }
+
+
+_TABLA_LISTA: set[str] = set()
+_TABLA_LOCK = threading.Lock()
+
+
+def _entero_no_negativo(valor) -> int:
+    try:
+        return max(0, int(valor or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def extraer_tokens_dict_uso(uso: dict | None) -> dict:
+    """Normaliza contadores de tokens devueltos por distintos proveedores/CLIs (Claude, Gemini, OpenAI, Qwen, Grok)."""
+    if not isinstance(uso, dict):
+        return {"exacto": False, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0}
+
+    in_tok = _entero_no_negativo(
+        uso.get("input_tokens")
+        or uso.get("inputTokens")
+        or uso.get("prompt_tokens")
+        or uso.get("promptTokenCount")
+        or uso.get("prompt")
+    )
+    out_tok = _entero_no_negativo(
+        uso.get("output_tokens")
+        or uso.get("outputTokens")
+        or uso.get("completion_tokens")
+        or uso.get("candidatesTokenCount")
+        or uso.get("candidates")
+    )
+    cr_tok = _entero_no_negativo(
+        uso.get("cache_read_input_tokens")
+        or uso.get("cacheReadInputTokens")
+        or uso.get("cached_tokens")
+        or uso.get("cachedContentTokenCount")
+    )
+    cw_tok = _entero_no_negativo(
+        uso.get("cache_creation_input_tokens")
+        or uso.get("cacheCreationInputTokens")
+        or uso.get("cache_write_tokens")
+    )
+    rs_tok = _entero_no_negativo(
+        uso.get("reasoning_tokens")
+        or uso.get("reasoningTokens")
+        or uso.get("thoughtsTokenCount")
+        or (uso.get("output_tokens_details") or {}).get("reasoning_tokens")
+    )
+    exacto = (in_tok + out_tok + cr_tok + cw_tok + rs_tok) > 0
+    return {
+        "exacto": exacto,
+        "input": in_tok,
+        "output": out_tok,
+        "cache_read": cr_tok,
+        "cache_write": cw_tok,
+        "reasoning": rs_tok,
+    }
+
+
+def extraer_tokens_vertex_response(resp) -> dict:
+    """Extrae usage_metadata oficial del SDK google-genai sobre Vertex AI."""
+    meta = getattr(resp, "usage_metadata", None)
+    if meta is None:
+        return {"exacto": False, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0}
+    in_tok = _entero_no_negativo(getattr(meta, "prompt_token_count", 0))
+    out_tok = _entero_no_negativo(getattr(meta, "candidates_token_count", 0))
+    cr_tok = _entero_no_negativo(getattr(meta, "cached_content_token_count", 0))
+    rs_tok = _entero_no_negativo(getattr(meta, "thoughts_token_count", 0))
+    # En Vertex AI prompt_token_count incluye los tokens leídos de caché; descontar cr_tok para no cobrarlos dos veces
+    in_no_cache = max(0, in_tok - cr_tok)
+    exacto = (in_no_cache + out_tok + cr_tok + rs_tok) > 0
+    return {
+        "exacto": exacto,
+        "input": in_no_cache,
+        "output": out_tok,
+        "cache_read": cr_tok,
+        "cache_write": 0,
+        "reasoning": rs_tok,
+    }
+
+
+def asegurar_tabla_finops() -> None:
+    clave_db = "postgres" if es_postgres() else f"sqlite:{db.DB}"
+    with _TABLA_LOCK:
+        if clave_db in _TABLA_LISTA:
+            return
+        if es_postgres():
+            from .almacen import postgres
+
+            with postgres.conexion_pg() as conn:
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS orquestador.cost_ledger (
+                        id BIGSERIAL PRIMARY KEY,
+                        task_id TEXT NOT NULL,
+                        turno INTEGER NOT NULL DEFAULT 1,
+                        event_id BIGINT,
+                        tenant_id TEXT NOT NULL DEFAULT 'personal',
+                        agent_role TEXT NOT NULL,
+                        provider TEXT NOT NULL,
+                        model TEXT NOT NULL,
+                        familia TEXT NOT NULL DEFAULT '',
+                        region TEXT NOT NULL DEFAULT 'global',
+                        pricing_version TEXT NOT NULL,
+                        token_source TEXT NOT NULL DEFAULT 'estimated',
+                        input_tokens INTEGER NOT NULL DEFAULT 0,
+                        output_tokens INTEGER NOT NULL DEFAULT 0,
+                        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                        reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                        imagenes INTEGER NOT NULL DEFAULT 0,
+                        vcpu_segundos DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        gib_segundos DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        api_equivalente_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        gcp_bruto_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        desembolso_neto_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        ahorro_ultra_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        modalidad_cobertura TEXT NOT NULL DEFAULT '',
+                        created DOUBLE PRECISION NOT NULL
+                    )"""
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS cost_ledger_task_idx ON orquestador.cost_ledger (task_id, id)")
+                conn.execute("CREATE INDEX IF NOT EXISTS cost_ledger_created_idx ON orquestador.cost_ledger (created DESC, tenant_id)")
+        else:
+            db.DB.parent.mkdir(parents=True, exist_ok=True)
+            with db.conexion() as conn:
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS cost_ledger (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        task_id TEXT NOT NULL,
+                        turno INTEGER NOT NULL DEFAULT 1,
+                        event_id INTEGER,
+                        tenant_id TEXT NOT NULL DEFAULT 'personal',
+                        agent_role TEXT NOT NULL,
+                        provider TEXT NOT NULL,
+                        model TEXT NOT NULL,
+                        familia TEXT NOT NULL DEFAULT '',
+                        region TEXT NOT NULL DEFAULT 'global',
+                        pricing_version TEXT NOT NULL,
+                        token_source TEXT NOT NULL DEFAULT 'estimated',
+                        input_tokens INTEGER NOT NULL DEFAULT 0,
+                        output_tokens INTEGER NOT NULL DEFAULT 0,
+                        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                        reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                        imagenes INTEGER NOT NULL DEFAULT 0,
+                        vcpu_segundos REAL NOT NULL DEFAULT 0,
+                        gib_segundos REAL NOT NULL DEFAULT 0,
+                        api_equivalente_usd REAL NOT NULL DEFAULT 0,
+                        gcp_bruto_usd REAL NOT NULL DEFAULT 0,
+                        desembolso_neto_usd REAL NOT NULL DEFAULT 0,
+                        ahorro_ultra_usd REAL NOT NULL DEFAULT 0,
+                        modalidad_cobertura TEXT NOT NULL DEFAULT '',
+                        created REAL NOT NULL
+                    )"""
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS cost_ledger_task_idx ON cost_ledger (task_id, id)")
+                conn.execute("CREATE INDEX IF NOT EXISTS cost_ledger_created_idx ON cost_ledger (created DESC, tenant_id)")
+        _TABLA_LISTA.add(clave_db)
+
+
+def listar_costos_tarea(task_id: str) -> list[dict]:
+    if not task_id:
+        return []
+    asegurar_tabla_finops()
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            filas = conn.execute(
+                "SELECT * FROM orquestador.cost_ledger WHERE task_id = %s ORDER BY id ASC",
+                (task_id,),
+            ).fetchall()
+            return [dict(r) for r in filas]
+    with db.conexion() as conn:
+        filas = conn.execute(
+            "SELECT * FROM cost_ledger WHERE task_id = ? ORDER BY id ASC",
+            (task_id,),
+        ).fetchall()
+        return [dict(r) for r in filas]
+
+
+def resumen_costo_tarea(task_id: str) -> dict:
+    filas = listar_costos_tarea(task_id)
+    in_tok = sum(int(f["input_tokens"]) for f in filas)
+    out_tok = sum(int(f["output_tokens"]) for f in filas)
+    cr_tok = sum(int(f["cache_read_tokens"]) for f in filas)
+    cw_tok = sum(int(f["cache_write_tokens"]) for f in filas)
+    rs_tok = sum(int(f["reasoning_tokens"]) for f in filas)
+    api_eq = round(sum(float(f["api_equivalente_usd"]) for f in filas), 8)
+    gcp_bruto = round(sum(float(f["gcp_bruto_usd"]) for f in filas), 8)
+    neto = round(sum(float(f["desembolso_neto_usd"]) for f in filas), 8)
+    ahorro = round(sum(float(f["ahorro_ultra_usd"]) for f in filas), 8)
+    return {
+        "task_id": task_id,
+        "operaciones": len(filas),
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "cache_read_tokens": cr_tok,
+        "cache_write_tokens": cw_tok,
+        "reasoning_tokens": rs_tok,
+        "total_tokens": in_tok + out_tok + cr_tok + cw_tok + rs_tok,
+        "api_equivalente_usd": api_eq,
+        "gcp_bruto_usd": gcp_bruto,
+        "desembolso_neto_usd": neto,
+        "ahorro_ultra_usd": ahorro,
+    }
+
+
+def registrar_uso_y_costo(
+    *,
+    task_id: str,
+    turno: int = 1,
+    event_id: int | None = None,
+    tenant_id: str = "personal",
+    agent_role: str = "orquestador",
+    proveedor_cli: str,
+    modelo: str,
+    familia: str = "",
+    region: str = "global",
+    token_source: str = "estimated",
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+    cache_read_tokens: int = 0,
+    cache_write_tokens: int = 0,
+    reasoning_tokens: int = 0,
+    imagenes_generadas: int = 0,
+    vcpu_segundos: float = 0.0,
+    gib_segundos: float = 0.0,
+    gpu_l4_segundos: float = 0.0,
+    colab_ccu: float = 0.0,
+    costo_reportado_proveedor_usd: float | None = None,
+    emitir_sse: bool = True,
+) -> dict:
+    """Calcula el costo FOCUS, lo persiste en cost_ledger (append-only) y emite COST_UPDATED en tiempo real."""
+    asegurar_tabla_finops()
+    calculo = calcular_costo_operacion(
+        proveedor_cli=proveedor_cli,
+        modelo=modelo,
+        familia=familia,
+        region=region,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read_tokens=cache_read_tokens,
+        cache_write_tokens=cache_write_tokens,
+        reasoning_tokens=reasoning_tokens,
+        imagenes_generadas=imagenes_generadas,
+        vcpu_segundos=vcpu_segundos,
+        gib_segundos=gib_segundos,
+        gpu_l4_segundos=gpu_l4_segundos,
+        colab_ccu=colab_ccu,
+        costo_reportado_proveedor_usd=costo_reportado_proveedor_usd,
+    )
+    ahora = time.time()
+    tenant_limpio = (tenant_id or "personal").strip()[:80] or "personal"
+    fuente_tok = token_source if token_source in ("exact", "estimated", "compute") else "estimated"
+    parametros = (
+        task_id or "sin-tarea",
+        int(turno or 1),
+        event_id,
+        tenant_limpio,
+        agent_role,
+        proveedor_cli,
+        modelo,
+        calculo["familia"],
+        region,
+        calculo["pricing_version"],
+        fuente_tok,
+        calculo["tokens"]["input"],
+        calculo["tokens"]["output"],
+        calculo["tokens"]["cache_read"],
+        calculo["tokens"]["cache_write"],
+        calculo["tokens"]["reasoning"],
+        max(0, int(imagenes_generadas)),
+        round(max(0.0, float(vcpu_segundos)), 4),
+        round(max(0.0, float(gib_segundos)), 4),
+        calculo["api_equivalente_usd"],
+        calculo["gcp_bruto_usd"],
+        calculo["desembolso_neto_usd"],
+        calculo["ahorro_ultra_usd"],
+        calculo["modalidad_cobertura"],
+        ahora,
+    )
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            fila = conn.execute(
+                """INSERT INTO orquestador.cost_ledger (
+                    task_id, turno, event_id, tenant_id, agent_role, provider, model, familia, region,
+                    pricing_version, token_source, input_tokens, output_tokens, cache_read_tokens,
+                    cache_write_tokens, reasoning_tokens, imagenes, vcpu_segundos, gib_segundos,
+                    api_equivalente_usd, gcp_bruto_usd, desembolso_neto_usd, ahorro_ultra_usd,
+                    modalidad_cobertura, created
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s,
+                    %s, %s
+                ) RETURNING id""",
+                parametros,
+            ).fetchone()
+            ledger_id = int(fila["id"])
+    else:
+        with db.conexion() as conn:
+            cur = conn.execute(
+                """INSERT INTO cost_ledger (
+                    task_id, turno, event_id, tenant_id, agent_role, provider, model, familia, region,
+                    pricing_version, token_source, input_tokens, output_tokens, cache_read_tokens,
+                    cache_write_tokens, reasoning_tokens, imagenes, vcpu_segundos, gib_segundos,
+                    api_equivalente_usd, gcp_bruto_usd, desembolso_neto_usd, ahorro_ultra_usd,
+                    modalidad_cobertura, created
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?
+                )""",
+                parametros,
+            )
+            ledger_id = int(cur.lastrowid)
+
+    acumulado = resumen_costo_tarea(task_id) if task_id else {}
+    registro = {
+        "ledger_id": ledger_id,
+        "task_id": task_id,
+        "turno": int(turno or 1),
+        "event_id": event_id,
+        "tenant_id": tenant_limpio,
+        "agent_role": agent_role,
+        "provider": proveedor_cli,
+        "model": modelo,
+        "token_source": fuente_tok,
+        **calculo,
+        "acumulado_tarea": acumulado,
+        "created": ahora,
+    }
+    if emitir_sse and task_id:
+        eventos.BUS.emitir(
+            task_id,
+            "COST_UPDATED",
+            {
+                "ledger_id": ledger_id,
+                "agent_role": agent_role,
+                "provider": proveedor_cli,
+                "model": modelo,
+                "token_source": fuente_tok,
+                "tokens": calculo["tokens"],
+                "api_equivalente_usd": calculo["api_equivalente_usd"],
+                "gcp_bruto_usd": calculo["gcp_bruto_usd"],
+                "desembolso_neto_usd": calculo["desembolso_neto_usd"],
+                "ahorro_ultra_usd": calculo["ahorro_ultra_usd"],
+                "acumulado_tarea": acumulado,
+            },
+            turno=int(turno or 1),
+            actor=f"{proveedor_cli}:{modelo}",
+        )
+    return registro

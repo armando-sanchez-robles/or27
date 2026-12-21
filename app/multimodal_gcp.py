@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import seguridad_gcp
+from . import ejecucion, finops, seguridad_gcp
 from .contratos import REVISION, revisar_dictamen, validar
 from .proveedores import Fallo
 
@@ -110,6 +110,23 @@ def _generar_o_editar_con_gemini_image(solicitud: str, referencias: list[Path] |
                 response_modalities=["TEXT", "IMAGE"],
             ),
         )
+        tid_ctx, turno_ctx = ejecucion.obtener_contexto_tarea()
+        toks_vtx = finops.extraer_tokens_vertex_response(resp)
+        finops.registrar_uso_y_costo(
+            task_id=tid_ctx,
+            turno=turno_ctx,
+            agent_role="imagen",
+            proveedor_cli="vertex",
+            modelo=modelo,
+            familia="gemini",
+            region=loc_vision or "us-central1",
+            token_source="exact" if toks_vtx["exacto"] else "estimated",
+            input_tokens=toks_vtx["input"] or finops.estimar_tokens_texto(instruccion),
+            output_tokens=toks_vtx["output"],
+            cache_read_tokens=toks_vtx["cache_read"],
+            reasoning_tokens=toks_vtx["reasoning"],
+            imagenes_generadas=1,
+        )
     except Exception as exc:
         raise Fallo("proveedor", f"Vertex AI ({modelo}) no pudo procesar la edición/generación de imagen: {exc}") from exc
 
@@ -166,6 +183,18 @@ def generar_imagen_gcp(solicitud: str, referencias: list[Path] | None = None) ->
         raw = getattr(generadas[0].image, "image_bytes", None) if (generadas and getattr(generadas[0], "image", None)) else None
         if raw:
             png_bytes, w, h = _normalizar_a_png_seguro(raw)
+            tid_ctx, turno_ctx = ejecucion.obtener_contexto_tarea()
+            finops.registrar_uso_y_costo(
+                task_id=tid_ctx,
+                turno=turno_ctx,
+                agent_role="imagen",
+                proveedor_cli="vertex",
+                modelo=modelo,
+                familia="gemini",
+                region="us-central1",
+                token_source="exact",
+                imagenes_generadas=1,
+            )
             return png_bytes, {"ancho": w, "alto": h, "bytes": len(png_bytes), "motor": f"vertex:{modelo}"}
     except Exception:
         pass
@@ -221,6 +250,22 @@ def revisar_imagen_gcp(solicitud: str, ruta_imagen: Path, referencias: list[Path
             ),
         )
         juicio = json.loads(resp.text or "{}")
+        tid_ctx, turno_ctx = ejecucion.obtener_contexto_tarea()
+        toks_rev = finops.extraer_tokens_vertex_response(resp)
+        finops.registrar_uso_y_costo(
+            task_id=tid_ctx,
+            turno=turno_ctx,
+            agent_role="revision_visual",
+            proveedor_cli="vertex",
+            modelo=modelo,
+            familia="gemini",
+            region=loc_vision or "us-central1",
+            token_source="exact" if toks_rev["exacto"] else "estimated",
+            input_tokens=toks_rev["input"] or finops.estimar_tokens_texto(prompt),
+            output_tokens=toks_rev["output"] or finops.estimar_tokens_texto(resp.text or ""),
+            cache_read_tokens=toks_rev["cache_read"],
+            reasoning_tokens=toks_rev["reasoning"],
+        )
     except Exception as exc:
         raise Fallo("formato", f"La revisión visual en Vertex AI falló: {exc}") from exc
 
@@ -279,6 +324,22 @@ def transcribir_audio_gcp(pcm_s16le_16khz: bytes, duracion_s: float) -> dict:
         ),
     )
     datos = json.loads(resp.text or "{}")
+    tid_ctx, turno_ctx = ejecucion.obtener_contexto_tarea()
+    toks_aud = finops.extraer_tokens_vertex_response(resp)
+    finops.registrar_uso_y_costo(
+        task_id=tid_ctx,
+        turno=turno_ctx,
+        agent_role="audio_stt",
+        proveedor_cli="vertex",
+        modelo=modelo,
+        familia="gemini",
+        region=loc_audio or "us-central1",
+        token_source="exact" if toks_aud["exacto"] else "estimated",
+        input_tokens=toks_aud["input"],
+        output_tokens=toks_aud["output"] or finops.estimar_tokens_texto(resp.text or ""),
+        cache_read_tokens=toks_aud["cache_read"],
+        reasoning_tokens=toks_aud["reasoning"],
+    )
     segmentos = []
     for seg in datos.get("segmentos") or []:
         txt = str(seg.get("texto") or "").strip()

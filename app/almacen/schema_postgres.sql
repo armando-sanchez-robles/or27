@@ -129,6 +129,39 @@ CREATE TABLE IF NOT EXISTS orquestador.event_log (
     created DOUBLE PRECISION NOT NULL
 );
 
+-- Libro mayor financiero append-only (FinOps for AI / FOCUS)
+CREATE TABLE IF NOT EXISTS orquestador.cost_ledger (
+    id BIGSERIAL PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    turno INTEGER NOT NULL DEFAULT 1,
+    event_id BIGINT,
+    tenant_id TEXT NOT NULL DEFAULT 'personal',
+    agent_role TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    familia TEXT NOT NULL DEFAULT '',
+    region TEXT NOT NULL DEFAULT 'global',
+    pricing_version TEXT NOT NULL,
+    token_source TEXT NOT NULL DEFAULT 'estimated',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+    imagenes INTEGER NOT NULL DEFAULT 0,
+    vcpu_segundos DOUBLE PRECISION NOT NULL DEFAULT 0,
+    gib_segundos DOUBLE PRECISION NOT NULL DEFAULT 0,
+    api_equivalente_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+    gcp_bruto_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+    desembolso_neto_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+    ahorro_ultra_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+    modalidad_cobertura TEXT NOT NULL DEFAULT '',
+    created DOUBLE PRECISION NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS cost_ledger_task_idx ON orquestador.cost_ledger (task_id, id);
+CREATE INDEX IF NOT EXISTS cost_ledger_created_idx ON orquestador.cost_ledger (created DESC, tenant_id);
+
 -- Cola durable de trabajos con leases, heartbeats, reintentos y cancelación real
 CREATE TABLE IF NOT EXISTS orquestador.jobs (
     id TEXT PRIMARY KEY,
@@ -229,6 +262,7 @@ BEGIN
 
         -- Tablas de auditoría / replay: estrictamente append-only (sin DELETE ni mutación de payload)
         EXECUTE format('GRANT SELECT, INSERT ON orquestador.event_log TO %I', rol_runtime);
+        EXECUTE format('GRANT SELECT, INSERT ON orquestador.cost_ledger TO %I', rol_runtime);
         EXECUTE format('GRANT SELECT, INSERT, UPDATE (calidad) ON orquestador.events TO %I', rol_runtime);
         EXECUTE format('GRANT SELECT, INSERT, UPDATE (event_id) ON orquestador.captures TO %I', rol_runtime);
     END IF;

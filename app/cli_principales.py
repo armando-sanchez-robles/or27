@@ -115,13 +115,14 @@ def _preparar(ruta, prompt, esquema, folder):
 
 
 def _leer(ruta, stdout, folder):
-    from .proveedores import Fallo, diagnostico
+    from .proveedores import Fallo, diagnostico, guardar_uso_ultima_llamada
 
     real, cost = ruta.modelo, None
     if ruta.cli == "codex":
         events = [json.loads(s) for s in stdout.splitlines() if s.strip()]
         if not events or events[-1].get("type") != "turn.completed":
             raise diagnostico(stdout)
+        guardar_uso_ultima_llamada(events[-1].get("usage"))
         for e in events:
             if e.get("type") in ("error", "turn.failed"):
                 raise diagnostico(stdout)
@@ -144,6 +145,7 @@ def _leer(ruta, stdout, folder):
         real = next(iter(d.get("modelUsage", {})), real)
         if real != ruta.modelo:
             raise Fallo("perfil", "Grok utilizó un modelo distinto al solicitado.")
+        guardar_uso_ultima_llamada((d.get("modelUsage") or {}).get(real) or d.get("usage"))
         obj, cost = d["structured_output"], d.get("total_cost_usd")
     elif ruta.cli == "gemini":
         d = json.loads(stdout)

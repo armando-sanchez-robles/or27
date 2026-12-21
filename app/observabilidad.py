@@ -6,7 +6,7 @@ import secrets
 import time
 from urllib.parse import urlparse
 
-from . import estado as db, eventos, gcp_ejecucion
+from . import estado as db, eventos, finops, gcp_ejecucion
 from .almacen import backend_activo
 from .proveedores import RUTAS
 
@@ -57,12 +57,17 @@ def _span_id_determinista(clave: str) -> str:
 
 
 def exportar_otlp_json(task_id: str) -> dict:
-    """Construye un payload OpenTelemetry GenAI (OTLP/JSON ResourceSpans) a partir de event_log y events."""
+    """Construye un payload OpenTelemetry GenAI (OTLP/JSON ResourceSpans + ResourceMetrics) con tokens y costos FOCUS."""
     t = db.obtener(task_id)
     evs_modelo = db.eventos_tarea(task_id)
     evs_bus = eventos.BUS.historial(task_id, desde_seq=0, limite=2000)
+    ledger = finops.listar_costos_tarea(task_id)
+    resumen_costo = finops.resumen_costo_tarea(task_id)
+    ledger_por_evento = {int(f["event_id"]): f for f in ledger if f.get("event_id") is not None}
+
     trace_id = _trace_id_determinista(task_id)
     root_span_id = _span_id_determinista(f"root:{task_id}")
+    tenant_id = str((t.get("flujo") or {}).get("tenant_id") or "personal")
 
     t_ini_ns = int(float(t.get("created") or time.time()) * 1_000_000_000)
     t_fin_ns = int(float(t.get("updated") or time.time()) * 1_000_000_000)
@@ -79,19 +84,90 @@ def exportar_otlp_json(task_id: str) -> dict:
             "endTimeUnixNano": str(t_fin_ns),
             "status": {"code": "STATUS_CODE_OK" if t.get("status") == "completada" else "STATUS_CODE_UNSET"},
             "attributes": [
+                {"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_workflow"}},
                 {"key": "or27.task.id", "value": {"stringValue": task_id}},
+                {"key": "or27.tenant.id", "value": {"stringValue": tenant_id}},
                 {"key": "or27.task.status", "value": {"stringValue": t.get("status", "")}},
                 {"key": "or27.task.verdict", "value": {"stringValue": t.get("veredicto", "")}},
                 {"key": "or27.db.backend", "value": {"stringValue": backend_activo()}},
+                {"key": "gen_ai.usage.input_tokens", "value": {"intValue": str(resumen_costo["input_tokens"])}},
+                {"key": "gen_ai.usage.output_tokens", "value": {"intValue": str(resumen_costo["output_tokens"])}},
+                {"key": "or27.finops.api_equivalent_usd", "value": {"doubleValue": resumen_costo["api_equivalente_usd"]}},
+                {"key": "or27.finops.gcp_billed_usd", "value": {"doubleValue": resumen_costo["gcp_bruto_usd"]}},
+                {"key": "or27.finops.effective_net_usd", "value": {"doubleValue": resumen_costo["desembolso_neto_usd"]}},
             ],
         }
     ]
+
+    puntos_tokens = []
+    puntos_duracion = []
 
     for ev in evs_modelo:
         fin_s = float(ev.get("created") or time.time())
         dur_s = max(0.0, float(ev.get("duration") or 0.0))
         ini_s = max(0.0, fin_s - dur_s)
         cli_id, _, req_model = (ev.get("model") or "or27:unknown").partition(":")
+        ev_id = int(ev.get("id") or 0)
+        fila_costo = ledger_por_evento.get(ev_id, {})
+        modelo_req = req_model or ev.get("model", "")
+        rol_agente = ev.get("categoria", "") or fila_costo.get("agent_role", "orquestador")
+
+        atributos_span = [
+            {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
+            {"key": "gen_ai.provider.name", "value": {"stringValue": cli_id}},
+            {"key": "gen_ai.system", "value": {"stringValue": cli_id}},
+            {"key": "gen_ai.agent.name", "value": {"stringValue": rol_agente}},
+            {"key": "gen_ai.request.model", "value": {"stringValue": modelo_req}},
+            {"key": "gen_ai.response.model", "value": {"stringValue": ev.get("modelo_real") or modelo_req}},
+            {"key": "or27.role", "value": {"stringValue": rol_agente}},
+            {"key": "or27.tenant.id", "value": {"stringValue": str(fila_costo.get("tenant_id") or tenant_id)}},
+        ]
+        if fila_costo:
+            in_t = int(fila_costo.get("input_tokens") or 0)
+            out_t = int(fila_costo.get("output_tokens") or 0)
+            cr_t = int(fila_costo.get("cache_read_tokens") or 0)
+            cw_t = int(fila_costo.get("cache_write_tokens") or 0)
+            rs_t = int(fila_costo.get("reasoning_tokens") or 0)
+            atributos_span.extend(
+                [
+                    {"key": "gen_ai.usage.input_tokens", "value": {"intValue": str(in_t)}},
+                    {"key": "gen_ai.usage.output_tokens", "value": {"intValue": str(out_t)}},
+                    {"key": "gen_ai.usage.cache_read.input_tokens", "value": {"intValue": str(cr_t)}},
+                    {"key": "gen_ai.usage.cache_creation.input_tokens", "value": {"intValue": str(cw_t)}},
+                    {"key": "gen_ai.usage.reasoning.output_tokens", "value": {"intValue": str(rs_t)}},
+                    {"key": "or27.finops.token_source", "value": {"stringValue": str(fila_costo.get("token_source") or "estimated")}},
+                    {"key": "or27.finops.pricing_version", "value": {"stringValue": str(fila_costo.get("pricing_version") or "")}},
+                    {"key": "or27.finops.api_equivalent_usd", "value": {"doubleValue": float(fila_costo.get("api_equivalente_usd") or 0.0)}},
+                    {"key": "or27.finops.gcp_billed_usd", "value": {"doubleValue": float(fila_costo.get("gcp_bruto_usd") or 0.0)}},
+                    {"key": "or27.finops.effective_net_usd", "value": {"doubleValue": float(fila_costo.get("desembolso_neto_usd") or 0.0)}},
+                ]
+            )
+            for tipo_tok, conteo in (("input", in_t), ("output", out_t)):
+                puntos_tokens.append(
+                    {
+                        "timeUnixNano": str(int(fin_s * 1_000_000_000)),
+                        "count": "1",
+                        "sum": float(conteo),
+                        "attributes": [
+                            {"key": "gen_ai.token.type", "value": {"stringValue": tipo_tok}},
+                            {"key": "gen_ai.provider.name", "value": {"stringValue": cli_id}},
+                            {"key": "gen_ai.request.model", "value": {"stringValue": modelo_req}},
+                        ],
+                    }
+                )
+        puntos_duracion.append(
+            {
+                "timeUnixNano": str(int(fin_s * 1_000_000_000)),
+                "count": "1",
+                "sum": round(dur_s, 4),
+                "attributes": [
+                    {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
+                    {"key": "gen_ai.provider.name", "value": {"stringValue": cli_id}},
+                    {"key": "gen_ai.request.model", "value": {"stringValue": modelo_req}},
+                ],
+            }
+        )
+
         spans.append(
             {
                 "traceId": trace_id,
@@ -102,12 +178,33 @@ def exportar_otlp_json(task_id: str) -> dict:
                 "startTimeUnixNano": str(int(ini_s * 1_000_000_000)),
                 "endTimeUnixNano": str(int(fin_s * 1_000_000_000)),
                 "status": {"code": "STATUS_CODE_ERROR" if ev.get("status") == "error" else "STATUS_CODE_OK"},
+                "attributes": atributos_span,
+            }
+        )
+
+    # Spans directos de cost_ledger sin fila en events (multimodal Vertex AI o cómputo Cloud Run)
+    for fila_libre in (f for f in ledger if f.get("event_id") is None):
+        ts_ns = int(float(fila_libre.get("created") or time.time()) * 1_000_000_000)
+        op_name = "execute_tool" if fila_libre.get("agent_role") == "sandbox" else "chat"
+        spans.append(
+            {
+                "traceId": trace_id,
+                "spanId": _span_id_determinista(f"ledger:{task_id}:{fila_libre['id']}"),
+                "parentSpanId": root_span_id,
+                "name": f"gen_ai.{op_name} {fila_libre.get('model', '')}",
+                "kind": "SPAN_KIND_CLIENT",
+                "startTimeUnixNano": str(ts_ns),
+                "endTimeUnixNano": str(ts_ns + 1_000_000),
+                "status": {"code": "STATUS_CODE_OK"},
                 "attributes": [
-                    {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
-                    {"key": "gen_ai.system", "value": {"stringValue": cli_id}},
-                    {"key": "gen_ai.request.model", "value": {"stringValue": req_model or ev.get("model", "")}},
-                    {"key": "gen_ai.response.model", "value": {"stringValue": ev.get("modelo_real") or req_model}},
-                    {"key": "or27.role", "value": {"stringValue": ev.get("categoria", "")}},
+                    {"key": "gen_ai.operation.name", "value": {"stringValue": op_name}},
+                    {"key": "gen_ai.provider.name", "value": {"stringValue": str(fila_libre.get("provider", ""))}},
+                    {"key": "gen_ai.agent.name", "value": {"stringValue": str(fila_libre.get("agent_role", ""))}},
+                    {"key": "gen_ai.request.model", "value": {"stringValue": str(fila_libre.get("model", ""))}},
+                    {"key": "gen_ai.usage.input_tokens", "value": {"intValue": str(int(fila_libre.get("input_tokens") or 0))}},
+                    {"key": "gen_ai.usage.output_tokens", "value": {"intValue": str(int(fila_libre.get("output_tokens") or 0))}},
+                    {"key": "or27.finops.api_equivalent_usd", "value": {"doubleValue": float(fila_libre.get("api_equivalente_usd") or 0.0)}},
+                    {"key": "or27.finops.gcp_billed_usd", "value": {"doubleValue": float(fila_libre.get("gcp_bruto_usd") or 0.0)}},
                 ],
             }
         )
@@ -131,25 +228,48 @@ def exportar_otlp_json(task_id: str) -> dict:
                 }
             )
 
+    recurso_otel = {
+        "attributes": [
+            {"key": "service.name", "value": {"stringValue": "or27-orchestrator"}},
+            {"key": "service.version", "value": {"stringValue": "4.3.0"}},
+            {"key": "cloud.provider", "value": {"stringValue": "gcp"}},
+            {"key": "cloud.region", "value": {"stringValue": "us-central1"}},
+        ]
+    }
     return {
         "resourceSpans": [
             {
-                "resource": {
-                    "attributes": [
-                        {"key": "service.name", "value": {"stringValue": "or27-orchestrator"}},
-                        {"key": "service.version", "value": {"stringValue": "4.2.0"}},
-                        {"key": "cloud.provider", "value": {"stringValue": "gcp"}},
-                        {"key": "cloud.region", "value": {"stringValue": "us-central1"}},
-                    ]
-                },
+                "resource": recurso_otel,
                 "scopeSpans": [
                     {
-                        "scope": {"name": "or27.genai.otel", "version": "1.0.0"},
+                        "scope": {"name": "or27.genai.otel", "version": "1.1.0"},
                         "spans": spans,
                     }
                 ],
             }
-        ]
+        ],
+        "resourceMetrics": [
+            {
+                "resource": recurso_otel,
+                "scopeMetrics": [
+                    {
+                        "scope": {"name": "or27.genai.otel", "version": "1.1.0"},
+                        "metrics": [
+                            {
+                                "name": "gen_ai.client.token.usage",
+                                "unit": "{token}",
+                                "histogram": {"dataPoints": puntos_tokens},
+                            },
+                            {
+                                "name": "gen_ai.client.operation.duration",
+                                "unit": "s",
+                                "histogram": {"dataPoints": puntos_duracion},
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
     }
 
 

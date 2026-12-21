@@ -36,6 +36,8 @@ Consulta el detalle arquitectónico completo en [PLAN_MAESTRO_OR27.md](PLAN_MAES
 
 - **Capacidad 6.1.1 · Catálogo Versionado de Precios y Contabilidad Paralela FOCUS (`inventario/precios_modelos.json` + `app/finops.py`):**  
   Demuestra disciplina **FinOps for AI** desacoplando tarifas volátiles del código fuente mediante un catálogo versionado con fecha de vigencia y URL oficial de Vertex AI, contemplando contexto largo (`>200k`), lectura/escritura de caché (-90 %) y multiplicador regional (`us-central1` vs. `global`). Implementa la separación contable del estándar **FOCUS** entre *ListCost* (`api_equivalente_usd` Pay-as-You-Go), *BilledCost* (`gcp_bruto_usd`) y *EffectiveCost* (`desembolso_neto_usd`), permitiendo medir economía unitaria empresarial en paralelo sin limitar cuotas planas ni créditos.
+- **Capacidad 6.1.2 · Observabilidad de Tokens en Tiempo Real, `cost_ledger` Append-Only y OpenTelemetry GenAI (`app/finops.py` + `app/observabilidad.py`):**  
+  Resuelve la brecha entre la facturación diferida de la nube (latencia de horas) y el control en caliente de sistemas multiagente extrayendo `usage_metadata` exacto de Vertex AI y CLIs (`input`, `output`, `cache_read`, `cache_write`, `reasoning`) más cómputo vCPU/GiB-s de Cloud Run. Persiste cada cargo en un libro mayor inmutable (`cost_ledger`), lo transmite al instante vía SSE (`COST_UPDATED`) y exporta spans e histogramas oficiales **OpenTelemetry GenAI** (`gen_ai.usage.*`, `gen_ai.client.token.usage`).
 
 ---
 

@@ -249,6 +249,20 @@ def quitar_flags_obsoletos(args: list[str], parametros: list[str]) -> tuple[list
     return nuevos, eliminados
 
 
+def limpiar_metadatos_llamada() -> None:
+    _ULTIMA_LLAMADA.meta = None
+
+
+def guardar_uso_ultima_llamada(uso: dict | None) -> None:
+    if not isinstance(uso, dict):
+        return
+    actual = getattr(_ULTIMA_LLAMADA, "meta", None)
+    if not isinstance(actual, dict):
+        actual = {"accepted_params": {}, "degraded_params": []}
+        _ULTIMA_LLAMADA.meta = actual
+    actual["usage"] = dict(uso)
+
+
 def metadatos_ultima_llamada() -> dict:
     return dict(getattr(_ULTIMA_LLAMADA, "meta", None) or {"accepted_params": {}, "degraded_params": []})
 
@@ -415,6 +429,8 @@ def leer(ruta, stdout):
             if final.get("status") != "SUCCESS":
                 raise diagnostico(str(final))
             contenido = final["structured_output"]
+            uso_agy = final.get("usage") or next((x.get("usage") for x in reversed(eventos) if isinstance(x.get("usage"), dict)), None)
+            guardar_uso_ultima_llamada(uso_agy)
             real, costo = ruta.modelo, None
         elif ruta.cli == "vibe":
             mensajes = json.loads(stdout)
@@ -431,10 +447,13 @@ def leer(ruta, stdout):
                 final = obj[-1]
                 real = obj[0].get("model", ruta.modelo)
                 campo = "structured_result"
+                guardar_uso_ultima_llamada(final.get("usage") or final.get("stats"))
             else:
                 final = obj
                 real = next(iter(final.get("modelUsage", {})), ruta.canonico)
                 campo = "structured_output"
+                uso_claude = (final.get("modelUsage") or {}).get(real) or final.get("usage")
+                guardar_uso_ultima_llamada(uso_claude)
             if final.get("type") != "result" or final.get("is_error") or final.get("subtype") != "success":
                 raise diagnostico(str(final))
             if real != ruta.canonico:

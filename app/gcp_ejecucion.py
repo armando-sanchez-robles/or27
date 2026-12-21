@@ -13,7 +13,7 @@ import urllib.request
 import uuid
 import zipfile
 
-from . import artefactos, cola, ejecucion_contratos as contratos, eventos, gcp_storage, seguridad_gcp
+from . import artefactos, cola, ejecucion_contratos as contratos, eventos, finops, gcp_storage, seguridad_gcp
 
 COLAB_MCP_URL = "https://colaboratory.googleapis.com/mcp"
 _MAX_CONCURRENT = max(1, int(os.getenv("OR27_MAX_CONCURRENT_JOBS") or "4"))
@@ -225,6 +225,21 @@ def ejecutar_vertex_sandbox(
     outcome = str(getattr(res_exec, "outcome", ""))
     output = getattr(res_exec, "output", "") or ""
     ok = "OUTCOME_OK" in outcome.upper()
+    toks_vtx = finops.extraer_tokens_vertex_response(resp)
+    finops.registrar_uso_y_costo(
+        task_id=task_id,
+        turno=turno,
+        agent_role="vertex_sandbox",
+        proveedor_cli="vertex",
+        modelo=modelo_vtx,
+        familia="gemini",
+        region=loc_vtx,
+        token_source="exact" if toks_vtx["exacto"] else "estimated",
+        input_tokens=toks_vtx["input"] or finops.estimar_tokens_texto(instruccion_exacta),
+        output_tokens=toks_vtx["output"] or finops.estimar_tokens_texto(output),
+        cache_read_tokens=toks_vtx["cache_read"],
+        reasoning_tokens=toks_vtx["reasoning"],
+    )
     if task_id and output:
         eventos.BUS.emitir_consola(task_id, output, canal="stdout" if ok else "stderr", turno=turno, actor="vertex-sandbox")
     if task_id:
@@ -412,6 +427,19 @@ def ejecutar_cloud_run_job(
 
                 if artefactos_gcs:
                     resumen["artefactos_gcs"] = artefactos_gcs
+                dur_cr = max(0.1, float(resumen.get("duracion_s") or 1.0))
+                finops.registrar_uso_y_costo(
+                    task_id=task_id,
+                    turno=turno,
+                    agent_role="sandbox",
+                    proveedor_cli="cloud-run",
+                    modelo=cfg.cloud_run_job,
+                    familia="gemini",
+                    region=cfg.region,
+                    token_source="compute",
+                    vcpu_segundos=dur_cr * 2.0,
+                    gib_segundos=dur_cr * 2.0,
+                )
                 return contratos.normalizar_resultado(resumen)
         finally:
             _borrar_blobs_staging(cfg, [blob_in, blob_out])

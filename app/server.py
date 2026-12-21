@@ -28,6 +28,7 @@ from . import (
     estado as db,
     estrategias,
     eventos,
+    finops,
     gcp_ejecucion,
     gcp_preview,
     gcp_storage,
@@ -66,6 +67,7 @@ async def lifespan(app):
     db.iniciar()
     memoria.iniciar()
     eventos.asegurar_tabla_sqlite()
+    finops.asegurar_tabla_finops()
     despachador = cola.DespachadorDurable(ejecutar, workers=2)
     despachador.iniciar()
     try:
@@ -543,6 +545,7 @@ def detalle(tid: str):
         )
     t["previsualizable"] = gcp_preview.es_proyecto_previsualizable(t["archivos"])
     t["tipo_preview"] = gcp_preview.clasificar_tipo_preview(t["archivos"])
+    t["finops"] = finops.resumen_costo_tarea(tid)
     return t
 
 

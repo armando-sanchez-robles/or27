@@ -1,11 +1,14 @@
 """Suite de verificación offline para Capacidad 6.1 (FinOps para IA, catálogo versionado y contabilidad paralela FOCUS)."""
 import ast
 import json
+import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from . import finops, proveedores
+from . import contratos, estado as db, eventos, finops, memoria, observabilidad, proveedores, selector
 
 
 class VerificarFinOps(unittest.TestCase):
@@ -100,6 +103,100 @@ class VerificarFinOps(unittest.TestCase):
             ruta_custom.write_text(json.dumps(custom), encoding="utf-8")
             cat_cargado = finops.cargar_catalogo_precios(ruta_custom)
             self.assertEqual(cat_cargado["version_catalogo"], "2026.12.99-test")
+
+    def test_04_extraccion_tokens_cost_ledger_sse_y_otel_genai(self):
+        # 1) Verificar descuento de cached_content_token_count en Vertex AI usage_metadata
+        fake_resp = SimpleNamespace(
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=1500,
+                candidates_token_count=400,
+                cached_content_token_count=500,
+                thoughts_token_count=200,
+            )
+        )
+        toks_vtx = finops.extraer_tokens_vertex_response(fake_resp)
+        self.assertTrue(toks_vtx["exacto"])
+        self.assertEqual(toks_vtx["input"], 1000)
+        self.assertEqual(toks_vtx["cache_read"], 500)
+        self.assertEqual(toks_vtx["output"], 400)
+        self.assertEqual(toks_vtx["reasoning"], 200)
+
+        # 2) Selector.pedir -> cost_ledger -> COST_UPDATED en SSE -> spans y métricas OTel GenAI
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with (
+                patch.object(db, "DB", base / "finops_t4.sqlite"),
+                patch.object(db, "TASKS", base / "tareas"),
+                patch.dict(os.environ, {"OR27_DB_BACKEND": "sqlite", "OR27_EMBEDDINGS": "0"}, clear=False),
+            ):
+                db.iniciar()
+                memoria.iniciar()
+                eventos.asegurar_tabla_sqlite()
+                finops.asegurar_tabla_finops()
+
+                perfil = proveedores.Ruta("agy", "1.6.1", "claude-sonnet-5-5-low", "claude", "claude-sonnet-5-5-low", {"plan": 1}, ("agy",))
+                tid = db.crear("Diseña arquitectura FinOps en tiempo real")
+                t = db.obtener(tid)
+                t["flujo"]["tenant_id"] = "equipo-arquitectura"
+                db.actualizar(t)
+
+                def _invocar_con_uso(ruta, prompt, schema):
+                    proveedores.guardar_uso_ultima_llamada(
+                        {
+                            "input_tokens": 2500,
+                            "output_tokens": 600,
+                            "cache_read_input_tokens": 1000,
+                            "reasoning_tokens": 300,
+                        }
+                    )
+                    return (
+                        {
+                            "limite": "",
+                            "criterios": ["Registrar tokens"],
+                            "pasos": [{"titulo": "Diseño", "instruccion": "Escribir", "tipo": "texto", "rutas": ["finops.txt"]}],
+                        },
+                        ruta.canonico,
+                        None,
+                    )
+
+                with (
+                    patch.dict(proveedores.RUTAS, {perfil.clave: perfil}, clear=True),
+                    patch.object(proveedores, "invocar", side_effect=_invocar_con_uso),
+                ):
+                    sel = selector.Selector(t)
+                    sel.pedir("Turno 1 · Planificación", "plan", "Prompt de prueba", contratos.PLAN, lambda x: x)
+
+                resumen = finops.resumen_costo_tarea(tid)
+                self.assertEqual(resumen["operaciones"], 1)
+                self.assertEqual(resumen["input_tokens"], 2500)
+                self.assertEqual(resumen["output_tokens"], 600)
+                self.assertEqual(resumen["cache_read_tokens"], 1000)
+                self.assertEqual(resumen["reasoning_tokens"], 300)
+                self.assertGreater(resumen["api_equivalente_usd"], 0.0)
+                self.assertEqual(resumen["desembolso_neto_usd"], 0.0)
+
+                hist_sse = eventos.BUS.historial(tid)
+                ev_cost = [e for e in hist_sse if e["event_type"] == "COST_UPDATED"]
+                self.assertEqual(len(ev_cost), 1)
+                self.assertEqual(ev_cost[0]["payload"]["token_source"], "exact")
+
+                otlp = observabilidad.exportar_otlp_json(tid)
+                spans = otlp["resourceSpans"][0]["scopeSpans"][0]["spans"]
+                span_chat = next(s for s in spans if s["name"].startswith("gen_ai.chat"))
+                mapa_attr = {a["key"]: a["value"] for a in span_chat["attributes"]}
+                self.assertEqual(mapa_attr["gen_ai.provider.name"]["stringValue"], "agy")
+                self.assertEqual(mapa_attr["gen_ai.agent.name"]["stringValue"], "plan")
+                self.assertEqual(mapa_attr["gen_ai.usage.input_tokens"]["intValue"], "2500")
+                self.assertEqual(mapa_attr["gen_ai.usage.output_tokens"]["intValue"], "600")
+                self.assertEqual(mapa_attr["gen_ai.usage.cache_read.input_tokens"]["intValue"], "1000")
+                self.assertEqual(mapa_attr["gen_ai.usage.reasoning.output_tokens"]["intValue"], "300")
+                self.assertGreater(mapa_attr["or27.finops.api_equivalent_usd"]["doubleValue"], 0.0)
+                self.assertEqual(mapa_attr["or27.tenant.id"]["stringValue"], "equipo-arquitectura")
+
+                metricas = otlp["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+                nombres_m = {m["name"] for m in metricas}
+                self.assertIn("gen_ai.client.token.usage", nombres_m)
+                self.assertIn("gen_ai.client.operation.duration", nombres_m)
 
 
 if __name__ == "__main__":

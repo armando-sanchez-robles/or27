@@ -4,7 +4,7 @@ import os
 import time
 from dataclasses import replace
 
-from . import cola, estado, eventos, proveedores
+from . import cola, estado, eventos, finops, proveedores
 from .contratos import validar
 from .proveedores import Fallo, RUTAS
 
@@ -106,6 +106,7 @@ class Selector:
                         etapa=etapa,
                         permitir_cli_argv=self.permitir_cli_argv,
                     ):
+                        proveedores.limpiar_metadatos_llamada()
                         datos, real, costo = proveedores.invocar(ruta, prompt, schema)
                     meta_cli = proveedores.metadatos_ultima_llamada()
                     manifiesto = eventos.construir_manifiesto_llamada(
@@ -127,10 +128,40 @@ class Selector:
                 error = e
             duracion = time.monotonic() - inicio
             evento = existente["event_id"] if existente else None
+            registro_finops = None
             if evento is None:
                 evento = estado.registrar(self.tarea["id"], etapa, rol, ruta, motivo,
                                           duracion, real, costo, error)
                 estado.vincular_captura(self.tarea["id"], etapa, ruta.clave, digest, evento)
+                meta_uso = (manifiesto or {}).get("usage") or proveedores.metadatos_ultima_llamada().get("usage")
+                toks = finops.extraer_tokens_dict_uso(meta_uso)
+                if toks["exacto"]:
+                    fuente_tok = "exact"
+                    in_t, out_t = toks["input"], toks["output"]
+                    cr_t, cw_t, rs_t = toks["cache_read"], toks["cache_write"], toks["reasoning"]
+                else:
+                    fuente_tok = "estimated"
+                    in_t = finops.estimar_tokens_texto(prompt)
+                    out_t = finops.estimar_tokens_texto(estado.serializar(datos)) if error is None and isinstance(datos, dict) else 0
+                    cr_t = cw_t = rs_t = 0
+                registro_finops = finops.registrar_uso_y_costo(
+                    task_id=self.tarea["id"],
+                    turno=turno_act,
+                    event_id=evento,
+                    tenant_id=str(self.tarea.get("flujo", {}).get("tenant_id") or "personal"),
+                    agent_role=rol,
+                    proveedor_cli=ruta.cli,
+                    modelo=real or ruta.canonico or ruta.modelo,
+                    familia=ruta.familia,
+                    region="global",
+                    token_source=fuente_tok,
+                    input_tokens=in_t,
+                    output_tokens=out_t,
+                    cache_read_tokens=cr_t,
+                    cache_write_tokens=cw_t,
+                    reasoning_tokens=rs_t,
+                    costo_reportado_proveedor_usd=costo if isinstance(costo, (int, float)) else None,
+                )
             eventos.BUS.emitir(
                 self.tarea["id"],
                 "MODEL_CALL_FINISHED",
@@ -141,6 +172,9 @@ class Selector:
                     "model_resolved": real,
                     "duration_s": round(duracion, 4),
                     "cost_usd": costo,
+                    "api_equivalente_usd": (registro_finops or {}).get("api_equivalente_usd"),
+                    "tokens": (registro_finops or {}).get("tokens"),
+                    "token_source": (registro_finops or {}).get("token_source"),
                     "status": "error" if error else "ok",
                     "error_code": error.codigo if error else "",
                     "manifest": manifiesto or {},
