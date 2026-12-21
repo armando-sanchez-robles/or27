@@ -4,7 +4,7 @@ import os
 import time
 from dataclasses import replace
 
-from . import estado, proveedores
+from . import cola, estado, eventos, proveedores
 from .contratos import validar
 from .proveedores import Fallo, RUTAS
 
@@ -58,6 +58,8 @@ class Selector:
         errores = []
         ultimo = None
         for _ in range(3):
+            if cola.cancelacion_solicitada(self.tarea["id"]):
+                raise cola.TrabajoCancelado("Ejecución cancelada por solicitud del usuario.")
             opciones = [p for p in opciones if p[1].cli not in self.inactivos]
             if not opciones:
                 break
@@ -78,21 +80,63 @@ class Selector:
             digest = hashlib.sha256(estado.serializar(
                 {"prompt": prompt, "schema": schema, "perfil": ruta.clave}).encode("utf-8")).hexdigest()
             existente = estado.captura(self.tarea["id"], etapa, ruta.clave, digest)
+            turno_act = estado.turno_actual(self.tarea)
+            ev_inicio = eventos.BUS.emitir(
+                self.tarea["id"],
+                "MODEL_CALL_STARTED",
+                {"stage": etapa, "role": rol, "profile": ruta.clave, "replay": bool(existente), "input_sha256": digest},
+                turno=turno_act,
+                actor=ruta.clave,
+            )
+            manifiesto = None
             try:
                 if existente:
                     datos, real, costo = existente["datos"], existente["real"], existente["cost"]
+                    manifiesto = existente.get("manifest") or {}
                 else:
                     datos, real, costo = proveedores.invocar(ruta, prompt, schema)
-                    estado.guardar_captura(self.tarea["id"], etapa, ruta.clave, digest, datos, real, costo)
+                    meta_cli = proveedores.metadatos_ultima_llamada()
+                    manifiesto = eventos.construir_manifiesto_llamada(
+                        modelo_solicitado=ruta.modelo,
+                        modelo_resuelto=real or ruta.modelo,
+                        ruta_cli=ruta.cli,
+                        version_cli=ruta.version,
+                        input_sha256=digest,
+                        parametros_aceptados=meta_cli.get("accepted_params"),
+                        parametros_degradados=meta_cli.get("degraded_params"),
+                        procedencia=etapa,
+                    )
+                    estado.guardar_captura(
+                        self.tarea["id"], etapa, ruta.clave, digest, datos, real, costo, manifest=manifiesto
+                    )
                 validar(datos, schema)
                 salida = comprobar(datos)
             except Fallo as e:
                 error = e
+            duracion = time.monotonic() - inicio
             evento = existente["event_id"] if existente else None
             if evento is None:
                 evento = estado.registrar(self.tarea["id"], etapa, rol, ruta, motivo,
-                                          time.monotonic() - inicio, real, costo, error)
+                                          duracion, real, costo, error)
                 estado.vincular_captura(self.tarea["id"], etapa, ruta.clave, digest, evento)
+            eventos.BUS.emitir(
+                self.tarea["id"],
+                "MODEL_CALL_FINISHED",
+                {
+                    "stage": etapa,
+                    "role": rol,
+                    "profile": ruta.clave,
+                    "model_resolved": real,
+                    "duration_s": round(duracion, 4),
+                    "cost_usd": costo,
+                    "status": "error" if error else "ok",
+                    "error_code": error.codigo if error else "",
+                    "manifest": manifiesto or {},
+                },
+                turno=turno_act,
+                actor=ruta.clave,
+                parent_event_id=ev_inicio["seq"] if ev_inicio["seq"] > 0 else None,
+            )
             if error is None:
                 return salida, ruta.clave, evento
             ultimo = ruta.cli

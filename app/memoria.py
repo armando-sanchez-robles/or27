@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import estado as db
+from .almacen import es_postgres
 
 MAX_FRAGMENTO = 1600
 MAX_CONTEXTO = 24000
@@ -54,6 +55,8 @@ def cargar_vec(conn):
 
 
 def iniciar():
+    if es_postgres():
+        return
     with conexion() as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("""CREATE TABLE IF NOT EXISTS chunks (
@@ -131,6 +134,10 @@ def fragmentos(ruta, texto, tipo="archivo"):
 
 
 def indexar(proyecto, tarea, turno, entradas, ambito="archivo", snapshot=""):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        return repositorio_pg.indexar_fragmentos_pg(proyecto, tarea, turno, entradas, fragmentos, ambito=ambito, snapshot=snapshot)
     nuevos = []
     with conexion() as conn:
         if ambito in ("archivo", "criterio"):
@@ -226,17 +233,19 @@ def sincronizar(t, archivos, embeddings=True):
     criterios = flow.get("criterios", [])
     nuevos += indexar(proyecto, t["id"], turno, [{"ruta": f"criterios/{i}.md", "contenido": c,
                                                 "tipo": "criterio"} for i, c in enumerate(criterios)], "criterio", snapshot)
-    with db.conexion() as conn:
-        conn.execute("UPDATE decisions SET sustituida_en=? WHERE proyecto=? AND sustituida_en IS NULL", (turno, proyecto))
-        for i, criterio in enumerate(criterios):
-            conn.execute("INSERT OR REPLACE INTO decisions(proyecto,clave,turno,valor,origen,sustituida_en) VALUES(?,?,?,?,?,NULL)",
-                         (proyecto, f"criterio:{i}", turno, criterio, t["id"]))
+    db.actualizar_decisiones(proyecto, turno, criterios, t["id"])
     resultado = {"fragmentos_nuevos": len(nuevos), "embeddings": "desactivados"}
     forzado = os.getenv("OR27_EMBEDDINGS", "auto").lower() in ("1", "true", "on", "si")
     conviene = forzado or turno > 3 or sum(len(a["contenido"]) for a in archivos) > MAX_CONTEXTO
-    if embeddings and nuevos and conviene:
-        respuesta = llamar_trabajador({"accion": "indexar", "ids": nuevos})
-        resultado["embeddings"] = "correcto" if respuesta.get("ok") else respuesta.get("motivo", "error")
+    if embeddings and (nuevos or es_postgres()) and conviene:
+        if es_postgres():
+            from .almacen import repositorio_pg
+
+            ok, motivo = repositorio_pg.indexar_embeddings_pg(proyecto, nuevos)
+            resultado["embeddings"] = "correcto" if ok else motivo
+        elif nuevos:
+            respuesta = llamar_trabajador({"accion": "indexar", "ids": nuevos})
+            resultado["embeddings"] = "correcto" if respuesta.get("ok") else respuesta.get("motivo", "error")
     flow["memoria"] = resultado
     return resultado
 
@@ -260,6 +269,10 @@ def vector_consulta(consulta):
 
 
 def recuperar(proyecto, consulta, limite=8):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        return repositorio_pg.recuperar_pg(proyecto, consulta, limite=limite)
     inicio = time.monotonic()
     candidatos = {}
     palabras = re.findall(r"[\w./-]{2,}", consulta, re.UNICODE)[:10]
@@ -353,6 +366,11 @@ def fuentes_faltantes(t, archivos, recuperados):
 
 
 def reconstruir(t, archivos):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        repositorio_pg.reconstruir_pg(t["flujo"]["proyecto"])
+        return sincronizar(t, archivos)
     with conexion() as conn:
         if cargar_vec(conn):
             conn.execute("DELETE FROM vec_chunks WHERE proyecto=?", (t["flujo"]["proyecto"],))

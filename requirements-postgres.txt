@@ -1,2 +1,3 @@
 psycopg[binary,pool]>=3.2,<4
 pgvector>=0.3,<0.4
+cloud-sql-python-connector[psycopg]>=1.14,<2

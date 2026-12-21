@@ -1,5 +1,5 @@
--- Esquema PostgreSQL + pgvector para OR27 (rg-or27-lab-centralus)
--- Reemplaza datos/orquestador.sqlite y datos/memoria.sqlite
+-- Esquema Cloud SQL for PostgreSQL 16 + pgvector para OR27 (or27-lab-2026)
+-- Incluye estado transaccional, event_log append-only, cola durable jobs y memoria híbrida ('simple' + 'spanish' + vector 768)
 
 CREATE EXTENSION IF NOT EXISTS vector;
 
@@ -7,7 +7,7 @@ CREATE SCHEMA IF NOT EXISTS orquestador;
 CREATE SCHEMA IF NOT EXISTS memoria;
 
 -- =========================================================================
--- Esquema transaccional: orquestador
+-- Esquema transaccional y ejecución durable: orquestador
 -- =========================================================================
 
 CREATE TABLE IF NOT EXISTS orquestador.tasks (
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS orquestador.tasks (
 
 CREATE TABLE IF NOT EXISTS orquestador.events (
     id BIGSERIAL PRIMARY KEY,
-    task_id TEXT NOT NULL REFERENCES orquestador.tasks(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL REFERENCES orquestador.tasks(id) ON DELETE RESTRICT,
     stage TEXT NOT NULL,
     model TEXT NOT NULL,
     duration DOUBLE PRECISION NOT NULL,
@@ -103,7 +103,7 @@ CREATE TABLE IF NOT EXISTS orquestador.decisions (
 );
 
 CREATE TABLE IF NOT EXISTS orquestador.captures (
-    task_id TEXT NOT NULL REFERENCES orquestador.tasks(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL REFERENCES orquestador.tasks(id) ON DELETE RESTRICT,
     stage TEXT NOT NULL,
     profile TEXT NOT NULL,
     input_sha256 TEXT NOT NULL,
@@ -111,17 +111,55 @@ CREATE TABLE IF NOT EXISTS orquestador.captures (
     real TEXT NOT NULL,
     cost DOUBLE PRECISION,
     event_id BIGINT,
+    manifest JSONB NOT NULL DEFAULT '{}'::jsonb,
     created DOUBLE PRECISION NOT NULL,
     PRIMARY KEY (task_id, stage, profile, input_sha256)
+);
+
+-- Registro append-only de eventos OR27Event (compatible AG-UI / SSE Last-Event-ID)
+CREATE TABLE IF NOT EXISTS orquestador.event_log (
+    seq BIGSERIAL PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES orquestador.tasks(id) ON DELETE RESTRICT,
+    turno INTEGER NOT NULL DEFAULT 1,
+    event_type TEXT NOT NULL,
+    trace_id TEXT NOT NULL DEFAULT '',
+    parent_event_id BIGINT,
+    actor TEXT NOT NULL DEFAULT '',
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created DOUBLE PRECISION NOT NULL
+);
+
+-- Cola durable de trabajos con leases, heartbeats, reintentos y cancelación real
+CREATE TABLE IF NOT EXISTS orquestador.jobs (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES orquestador.tasks(id) ON DELETE CASCADE,
+    turno INTEGER NOT NULL DEFAULT 1,
+    kind TEXT NOT NULL DEFAULT 'ejecutar_tarea',
+    status TEXT NOT NULL,
+    worker_id TEXT NOT NULL DEFAULT '',
+    attempt INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    available_at DOUBLE PRECISION NOT NULL,
+    lease_until DOUBLE PRECISION,
+    heartbeat_at DOUBLE PRECISION,
+    cancel_requested BOOLEAN NOT NULL DEFAULT FALSE,
+    idempotency_key TEXT UNIQUE,
+    last_error TEXT NOT NULL DEFAULT '',
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created DOUBLE PRECISION NOT NULL,
+    updated DOUBLE PRECISION NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS events_por_tarea ON orquestador.events (task_id, id);
 CREATE INDEX IF NOT EXISTS messages_por_tarea ON orquestador.messages (task_id, turno, id);
 CREATE INDEX IF NOT EXISTS decisions_vigentes ON orquestador.decisions (proyecto, clave, sustituida_en);
 CREATE INDEX IF NOT EXISTS tasks_status_created ON orquestador.tasks (status, created DESC);
+CREATE INDEX IF NOT EXISTS event_log_task_seq ON orquestador.event_log (task_id, seq);
+CREATE INDEX IF NOT EXISTS jobs_claim_idx ON orquestador.jobs (status, available_at, lease_until);
+CREATE INDEX IF NOT EXISTS jobs_task_idx ON orquestador.jobs (task_id, created DESC);
 
 -- =========================================================================
--- Esquema derivado (búsqueda híbrida RRF): memoria
+-- Esquema derivado (búsqueda híbrida FTS 'simple' + 'spanish' + HNSW RRF): memoria
 -- =========================================================================
 
 CREATE TABLE IF NOT EXISTS memoria.chunks (
@@ -140,9 +178,11 @@ CREATE TABLE IF NOT EXISTS memoria.chunks (
     vigente BOOLEAN NOT NULL DEFAULT TRUE,
     modelo TEXT NOT NULL DEFAULT '',
     texto TEXT NOT NULL,
-    embedding vector(384),
+    embedding vector(768),
     tsv tsvector GENERATED ALWAYS AS (
-        to_tsvector('spanish', coalesce(ruta, '') || ' ' || coalesce(simbolo, '') || ' ' || coalesce(texto, ''))
+        setweight(to_tsvector('simple', coalesce(ruta, '') || ' ' || coalesce(simbolo, '')), 'A') ||
+        setweight(to_tsvector('simple', coalesce(texto, '')), 'B') ||
+        setweight(to_tsvector('spanish', coalesce(texto, '')), 'C')
     ) STORED,
     UNIQUE (proyecto, ambito, ruta, linea_inicio, sha256)
 );
@@ -150,7 +190,8 @@ CREATE TABLE IF NOT EXISTS memoria.chunks (
 CREATE TABLE IF NOT EXISTS memoria.consultas (
     sha256 TEXT PRIMARY KEY,
     modelo TEXT NOT NULL,
-    vector BYTEA NOT NULL
+    embedding vector(768) NOT NULL,
+    created DOUBLE PRECISION NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS memoria.meta (
@@ -163,3 +204,33 @@ CREATE INDEX IF NOT EXISTS memoria_chunks_tsv ON memoria.chunks USING GIN (tsv);
 CREATE INDEX IF NOT EXISTS memoria_chunks_embedding_hnsw
     ON memoria.chunks USING hnsw (embedding vector_cosine_ops)
     WHERE embedding IS NOT NULL;
+
+-- =========================================================================
+-- Privilegio mínimo para el rol IAM de runtime (auditoría estrictamente append-only)
+-- =========================================================================
+DO $$
+DECLARE
+    rol_runtime TEXT := 'or27-control-broker@or27-lab-2026.iam';
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = rol_runtime) THEN
+        EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA orquestador, memoria FROM %I', rol_runtime);
+        EXECUTE format('GRANT USAGE ON SCHEMA orquestador, memoria TO %I', rol_runtime);
+        EXECUTE format('GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA orquestador, memoria TO %I', rol_runtime);
+
+        -- Tablas operativas: CRUD normal
+        EXECUTE format(
+            'GRANT SELECT, INSERT, UPDATE, DELETE ON '
+            'orquestador.tasks, orquestador.messages, orquestador.turns, '
+            'orquestador.snapshots, orquestador.snapshot_revisions, '
+            'orquestador.decisions, orquestador.jobs, '
+            'memoria.chunks, memoria.consultas, memoria.meta TO %I',
+            rol_runtime
+        );
+
+        -- Tablas de auditoría / replay: estrictamente append-only (sin DELETE ni mutación de payload)
+        EXECUTE format('GRANT SELECT, INSERT ON orquestador.event_log TO %I', rol_runtime);
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE (calidad) ON orquestador.events TO %I', rol_runtime);
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE (event_id) ON orquestador.captures TO %I', rol_runtime);
+    END IF;
+END
+$$;

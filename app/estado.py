@@ -9,6 +9,8 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from .almacen import es_postgres
+
 ROOT = Path(__file__).resolve().parent.parent
 BASE = Path(os.getenv("OR27_WORKDIR", ROOT)).resolve()
 DB = BASE / "datos/orquestador.sqlite"
@@ -57,8 +59,26 @@ def conexion():
 
 
 def iniciar():
-    DB.parent.mkdir(parents=True, exist_ok=True)
     TASKS.mkdir(parents=True, exist_ok=True)
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        interrupted_ids, faltantes, viejas_ids = repositorio_pg.iniciar_orquestador(TERMINALES)
+        for tid in interrupted_ids:
+            t = obtener(tid)
+            for step in t["plan"]:
+                if step.get("estado") == "ejecutando":
+                    step["estado"] = "interrumpido"
+            actualizar(t, status="interrumpida", stage="Interrumpida",
+                       error="El servicio se detuvo. El progreso guardado sigue disponible.")
+        for row in faltantes:
+            guardar_mensaje(row["id"], 1, "user", row["request"], row["created"])
+            actualizar(obtener(row["id"]))
+        for tid in viejas_ids:
+            if (TASKS / tid).is_dir():
+                exportar(obtener(tid))
+        return
+    DB.parent.mkdir(parents=True, exist_ok=True)
     with conexion() as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=NORMAL")
@@ -95,6 +115,9 @@ def iniciar():
         task_columns = {r["name"] for r in db.execute("PRAGMA table_info(tasks)")}
         if "generation" not in task_columns:
             db.execute("ALTER TABLE tasks ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
+        cap_columns = {r["name"] for r in db.execute("PRAGMA table_info(captures)")}
+        if "manifest" not in cap_columns:
+            db.execute("ALTER TABLE captures ADD COLUMN manifest TEXT NOT NULL DEFAULT '{}'")
         db.execute("""INSERT OR IGNORE INTO snapshot_revisions(task_id,turno,revision,manifest,review,status,veredicto,created)
                       SELECT task_id,turno,0,manifest,review,status,veredicto,created FROM snapshots""")
         db.execute("CREATE INDEX IF NOT EXISTS por_tarea ON events(task_id,id)")
@@ -132,7 +155,38 @@ TERMINALES = {"APROBADO": ("completada", "Entrega aprobada"),
               "INCIERTO": ("incierta", "Revisión no concluyente")}
 
 
+def listar_tareas(limit=None, offset=0, status=None):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        return repositorio_pg.listar_tareas(limit=limit, offset=offset, status=status)
+    sql = "SELECT id,request,status,stage,created,updated,veredicto FROM tasks"
+    params = []
+    if status:
+        sql += " WHERE status=?"
+        params.append(status)
+    sql += " ORDER BY created DESC"
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
+    with conexion() as db:
+        return [dict(x) for x in db.execute(sql, params)]
+
+
+def eventos_tarea(tid):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        return repositorio_pg.eventos_tarea(tid)
+    with conexion() as db:
+        return [dict(r) for r in db.execute("SELECT * FROM events WHERE task_id=? ORDER BY id", (tid,))]
+
+
 def obtener(tid):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        return repositorio_pg.obtener_tarea(tid)
     with conexion() as db:
         row = db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
     if not row:
@@ -148,12 +202,20 @@ def turno_actual(t):
 
 
 def mensajes(tid):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        return repositorio_pg.mensajes(tid)
     with conexion() as db:
         return [dict(r) for r in db.execute(
             "SELECT * FROM messages WHERE task_id=? ORDER BY turno,id", (tid,))]
 
 
 def mensajes_recientes(tid, turno, limite=2):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        return repositorio_pg.mensajes_recientes(tid, turno, limite=limite)
     with conexion() as db:
         return [dict(r) for r in db.execute(
             "SELECT * FROM messages WHERE task_id=? AND rol='user' AND turno>1 AND turno<? ORDER BY turno DESC LIMIT ?",
@@ -163,9 +225,14 @@ def mensajes_recientes(tid, turno, limite=2):
 def guardar_mensaje(tid, turno, rol, contenido, created=None):
     created = created or time.time()
     digest = hashlib.sha256(contenido.encode("utf-8")).hexdigest()
-    with conexion() as db:
-        db.execute("INSERT INTO messages(task_id,turno,rol,contenido,created,sha256) VALUES(?,?,?,?,?,?)",
-                   (tid, turno, rol, contenido, created, digest))
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        repositorio_pg.guardar_mensaje(tid, turno, rol, contenido, created, digest)
+    else:
+        with conexion() as db:
+            db.execute("INSERT INTO messages(task_id,turno,rol,contenido,created,sha256) VALUES(?,?,?,?,?,?)",
+                       (tid, turno, rol, contenido, created, digest))
     guardar(TASKS / tid / "mensajes" / f"turno-{turno:04d}-{rol}.json",
             serializar(dict(task_id=tid, turno=turno, rol=rol, contenido=contenido,
                             created=created, sha256=digest)))
@@ -205,18 +272,31 @@ def _exportar_snapshot(t, nuevo, exportado):
 
 
 def registrar_snapshot(t):
-    with conexion() as db:
-        nuevo, exportado = _snapshot_en_db(db, t)
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        nuevo, exportado = repositorio_pg.registrar_snapshot(t, turno_actual(t), serializar)
+    else:
+        with conexion() as db:
+            nuevo, exportado = _snapshot_en_db(db, t)
     _exportar_snapshot(t, nuevo, exportado)
 
 
 def snapshots(tid):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        return repositorio_pg.snapshots(tid)
     with conexion() as db:
         return [dict(r) for r in db.execute(
             "SELECT * FROM snapshots WHERE task_id=? ORDER BY turno", (tid,))]
 
 
 def snapshot(tid, turno):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        return repositorio_pg.snapshot(tid, turno)
     with conexion() as db:
         row = db.execute("SELECT * FROM snapshots WHERE task_id=? AND turno=?", (tid, turno)).fetchone()
     if not row:
@@ -249,22 +329,29 @@ def exportar(t):
 def actualizar(t, snapshot=False, **fields):
     anterior = int(t.get("generation", 0) or 0)
     t.update(fields, updated=time.time(), generation=anterior + 1)
-    with conexion() as db:
-        cursor = db.execute("""UPDATE tasks SET status=?,stage=?,plan=?,review=?,error=?,updated=?,veredicto=?,
-                      flujo=?,generation=? WHERE id=? AND generation=?""",
-                   (t["status"], t["stage"], serializar(t["plan"]), t["review"], t["error"],
-                    t["updated"], t["veredicto"], serializar(t["flujo"]), t["generation"], t["id"], anterior))
-        if cursor.rowcount != 1:
-            raise ConflictoEstado("La tarea cambió mediante otra ejecución; se descarta la escritura obsoleta.")
-        turno = turno_actual(t)
-        db.execute("""INSERT INTO turns(task_id,turno,request,status,stage,plan,review,error,created,updated,veredicto)
-                      VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task_id,turno) DO UPDATE SET
-                      status=excluded.status,stage=excluded.stage,plan=excluded.plan,review=excluded.review,
-                      error=excluded.error,updated=excluded.updated,veredicto=excluded.veredicto""",
-                   (t["id"], turno, t["flujo"].get("actual", t["request"]), t["status"], t["stage"],
-                    serializar(t["plan"]), t["review"], t["error"], t["flujo"].get("turno_creado", t["created"]),
-                    t["updated"], t["veredicto"]))
-        snapshot_data = _snapshot_en_db(db, t) if snapshot else None
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        snapshot_data = repositorio_pg.actualizar_tarea(
+            t, anterior, turno_actual(t), snapshot, serializar, ConflictoEstado
+        )
+    else:
+        with conexion() as db:
+            cursor = db.execute("""UPDATE tasks SET status=?,stage=?,plan=?,review=?,error=?,updated=?,veredicto=?,
+                          flujo=?,generation=? WHERE id=? AND generation=?""",
+                       (t["status"], t["stage"], serializar(t["plan"]), t["review"], t["error"],
+                        t["updated"], t["veredicto"], serializar(t["flujo"]), t["generation"], t["id"], anterior))
+            if cursor.rowcount != 1:
+                raise ConflictoEstado("La tarea cambió mediante otra ejecución; se descarta la escritura obsoleta.")
+            turno = turno_actual(t)
+            db.execute("""INSERT INTO turns(task_id,turno,request,status,stage,plan,review,error,created,updated,veredicto)
+                          VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task_id,turno) DO UPDATE SET
+                          status=excluded.status,stage=excluded.stage,plan=excluded.plan,review=excluded.review,
+                          error=excluded.error,updated=excluded.updated,veredicto=excluded.veredicto""",
+                       (t["id"], turno, t["flujo"].get("actual", t["request"]), t["status"], t["stage"],
+                        serializar(t["plan"]), t["review"], t["error"], t["flujo"].get("turno_creado", t["created"]),
+                        t["updated"], t["veredicto"]))
+            snapshot_data = _snapshot_en_db(db, t) if snapshot else None
     exportar(t)
     if snapshot:
         _exportar_snapshot(t, *snapshot_data)
@@ -289,16 +376,25 @@ def crear(mensaje, origen=None, modo="texto", preferencia="", adjunto=None, arch
         extension, contenido = adjunto
         flow["entrada"] = "audio" + extension
         guardar(root / "entrada" / flow["entrada"], contenido)
-    with conexion() as db:
-        db.execute("""INSERT INTO tasks (id,request,status,stage,plan,review,error,created,updated,flujo)
-                      VALUES(?,?,'pendiente','En espera','[]','','',?,?,?)""",
-                   (tid, mensaje, now, now, serializar(flow)))
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        repositorio_pg.insertar_tarea(tid, mensaje, now, serializar(flow))
+    else:
+        with conexion() as db:
+            db.execute("""INSERT INTO tasks (id,request,status,stage,plan,review,error,created,updated,flujo)
+                          VALUES(?,?,'pendiente','En espera','[]','','',?,?,?)""",
+                       (tid, mensaje, now, now, serializar(flow)))
     guardar_mensaje(tid, 1, "user", mensaje, now)
     actualizar(obtener(tid))
     return tid
 
 
 def registrar(tid, etapa, rol, ruta, motivo, segundos, real, costo, error):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        return repositorio_pg.registrar_evento(tid, etapa, rol, ruta, motivo, segundos, real, costo, error)
     with conexion() as db:
         return db.execute("""INSERT INTO events(task_id,stage,model,duration,cost,status,detail,created,
               categoria,motivo,modelo_real,version,codigo) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -308,25 +404,49 @@ def registrar(tid, etapa, rol, ruta, motivo, segundos, real, costo, error):
 
 
 def evaluar(ids, veredicto):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        repositorio_pg.evaluar_eventos(ids, veredicto)
+        return
     with conexion() as db:
         db.executemany("UPDATE events SET calidad=? WHERE id=?", [(veredicto, i) for i in ids])
 
 
 def fallos_previos(tid, etapa):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        return repositorio_pg.fallos_previos(tid, etapa)
     with conexion() as db:
         return {fila["model"] for fila in db.execute(
             "SELECT DISTINCT model FROM events WHERE task_id=? AND stage=? AND status='error'",
             (tid, etapa))}
 
 
-def guardar_captura(tid, etapa, perfil, digest, datos, real, costo):
+def guardar_captura(tid, etapa, perfil, digest, datos, real, costo, manifest=None):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        repositorio_pg.guardar_captura(tid, etapa, perfil, digest, serializar(datos), real, costo, manifest=manifest)
+        return
     with conexion() as db:
-        db.execute("""INSERT OR IGNORE INTO captures(task_id,stage,profile,input_sha256,payload,real,cost,created)
-                      VALUES(?,?,?,?,?,?,?,?)""",
-                   (tid, etapa, perfil, digest, serializar(datos), real, costo, time.time()))
+        cols = {r["name"] for r in db.execute("PRAGMA table_info(captures)")}
+        if "manifest" in cols:
+            db.execute("""INSERT OR IGNORE INTO captures(task_id,stage,profile,input_sha256,payload,real,cost,manifest,created)
+                          VALUES(?,?,?,?,?,?,?,?,?)""",
+                       (tid, etapa, perfil, digest, serializar(datos), real, costo, serializar(manifest or {}), time.time()))
+        else:
+            db.execute("""INSERT OR IGNORE INTO captures(task_id,stage,profile,input_sha256,payload,real,cost,created)
+                          VALUES(?,?,?,?,?,?,?,?)""",
+                       (tid, etapa, perfil, digest, serializar(datos), real, costo, time.time()))
 
 
 def captura(tid, etapa, perfil, digest):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        return repositorio_pg.obtener_captura(tid, etapa, perfil, digest)
     with conexion() as db:
         fila = db.execute("""SELECT c.*,e.status AS event_status FROM captures c
                              LEFT JOIN events e ON e.id=c.event_id
@@ -336,10 +456,17 @@ def captura(tid, etapa, perfil, digest):
         return None
     salida = dict(fila)
     salida["datos"] = json.loads(salida.pop("payload"))
+    if isinstance(salida.get("manifest"), str):
+        salida["manifest"] = json.loads(salida["manifest"] or "{}")
     return salida
 
 
 def vincular_captura(tid, etapa, perfil, digest, evento):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        repositorio_pg.vincular_captura(tid, etapa, perfil, digest, evento)
+        return
     with conexion() as db:
         db.execute("""UPDATE captures SET event_id=? WHERE task_id=? AND stage=? AND profile=?
                       AND input_sha256=? AND event_id IS NULL""",
@@ -347,6 +474,10 @@ def vincular_captura(tid, etapa, perfil, digest, evento):
 
 
 def metricas(rol=None):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        return repositorio_pg.metricas(rol=rol)
     params = (rol,) if rol else ()
     with conexion() as db:
         filas = db.execute("""SELECT model,version,COUNT(*) intentos, SUM(status='error') errores,
@@ -354,3 +485,16 @@ def metricas(rol=None):
             AVG(duration) duracion FROM events WHERE version!='' """ +
             (" AND categoria=? " if rol else "") + " GROUP BY model,version", params).fetchall()
     return {(r["model"], r["version"]): dict(r) for r in filas}
+
+
+def actualizar_decisiones(proyecto, turno, criterios, origen_tid):
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        repositorio_pg.actualizar_decisiones(proyecto, turno, criterios, origen_tid)
+        return
+    with conexion() as conn:
+        conn.execute("UPDATE decisions SET sustituida_en=? WHERE proyecto=? AND sustituida_en IS NULL", (turno, proyecto))
+        for i, criterio in enumerate(criterios):
+            conn.execute("INSERT OR REPLACE INTO decisions(proyecto,clave,turno,valor,origen,sustituida_en) VALUES(?,?,?,?,?,NULL)",
+                         (proyecto, f"criterio:{i}", turno, criterio, origen_tid))

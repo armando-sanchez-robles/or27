@@ -17,6 +17,7 @@ SUITES = (
     ("app.verificar_resolver", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_resolver"]),
     ("app.verificar_build", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_build"]),
     ("app.verificar_evidencias", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_evidencias"]),
+    ("app.verificar_fase2", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_fase2"]),
     ("evaluacion.verificar_azure", [sys.executable, "-X", "utf8", "-B", "-m", "evaluacion.verificar_azure"]),
 )
 

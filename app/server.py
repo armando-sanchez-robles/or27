@@ -7,7 +7,6 @@ import unicodedata
 import threading
 from pathlib import Path
 from typing import Literal
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, Form, File, UploadFile
@@ -16,7 +15,7 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import estado as db
-from . import audio, ejecucion, imagen, memoria
+from . import audio, cola, ejecucion, eventos, imagen, memoria
 from .contratos import destino, ruta_valida
 from .motor import ejecutar
 from .proveedores import CATALOGO, RUTAS, Fallo
@@ -28,9 +27,14 @@ lock = threading.Lock()
 async def lifespan(app):
     db.iniciar()
     memoria.iniciar()
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="or27") as pool:
-        app.state.pool = pool
+    eventos.asegurar_tabla_sqlite()
+    despachador = cola.DespachadorDurable(ejecutar, workers=2)
+    despachador.iniciar()
+    try:
+        app.state.despachador = despachador
         yield
+    finally:
+        despachador.detener()
 
 
 app = FastAPI(title="OR27", version="4.0", lifespan=lifespan)
@@ -161,7 +165,11 @@ def tarea(tid):
 
 
 def encolar(tid):
-    app.state.pool.submit(ejecutar, tid)
+    t = db.obtener(tid)
+    turno = db.turno_actual(t)
+    gen = int(t.get("generation", 0) or 0)
+    cola.encolar_trabajo(tid, turno=turno, idempotency_key=f"{tid}:t{turno}:g{gen}")
+    app.state.despachador.despertar()
     return {"id": tid}
 
 
@@ -194,17 +202,7 @@ def tareas(limit: int | None = None, offset: int = 0, status: str | None = None)
         raise HTTPException(400, "offset no puede ser negativo.")
     if limit is not None and not 1 <= limit <= 500:
         raise HTTPException(400, "limit debe estar entre 1 y 500.")
-    sql = "SELECT id,request,status,stage,created,updated,veredicto FROM tasks"
-    params = []
-    if status:
-        sql += " WHERE status=?"
-        params.append(status)
-    sql += " ORDER BY created DESC"
-    if limit is not None:
-        sql += " LIMIT ? OFFSET ?"
-        params.extend((limit, offset))
-    with db.conexion() as conn:
-        return [dict(x) for x in conn.execute(sql, params)]
+    return db.listar_tareas(limit=limit, offset=offset, status=status)
 
 
 @app.post("/api/tareas")
@@ -245,8 +243,7 @@ def reanudable(t):
 @app.get("/api/tareas/{tid}")
 def detalle(tid: str):
     t = tarea(tid)
-    with db.conexion() as conn:
-        t["eventos"] = [dict(r) for r in conn.execute("SELECT * FROM events WHERE task_id=? ORDER BY id", (tid,))]
+    t["eventos"] = db.eventos_tarea(tid)
     t["reanudable"] = reanudable(t)
     t["mensajes"] = db.mensajes(tid)
     t["snapshots"] = [{k: s[k] for k in ("turno", "status", "veredicto", "created")}
@@ -365,6 +362,28 @@ def archivo_turno(tid: str, turno: int, path: str):
     if not file.is_file() or _sha256_archivo(file) != info["sha256"]:
         raise HTTPException(409, "El archivo histórico cambió o no está disponible.")
     return FileResponse(file, filename=file.name, media_type="application/octet-stream")
+
+
+@app.get("/api/tareas/{tid}/eventos")
+def eventos_stream_historial(tid: str, after: int = 0, limit: int = 500):
+    tarea(tid)
+    if after < 0 or not 1 <= limit <= 2000:
+        raise HTTPException(400, "Parámetros de secuencia inválidos.")
+    return eventos.BUS.historial(tid, desde_seq=after, limite=limit)
+
+
+@app.post("/api/tareas/{tid}/cancelar")
+def cancelar(tid: str):
+    with lock:
+        t = tarea(tid)
+        if t["status"] not in ("pendiente", "ejecutando"):
+            raise HTTPException(409, "La tarea no está en ejecución.")
+        afectados = cola.solicitar_cancelacion(tid)
+        actual = db.obtener(tid)
+        if actual["status"] in ("pendiente", "ejecutando"):
+            db.actualizar(actual, status="interrumpida", stage="Cancelada por el usuario",
+                          error="Ejecución cancelada por solicitud del usuario.")
+        return {"id": tid, "cancelados": afectados, "status": "interrumpida"}
 
 
 @app.post("/api/tareas/{tid}/reanudar")

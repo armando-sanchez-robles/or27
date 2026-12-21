@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import estado as db
-from . import ejecucion, memoria, verificacion
+from . import cola, ejecucion, memoria, verificacion
 from .contratos import (PLAN, ENTREGA, REVISION, REVISION_REQUISITOS, MAX_TEXTO, destino, exigir,
                         revisar_plan, revisar_archivos, revisar_dictamen, revisar_dictamen_requisitos,
                         sintaxis_python, solo_txt)
@@ -333,6 +333,14 @@ def ejecutar(tid):
     except db.ConflictoEstado:
         logging.info("Se descarta un resultado obsoleto de la tarea %s", tid)
         return
+    except cola.TrabajoCancelado as exc:
+        t = db.obtener(tid)
+        for paso in t["plan"]:
+            if paso.get("estado") == "ejecutando":
+                paso["estado"] = "interrumpido"
+        if t["status"] in ("pendiente", "ejecutando"):
+            db.actualizar(t, status="interrumpida", stage="Cancelada por el usuario", error=str(exc), snapshot=True)
+        raise
     except Exception as exc:
         if isinstance(exc, Fallo):
             mensaje = str(exc)

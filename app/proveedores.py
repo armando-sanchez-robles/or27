@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,6 +13,64 @@ from . import cli_principales, cli_adicionales
 from .seguridad_azure import entorno_modelo
 
 PUENTES = {k: modulo for modulo in (cli_principales, cli_adicionales) for k in modulo.IDS}
+_ULTIMA_LLAMADA = threading.local()
+
+_PATRONES_PARAM_OBSOLETO = (
+    ("temperature", ("temperature",)),
+    ("top_p", ("top_p", "top-p")),
+    ("top_k", ("top_k", "top-k")),
+    ("logprobs", ("logprobs",)),
+    ("thinking", ("--thinking", "thinking is not supported", "unsupported parameter: thinking")),
+    ("reasoning_effort", ("reasoning_effort", "reasoning.effort", "--reasoning-effort", "--effort")),
+)
+
+_FLAGS_PARAM = {
+    "temperature": ("--temperature",),
+    "top_p": ("--top-p", "--top_p"),
+    "top_k": ("--top-k", "--top_k"),
+    "logprobs": ("--logprobs",),
+    "thinking": ("--thinking",),
+    "reasoning_effort": ("--reasoning-effort", "--effort"),
+}
+
+
+def detectar_parametros_obsoletos(mensaje: str) -> list[str]:
+    texto = (mensaje or "").lower()
+    if not any(s in texto for s in ("400", "unsupported", "not supported", "deprecated", "invalid parameter", "unknown option", "unrecognized")):
+        return []
+    hallados = []
+    for nombre, pistas in _PATRONES_PARAM_OBSOLETO:
+        if any(p in texto for p in pistas):
+            hallados.append(nombre)
+    return hallados
+
+
+def quitar_flags_obsoletos(args: list[str], parametros: list[str]) -> tuple[list[str], list[str]]:
+    quitar = {flag for p in parametros for flag in _FLAGS_PARAM.get(p, ())}
+    nuevos: list[str] = []
+    eliminados: list[str] = []
+    i = 0
+    while i < len(args):
+        actual = args[i]
+        if actual == "-c" and i + 1 < len(args) and "reasoning_effort" in args[i + 1] and "reasoning_effort" in parametros:
+            eliminados.append("reasoning_effort")
+            i += 2
+            continue
+        if actual in quitar:
+            eliminados.append(actual.lstrip("-"))
+            i += 2 if (i + 1 < len(args) and not args[i + 1].startswith("-")) else 1
+            continue
+        if any(actual.startswith(f + "=") for f in quitar):
+            eliminados.append(actual.split("=", 1)[0].lstrip("-"))
+            i += 1
+            continue
+        nuevos.append(actual)
+        i += 1
+    return nuevos, eliminados
+
+
+def metadatos_ultima_llamada() -> dict:
+    return dict(getattr(_ULTIMA_LLAMADA, "meta", None) or {"accepted_params": {}, "degraded_params": []})
 
 
 class Fallo(Exception):
@@ -193,20 +252,31 @@ def leer(ruta, stdout):
 
 
 def invocar(ruta, prompt, esquema):
+    _ULTIMA_LLAMADA.meta = {"accepted_params": {"cli": ruta.cli, "complejo": ruta.complejo}, "degraded_params": []}
     if ruta.cli in PUENTES:
         return PUENTES[ruta.cli].invocar(ruta, prompt, esquema)
     tiempos = {"claude": 180, "qwen": 160, "agy": 130, "vibe": 210}
     limite = ruta.plazo(tiempos[ruta.cli])
     with tempfile.TemporaryDirectory(prefix="or27-", ignore_cleanup_errors=True) as tmp:
         args, datos = preparar(ruta, prompt, esquema, Path(tmp), limite)
+        env = entorno_modelo(config_dir=Path(tmp) / "azure-sin-sesion")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             result = subprocess.run(args, cwd=tmp, input=datos.encode("utf-8"), capture_output=True,
-                                    env=entorno_modelo(config_dir=Path(tmp) / "azure-sin-sesion"),
-                                    timeout=limite + 5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                    env=env, timeout=limite + 5, creationflags=flags)
         except subprocess.TimeoutExpired as exc:
             raise Fallo("tiempo", f"El proceso superó el plazo de {limite + 5} segundos.") from exc
         except OSError as exc:
             raise Fallo("inicio", "No se pudo iniciar el ejecutable de este perfil.") from exc
+        if result.returncode:
+            texto_err = (result.stderr + result.stdout).decode("utf-8", "replace")
+            obsoletos = detectar_parametros_obsoletos(texto_err)
+            if obsoletos:
+                args_deg, quitados = quitar_flags_obsoletos(args, obsoletos)
+                if quitados and args_deg != args:
+                    _ULTIMA_LLAMADA.meta["degraded_params"] = quitados
+                    result = subprocess.run(args_deg, cwd=tmp, input=datos.encode("utf-8"), capture_output=True,
+                                            env=env, timeout=limite + 5, creationflags=flags)
         if result.returncode:
             raise diagnostico((result.stderr + result.stdout).decode("utf-8", "replace"))
         try:

@@ -1,0 +1,309 @@
+"""Contrato único OR27Event (estilo AG-UI), bus local asyncio.Queue, batching de consola y replay por seq."""
+import asyncio
+import json
+import threading
+import time
+from typing import AsyncIterator
+
+from . import estado as db
+from .almacen import es_postgres
+
+TIPOS_EVENTO = frozenset({
+    "RUN_STARTED",
+    "RUN_FINISHED",
+    "RUN_ERROR",
+    "RUN_CANCELLED",
+    "STEP_STARTED",
+    "STEP_FINISHED",
+    "STEP_ERROR",
+    "MODEL_CALL_STARTED",
+    "MODEL_CALL_FINISHED",
+    "TEXT_MESSAGE_CONTENT",
+    "SANDBOX_STATE",
+    "CONSOLE_CHUNK",
+    "STATE_DELTA",
+    "GATE_REQUESTED",
+    "GATE_RESOLVED",
+    "DIAGNOSTIC_SIGNAL",
+    "COST_UPDATED",
+})
+
+
+def construir_manifiesto_llamada(
+    *,
+    modelo_solicitado: str,
+    modelo_resuelto: str,
+    ruta_cli: str,
+    version_cli: str,
+    input_sha256: str,
+    context_sha256: str = "",
+    parametros_aceptados: dict | None = None,
+    parametros_degradados: list[str] | None = None,
+    procedencia: str = "orquestador",
+) -> dict:
+    return {
+        "model_requested": modelo_solicitado,
+        "model_resolved": modelo_resuelto,
+        "route_cli": ruta_cli,
+        "cli_version": version_cli,
+        "input_sha256": input_sha256,
+        "context_sha256": context_sha256,
+        "accepted_params": parametros_aceptados or {},
+        "degraded_params": parametros_degradados or [],
+        "provenance": procedencia,
+    }
+
+
+def asegurar_tabla_sqlite() -> None:
+    if es_postgres():
+        return
+    with db.conexion() as conn:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS event_log (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                turno INTEGER NOT NULL DEFAULT 1,
+                event_type TEXT NOT NULL,
+                trace_id TEXT NOT NULL DEFAULT '',
+                parent_event_id INTEGER,
+                actor TEXT NOT NULL DEFAULT '',
+                payload TEXT NOT NULL DEFAULT '{}',
+                created REAL NOT NULL
+            )"""
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS event_log_task_seq ON event_log(task_id, seq)")
+
+
+class BusEventos:
+    def __init__(self, batch_seconds: float = 0.5, batch_bytes: int = 4096):
+        self.batch_seconds = batch_seconds
+        self.batch_bytes = batch_bytes
+        self._lock = threading.RLock()
+        self._subs: dict[str, list[tuple[asyncio.AbstractEventLoop, asyncio.Queue]]] = {}
+        self._buffers: dict[tuple[str, int, str, str], dict] = {}
+        self._timers: dict[tuple[str, int, str, str], threading.Timer] = {}
+
+    def _persistir(self, evento: dict) -> dict:
+        payload_json = json.dumps(evento.get("payload", {}), ensure_ascii=False)
+        created = float(evento.get("created") or time.time())
+        if es_postgres():
+            from .almacen import postgres
+
+            postgres.drenar_spool()
+            try:
+                with postgres.conexion_pg() as conn:
+                    fila = conn.execute(
+                        """INSERT INTO orquestador.event_log
+                           (task_id, turno, event_type, trace_id, parent_event_id, actor, payload, created)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                           RETURNING seq""",
+                        (
+                            evento["task_id"],
+                            evento.get("turno", 1),
+                            evento["event_type"],
+                            evento.get("trace_id", ""),
+                            evento.get("parent_event_id"),
+                            evento.get("actor", ""),
+                            payload_json,
+                            created,
+                        ),
+                    ).fetchone()
+                    seq = int(fila["seq"])
+            except Exception:
+                postgres.guardar_en_spool({**evento, "created": created})
+                seq = -int(created * 1000000)
+        else:
+            asegurar_tabla_sqlite()
+            with db.conexion() as conn:
+                cur = conn.execute(
+                    """INSERT INTO event_log
+                       (task_id, turno, event_type, trace_id, parent_event_id, actor, payload, created)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        evento["task_id"],
+                        evento.get("turno", 1),
+                        evento["event_type"],
+                        evento.get("trace_id", ""),
+                        evento.get("parent_event_id"),
+                        evento.get("actor", ""),
+                        payload_json,
+                        created,
+                    ),
+                )
+                seq = int(cur.lastrowid)
+        guardado = {
+            "seq": seq,
+            "task_id": evento["task_id"],
+            "turno": evento.get("turno", 1),
+            "event_type": evento["event_type"],
+            "trace_id": evento.get("trace_id", ""),
+            "parent_event_id": evento.get("parent_event_id"),
+            "actor": evento.get("actor", ""),
+            "payload": evento.get("payload", {}),
+            "created": created,
+        }
+        self._notificar(guardado)
+        return guardado
+
+    def _notificar(self, guardado: dict) -> None:
+        with self._lock:
+            destinos = list(self._subs.get(guardado["task_id"], ()))
+        for loop, cola in destinos:
+            try:
+                loop.call_soon_threadsafe(cola.put_nowait, guardado)
+            except RuntimeError:
+                pass
+
+    def emitir(
+        self,
+        task_id: str,
+        event_type: str,
+        payload: dict | None = None,
+        *,
+        turno: int = 1,
+        actor: str = "OR27",
+        trace_id: str = "",
+        parent_event_id: int | None = None,
+    ) -> dict:
+        if event_type not in TIPOS_EVENTO:
+            raise ValueError(f"Tipo de evento OR27 inválido: {event_type!r}")
+        if event_type != "CONSOLE_CHUNK":
+            self.flush_consola(task_id)
+        return self._persistir({
+            "task_id": task_id,
+            "turno": turno,
+            "event_type": event_type,
+            "trace_id": trace_id,
+            "parent_event_id": parent_event_id,
+            "actor": actor,
+            "payload": payload or {},
+            "created": time.time(),
+        })
+
+    def emitir_consola(
+        self,
+        task_id: str,
+        texto: str,
+        *,
+        canal: str = "stdout",
+        turno: int = 1,
+        actor: str = "sandbox",
+        trace_id: str = "",
+    ) -> dict | None:
+        if not texto:
+            return None
+        clave = (task_id, turno, actor, canal)
+        with self._lock:
+            buf = self._buffers.get(clave)
+            if buf is None:
+                buf = {"chunks": [], "bytes": 0, "trace_id": trace_id}
+                self._buffers[clave] = buf
+            buf["chunks"].append(texto)
+            buf["bytes"] += len(texto.encode("utf-8"))
+            if buf["bytes"] >= self.batch_bytes:
+                return self._flush_clave(clave)
+            if clave not in self._timers:
+                timer = threading.Timer(self.batch_seconds, self._flush_clave_seguro, args=(clave,))
+                timer.daemon = True
+                self._timers[clave] = timer
+                timer.start()
+            return None
+
+    def _flush_clave_seguro(self, clave) -> None:
+        with self._lock:
+            self._flush_clave(clave)
+
+    def _flush_clave(self, clave) -> dict | None:
+        timer = self._timers.pop(clave, None)
+        if timer is not None:
+            timer.cancel()
+        buf = self._buffers.pop(clave, None)
+        if not buf or not buf["chunks"]:
+            return None
+        task_id, turno, actor, canal = clave
+        unido = "".join(buf["chunks"])
+        return self._persistir({
+            "task_id": task_id,
+            "turno": turno,
+            "event_type": "CONSOLE_CHUNK",
+            "trace_id": buf["trace_id"],
+            "parent_event_id": None,
+            "actor": actor,
+            "payload": {"stream": canal, "text": unido, "bytes": buf["bytes"]},
+            "created": time.time(),
+        })
+
+    def flush_consola(self, task_id: str | None = None) -> list[dict]:
+        emitidos = []
+        with self._lock:
+            claves = [c for c in list(self._buffers) if task_id is None or c[0] == task_id]
+            for clave in claves:
+                ev = self._flush_clave(clave)
+                if ev is not None:
+                    emitidos.append(ev)
+        return emitidos
+
+    def historial(self, task_id: str, desde_seq: int = 0, limite: int = 1000) -> list[dict]:
+        self.flush_consola(task_id)
+        if es_postgres():
+            from .almacen import postgres
+
+            postgres.drenar_spool()
+            with postgres.conexion_pg() as conn:
+                filas = conn.execute(
+                    """SELECT seq, task_id, turno, event_type, trace_id, parent_event_id, actor, payload, created
+                       FROM orquestador.event_log
+                       WHERE task_id = %s AND seq > %s
+                       ORDER BY seq ASC
+                       LIMIT %s""",
+                    (task_id, desde_seq, limite),
+                ).fetchall()
+                return [
+                    {
+                        **dict(f),
+                        "payload": f["payload"] if isinstance(f["payload"], dict) else json.loads(f["payload"]),
+                    }
+                    for f in filas
+                ]
+        asegurar_tabla_sqlite()
+        with db.conexion() as conn:
+            filas = conn.execute(
+                """SELECT seq, task_id, turno, event_type, trace_id, parent_event_id, actor, payload, created
+                   FROM event_log
+                   WHERE task_id = ? AND seq > ?
+                   ORDER BY seq ASC
+                   LIMIT ?""",
+                (task_id, desde_seq, limite),
+            ).fetchall()
+        return [{**dict(f), "payload": json.loads(f["payload"] or "{}")} for f in filas]
+
+    async def suscribir_con_replay(self, task_id: str, desde_seq: int = 0) -> AsyncIterator[dict]:
+        """Protocolo subscribe-before-replay: cero eventos perdidos ni duplicados al reconectar SSE."""
+        loop = asyncio.get_running_loop()
+        cola: asyncio.Queue = asyncio.Queue()
+        with self._lock:
+            self._subs.setdefault(task_id, []).append((loop, cola))
+        ultimo_seq = desde_seq
+        try:
+            previos = self.historial(task_id, desde_seq=desde_seq)
+            for ev in previos:
+                if ev["seq"] > ultimo_seq:
+                    ultimo_seq = ev["seq"]
+                    yield ev
+            while True:
+                ev = await cola.get()
+                if ev["seq"] > 0 and ev["seq"] <= ultimo_seq:
+                    continue
+                if ev["seq"] > 0:
+                    ultimo_seq = ev["seq"]
+                yield ev
+        finally:
+            with self._lock:
+                lista = self._subs.get(task_id, [])
+                if (loop, cola) in lista:
+                    lista.remove((loop, cola))
+                if not lista:
+                    self._subs.pop(task_id, None)
+
+
+BUS = BusEventos()
