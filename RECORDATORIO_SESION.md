@@ -593,3 +593,30 @@ Correcciones realizadas durante el ciclo:
 La revisión externa, independiente del veredicto de OR27, ejerció crear, editar y eliminar desde el navegador, comprobó SQLite y persistencia después de reiniciar el servidor, ausencia de errores JavaScript, cian `#00f0ff`, fondo oscuro y ausencia de desbordamiento móvil. Capturas: `datos/revision-catalogo-escritorio.png` y `datos/revision-catalogo-movil.png`. El código de producción final coincide con esa revisión; solo cambió `tests/test_app.py`.
 
 Validaciones del arnés durante el ciclo: 20 contratos, 18 runner, 30 arnés, 14 build/orquestación, 8 resolver y 11 v4, además de una aceptación ACI específica para requirements con solo comentarios. Imagen final del runner: `or27acrf6e0dad654.azurecr.io/or27/python-runner@sha256:5ccf6d126c3b942c532733f833737287ffc498599844fba8477ecbd78a9add15`. Limpieza final: 0 grupos, 0 blobs y 0 shares temporales.
+
+
+## Migración 100 % Google Cloud + Google AI Ultra 20x, Sandbox Full-Stack e Iteración 6 Enterprise GenAI · 21 de diciembre de 2026
+
+> **Memoria viva principal de diseño y decisiones:** a partir de esta sesión, todas las decisiones arquitectónicas (`ADR-001` a `ADR-014`), diagramas, *trade-offs*, límites de capacidades, ideas futuras y bitácora de conversaciones se mantienen consolidadas en **[MEMORIA_DISENO_OR27.md](MEMORIA_DISENO_OR27.md)**.
+
+### Resumen ejecutivo de lo entregado y verificado el 21 de diciembre de 2026
+
+1. **Pivote completo a Google Cloud (`or27-lab-2026`, `us-central1`) + Google AI Ultra 20x + 30 TB (`eba616e` → `acb9fe7`):**
+   - Persistencia 100 % Cloud SQL PostgreSQL 16 + `pgvector` (768d `gemini-embedding-001`) vía Cloud SQL Python Connector con IAM Auth, artefactos en GCS (`gs://or27-artefactos-14036266998`) y exportación a Google Drive 30 TB.
+   - Ejecución aislada en 3 carriles sin Docker local: Vertex AI Code Execution Sandbox, Cloud Run Jobs políglota (`or27-polyglot-runner`, `UID 65534`, 0 IAM, Signed URLs V4) y Google Colab MCP (GPUs NVIDIA `T4`/`L4`/`A100`/TPU), con 23 perfiles activos en dos familias independientes (**Gemini 4** y **Claude 5.5**).
+   - UI moderna con componedor universal *drag & drop* en streaming, bus tipado `OR27Event` + SSE `Last-Event-ID`, token anti-CSRF, bucle autónomo acotado por presupuesto, consenso por entropía `H` y trazas OpenTelemetry GenAI.
+2. **Edición multimodal de fotos de referencia (`2f27f4e`):**
+   - Enrutamiento visual inteligente hacia `gemini-2.5-flash-image` en Vertex AI cuando el usuario adjunta imágenes con intención creativa/edición, validado por `gemini-3.1-pro-preview` comparando foto original y resultado.
+3. **Sandbox Interactivo Privado Web, Full-Stack y API REST en Cloud Run Services (`a690ff3`):**
+   - Despliegue a 1 clic en `or27-prev-*` (`--no-allow-unauthenticated`, `scale-to-zero`, `UID 65534`), proxy local OIDC `/preview/{id}/` con `X-Serverless-Authorization` (preservando JWT/cookies propios de la app), Consola Interactiva `/_or27_console`, Swagger `/docs` y persistencia automática de SQLite en GCS al recibir `SIGTERM`.
+4. **Iteración 6 · Capacidades Enterprise GenAI para AI Solutions Architect (`9dae065` → `14a362f`):**
+   - **Paso 0:** reparación multiplataforma Windows/Linux del workflow de GitHub Actions CI.
+   - **Pasos 1 y 2:** entrega y aprobación de [INVESTIGACION_ENTERPRISE_GENAI.md](INVESTIGACION_ENTERPRISE_GENAI.md) y [PLAN_ITERACION_6.md](PLAN_ITERACION_6.md).
+   - **Paso 3 (12 capacidades + aprovisionamiento vivo en capa gratuita ~\$0/mes):**
+     - **FinOps for AI (FOCUS 1.1):** catálogo externo [precios_modelos.json](inventario/precios_modelos.json) (0 tarifas fijas en código), telemetría exacta de tokens en tiempo real, `cost_ledger` *append-only*, evento SSE `COST_UPDATED`, modo predeterminado **`simulacion_paralela`** (jamás frena ni degrada cuotas Google AI Ultra 20x) + modo *opt-in* **`aplicacion_activa`** (degrada al 80 % conservando familia independiente del revisor y corta al 100 %), dataset vivo `or27-lab-2026.or27_finops` (`v_focus_1_1`) en BigQuery y vista `#finops` en la UI con exportación Showback CSV/JSON FOCUS.
+     - **Gobierno de Credenciales y API Keys a escala:** secreto `or27-vk-hmac-pepper` en Google Cloud Secret Manager (caché TTL 15 min + rotación), broker multi-tenant de Virtual API Keys (`or27_vk_*`, solo `HMAC-SHA256`, rotación dual sin caída, `allowed_models`, cuotas RPM/TPM), inspector `apikeys.googleapis.com`, 4 Service Accounts segregadas (`or27-sa-orchestrator`, `or27-sa-ai-caller`, `or27-sa-sandbox-admin`, `or27-runner-exec` 0 IAM) con *impersonation* efímera verificada en vivo y correlación con Cloud Audit Logs.
+     - **Resiliencia, Seguridad LLM y SRE/Compliance:** rate limiting RPM/TPM (`HTTP 429` + `Retry-After`), *Exponential Backoff + Full Jitter*, *Circuit Breakers* compartidos (`CLOSED → OPEN → HALF_OPEN`), escudo `nonce` anti-*prompt injection* indirecta (+ adaptador Model Armor), redacción PII bidireccional L1 (Luhn, CURP, RFC, SSN, JWT, API keys) + Cloud DLP L2 con tope mensual de bytes, matriz RBAC por agente, exportación Cloud Trace/Monitoring, SLOs + *Burn Rate*, registro SemVer [prompts.json](inventario/prompts.json) + `evaluacion.eval_gate` en CI, cadena criptográfica SHA-256 en `event_log`, residencia regional `us-central1`, ciclo de vida GCS (`staging/` 1d, `previews/` 7d), pausa HITL durable `esperando_aprobacion` y referencia declarativa VPC-SC ([vpc_sc_referencia.yaml](infra/vpc_sc_referencia.yaml)).
+   - **Estado de validación al cierre:** **24/24 suites offline + Eval Gate LLMOps + Caos MAST + UI** superadas localmente y en **GitHub Actions CI (`run 50911178596` 100 % en verde)**.
+
+Para retomar en cualquier sesión futura basta con consultar **[MEMORIA_DISENO_OR27.md](MEMORIA_DISENO_OR27.md)** y ejecutar `.\iniciar_or27_cloud.ps1`.
+

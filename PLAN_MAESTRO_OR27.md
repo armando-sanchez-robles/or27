@@ -133,7 +133,7 @@ Con base en `investigaciones/agentes-ia-confiables-produccion.md`, `investigacio
 
 ## 6. Iteración 6 · Capacidades Enterprise GenAI en Producción (FinOps, Gobierno de API Keys, Seguridad LLM y SRE)
 
-Documentación de referencia: [INVESTIGACION_ENTERPRISE_GENAI.md](INVESTIGACION_ENTERPRISE_GENAI.md) y [PLAN_ITERACION_6.md](PLAN_ITERACION_6.md).
+Documentación de referencia: **[MEMORIA_DISENO_OR27.md](MEMORIA_DISENO_OR27.md)** (*bitácora viva de decisiones, ADRs e ideas*), [INVESTIGACION_ENTERPRISE_GENAI.md](INVESTIGACION_ENTERPRISE_GENAI.md) y [PLAN_ITERACION_6.md](PLAN_ITERACION_6.md).
 
 ### Capacidades completadas y evidencia para entrevistas de AI Solutions Architect
 - **6.1.1 · Catálogo Versionado de Precios y Motor FOCUS (`inventario/precios_modelos.json`, `app/finops.py`, `app/verificar_finops.py`):** elimina cualquier tarifa fija en código, versiona precios por modelo/tramo de contexto/caché/región con fecha y fuente oficial de Google Cloud, y calcula en paralelo `api_equivalente_usd` (*ListCost*), `gcp_bruto_usd` (*BilledCost*), `desembolso_neto_usd` (*EffectiveCost*) y `ahorro_ultra_usd` sin restringir el aprovechamiento de Google AI Ultra 20x.

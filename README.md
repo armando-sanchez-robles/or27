@@ -31,7 +31,7 @@ python -X utf8 -B -m evaluacion.confiabilidad_mast
 python -X utf8 -B -m app.ejecutar_pruebas
 ```
 
-Consulta el detalle arquitectónico completo en [PLAN_MAESTRO_OR27.md](PLAN_MAESTRO_OR27.md), la auditoría enterprise en [INVESTIGACION_ENTERPRISE_GENAI.md](INVESTIGACION_ENTERPRISE_GENAI.md) y el plan de evolución en [PLAN_ITERACION_6.md](PLAN_ITERACION_6.md).
+Consulta la **memoria viva de diseño, ADRs y bitácora de decisiones** en [MEMORIA_DISENO_OR27.md](MEMORIA_DISENO_OR27.md), el detalle arquitectónico en [PLAN_MAESTRO_OR27.md](PLAN_MAESTRO_OR27.md), la auditoría enterprise en [INVESTIGACION_ENTERPRISE_GENAI.md](INVESTIGACION_ENTERPRISE_GENAI.md) y el plan de evolución en [PLAN_ITERACION_6.md](PLAN_ITERACION_6.md).
 
 ### Evidencia Enterprise para Entrevistas de AI Solutions Architect (Google Cloud · Iteración 6)
 

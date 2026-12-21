@@ -1,0 +1,186 @@
+# Memoria Viva de Diseño, Decisiones (ADRs) y Bitácora de Solución · OR27
+
+**Última actualización:** 2026-12-21  
+**Estado operativo:** Producción personal activa en **Google Cloud (`or27-lab-2026`, `us-central1`)** + **Google AI Ultra 20x + 30 TB** · **GitHub Actions CI 100 % en verde (`24/24` suites offline + Eval Gate + Caos MAST + UI)**  
+**Documentos hermanos:** [README.md](README.md) · [PLAN_MAESTRO_OR27.md](PLAN_MAESTRO_OR27.md) · [INVESTIGACION_ENTERPRISE_GENAI.md](INVESTIGACION_ENTERPRISE_GENAI.md) · [PLAN_ITERACION_6.md](PLAN_ITERACION_6.md) · [RECORDATORIO_SESION.md](RECORDATORIO_SESION.md)
+
+> **Propósito de este documento:** servir como **memoria única y permanente de diseño** de OR27. Todo lo que se revise, decida, descarte, corrija o proponga en las sesiones de trabajo debe registrarse aquí (como *Architecture Decision Record* o entrada fechada en la bitácora) para conservar el contexto completo entre conversaciones y contar con respaldo técnico inmediato para entrevistas de **AI Solutions Architect**.
+
+---
+
+## 1. Visión y Propósito Dual de OR27
+
+1. **Plataforma personal de ejecución general autónoma (costo incremental ~\$0.00/mes):**
+   - Capaz de recibir cualquier objetivo (proyectos de software, aplicaciones Full-Stack y APIs REST previsualizables, ciencia de datos, documentos Office/PDF, edición y generación de imágenes, análisis DSP/transcripción de audio o cómputo con GPU NVIDIA), planificar un DAG, ejecutarlo en contenedores/sandboxes aislados en la nube de Google y verificarlo con compuertas deterministas `G0 → G1 → G2`.
+   - Aprovecha sin restricciones las cuotas incluidas en **Google AI Ultra 20x** (`agy 1.6.1+` con 23 perfiles de **Gemini 4** y **Claude 5.5**, **Google Colab MCP GPU**, **Google Drive 30 TB**) y los **\$100 USD/mes de créditos de Google Cloud**.
+2. **Evidencia práctica Enterprise GenAI en Google Cloud (Portafolio AI Solutions Architect):**
+   - Demuestra con código real, infraestructura viva en GCP y pruebas deterministas cómo resolver las exigencias de producción de grandes corporativos: **FinOps for AI (FOCUS 1.1) en tiempo real**, **gobierno de API keys a escala**, **privilegio mínimo con identidades efímeras**, **resiliencia multi-tenant**, **defensa contra *prompt injection* indirecta y fuga de PII (Cloud DLP)**, **SLOs/OTel GenAI**, **Eval Gate en CI** y **auditoría criptográfica inmutable**.
+
+---
+
+## 2. Arquitectura Vigente e Inventario Vivo en Google Cloud (`or27-lab-2026`)
+
+```mermaid
+flowchart TD
+    UI["UI Web Local + SSE Last-Event-ID<br/>(#nueva · #detail · #inventario · #finops)"]
+    API["Plano de Control FastAPI (app/server.py)<br/>CSRF + Virtual API Keys Broker + Rate Limiter RPM/TPM"]
+    G0["Compuerta G0 + Escudo LLM (app/compuertas.py · app/seguridad_llm.py)<br/>Cuotas · Anti-Injection Nonce · PII L1 / Cloud DLP · RBAC Agéntico"]
+    SEL["Selector Multi-Familia + FinOps + Circuit Breakers<br/>(app/selector.py · app/finops.py · app/resiliencia.py)"]
+    FAM["Inferencia Multi-Familia Independiente<br/>Gemini 4 (Neon/Carbon/Helium/Hydrogen) + Claude 5.5 (Opus/Sonnet/Haiku)"]
+    VTX["Vertex AI Multimodal & Embeddings (us-central1)<br/>Imagen 3/4 · gemini-2.5-flash-image · Gemini Vision/Audio · embedding-001 (768d)"]
+    RUNJ["Ejecución Aislada (3 Carriles)<br/>1. Vertex Sandbox · 2. Cloud Run Jobs (UID 65534, 0 IAM) · 3. Colab MCP GPU"]
+    PREV["Sandbox Interactivo Privado Web/API<br/>Cloud Run Services (or27-prev-*, --no-allow-unauthenticated, OIDC Proxy)"]
+    SQL["Cloud SQL PostgreSQL 16 + pgvector (or27-pg-central)<br/>IAM Auth · jobs · event_log (SHA-256 chain) · cost_ledger · virtual_api_keys"]
+    GCS["Google Cloud Storage (gs://or27-artefactos-14036266998)<br/>Signed URLs V4 + Lifecycle (staging 1d, previews 7d) + Drive 30 TB"]
+    GOV["Gobierno y Observabilidad GCP<br/>Secret Manager · BigQuery FOCUS (or27_finops) · Cloud Audit Logs · Cloud Trace/Monitoring"]
+
+    UI <--> API
+    API --> G0 --> SEL
+    SEL --> FAM
+    SEL --> VTX
+    API --> RUNJ
+    API --> PREV
+    API <--> SQL
+    RUNJ <--> GCS
+    PREV <--> GCS
+    API <--> GOV
+    SEL --> GOV
+```
+
+### Inventario vivo verificado en `or27-lab-2026` (`us-central1`)
+
+| Capa | Recurso vivo en GCP | Configuración de seguridad y costo |
+|---|---|---|
+| **Proyecto y Facturación** | `or27-lab-2026` (`14036266998`) | Perfil `gcloud` aislado `[or27]`; presupuestos `1,800 MXN` (créditos) y `20 MXN` (alerta tarjeta neta). |
+| **Base de datos y vectores** | Cloud SQL `or27-pg-central` (`POSTGRES_16`, BD `or27`) | `cloudsql.iam_authentication=on`, Cloud SQL Python Connector (sin IP `/32` abierta ni contraseñas), `pgvector` HNSW `768d`, FTS híbrido `'simple' + 'spanish'`. |
+| **Tablas Append-Only** | `orquestador.event_log`, `cost_ledger`, `credential_audit_log` | Rol runtime restringido a `GRANT SELECT, INSERT` (sin `UPDATE` ni `DELETE`); `event_log` encadenado con `prev_hash` / `entry_hash` SHA-256. |
+| **Almacenamiento caliente** | `gs://or27-artefactos-14036266998` | Acceso uniforme privado, prevención de acceso público, Signed URLs V4 por objeto y expiración automática (`staging/` y `tmp/` 1 día; `previews/` 7 días). |
+| **Registro e imagen runner** | Artifact Registry `or27-runners/polyglot` | Fijada por digest inmutable `@sha256:5d89ce015dd3b9abf8c83b594af3cc480335c04d8e908e7d79148e5ccc95da27` (Python 3.13, FastAPI, Flask, SQLAlchemy, JWT, Office/PDF, FFmpeg, Node/TS `tsx`, SQLite). |
+| **Cómputo batch y preview** | Cloud Run Job `or27-polyglot-runner` + Services `or27-prev-*` | Ejecución en `UID 65534` con `or27-runner-exec` (**0 permisos IAM**); servicios de preview con `--no-allow-unauthenticated` y `scale-to-zero` (`0..1`). |
+| **Secretos** | Secret Manager `or27-vk-hmac-pepper` | Versión `1` activa ($\le 6$ versiones en capa *Always Free* \$0/mes), IAM por recurso individual, caché en memoria con TTL 15 min. |
+| **Identidades IAM** | `or27-sa-orchestrator`, `or27-sa-ai-caller`, `or27-sa-sandbox-admin`, `or27-runner-exec` | Segregación por componente; emisión de tokens efímeros ($\text{TTL} \le 3600\text{ s}$) vía `iamcredentials.googleapis.com` sin llaves JSON nuevas. |
+| **FinOps Data Warehouse** | BigQuery `or27-lab-2026.or27_finops` (`us-central1`) | Tabla particionada `billing_export_staging` y vista `v_focus_1_1` (**FOCUS 1.1**); consultas acotadas por `maximumBytesBilled = 50 MiB` (\$0/mes *Always Free*). |
+
+---
+
+## 3. Registro de Decisiones de Arquitectura (ADRs)
+
+### `ADR-001` · Migración a 100 % Google Cloud y retiro de Docker local / doble nube permanente
+- **Contexto:** OR27 inició con SQLite dentro de OneDrive, Docker Desktop local y un piloto intermedio en Azure ACI (`build-v1`). Mantener OneDrive sobre bases SQLite provocaba bloqueos de sincronización, Docker local no se usaría y sostener dos nubes duplicaba complejidad.
+- **Decisión:** Migrar persistencia, contenedores, multimodalidad, observabilidad y gobierno al 100 % sobre **Google Cloud (`or27-lab-2026`)** combinándolo con **Google AI Ultra 20x + 30 TB**. Los módulos históricos de Azure se conservan solo como compatibilidad de suite offline sin gasto activo.
+
+### `ADR-002` · Determinismo confinado (`G0 → G1 → G2`) y revisión cruzada multi-familia
+- **Contexto:** Las investigaciones en `investigaciones/` confirmaron que `temperature=0` no garantiza reproducibilidad bit a bit en LLMs alojados y que el debate libre entre agentes sin verificador mecánico degrada exactitud y amplifica *reward hacking*.
+- **Decisión:** Separar estrictamente **proposición estocástica** (plan DAG, código, dictamen) de **verificación determinista con poder de veto** (`G0` pre-LLM, `G1` privilegio mínimo y DAG acíclico, `G2` ejecución aislada real + inspectores binarios `.xlsx/.pdf/.csv/.png/.mp4` + verificación final contra `event_log`/SHA-256). El revisor nunca pertenece a la misma familia que produjo la entrega (**Gemini 4** revisa a **Claude 5.5** y viceversa), midiendo entropía `H` en decisiones frontera.
+
+### `ADR-003` · Cloud SQL (`pgvector` + IAM Auth) para estado caliente vs. Google Drive 30 TB para archivo frío
+- **Contexto:** Se evaluó dónde ubicar la base de datos y los artefactos aprovechando los 30 TB de Google One.
+- **Decisión:** Nunca usar Google Drive ni OneDrive como motor transaccional en caliente (por latencia y límites de *rate-limit* documental). Operar el estado caliente en **Cloud SQL PostgreSQL 16 + `pgvector` (768d)** autenticado por IAM + **GCS** para `/input ↔ /output`, reservando **Google Drive 30 TB** para exportación y bóveda histórica a 1 clic.
+
+### `ADR-004` · Frontera cero-credenciales en 3 carriles de ejecución (CPU y GPU NVIDIA)
+- **Contexto:** Los modelos y el código generado jamás deben recibir credenciales de nube ni acceso al host, pero ciertas cargas exigen paquetes políglotas o GPUs NVIDIA (`GPUS_ALL_REGIONS = 0` en cuotas iniciales de VMs Compute Engine).
+- **Decisión:** Enrutar automáticamente entre: (1) **Vertex AI Code Execution Sandbox** para cálculos Python rápidos, (2) **Cloud Run Jobs** (`or27-polyglot-runner`, `UID 65534`, 0 IAM, intercambio exclusivo por Signed URLs V4 de objeto individual) y (3) **Google Colab MCP** para GPUs NVIDIA (`T4`/`L4`/`A100`/TPU) usando las Compute Units de Ultra. `entorno_modelo` purga `GOOGLE_*`, `GCLOUD_*`, `CLOUDSDK_*`, `GEMINI_API_KEY` y llaves de BD antes de invocar cualquier CLI.
+
+### `ADR-005` · Edición multimodal de imágenes con referencia mediante `gemini-2.5-flash-image`
+- **Contexto (incidente real resuelto el 21-dic-2026):** Al adjuntar una fotografía personal (`FOTO ARMANDO.jpg`) pidiendo generar una escena nueva montado a caballo en la playa, el componedor universal clasificaba cualquier tarea con adjuntos binarios como `modo="texto"`, enviándola al planificador de código (que se abstenía con *"Falta una capacidad"* porque no recibía los píxeles). Además, `agy` se autoactualizó de `1.5.31` a `1.6.1`, exigiendo compatibilidad `>=` de versión.
+- **Decisión:** Detectar intención visual con imágenes de referencia adjuntas tanto en backend (`app/estrategias.py`, `app/server.py`) como en UI (`app/ui.js`), enrutando creación pura a **Imagen 3/4** y edición/composición con fotos de referencia a **`gemini-2.5-flash-image`** en Vertex AI, seguida de revisión visual independiente con **`gemini-3.1-pro-preview`** (que recibe tanto la foto original como la generada para validar fidelidad). Soportar versiones `>=` inventariadas en `app/proveedores.py`.
+
+### `ADR-006` · Sandbox Interactivo Privado Full-Stack y API REST en Cloud Run Services
+- **Contexto:** Cuando el usuario pide una aplicación web Full-Stack (frontend + backend + BD) o una API REST pura, necesita probarla de inmediato en el navegador sin exponerla públicamente a internet ni romper la autenticación propia (JWT/cookies) de la app creada.
+- **Decisión (`app/gcp_preview.py`):** Desplegar a 1 clic un servicio privado `or27-prev-<hash>` en **Cloud Run Services** (`--no-allow-unauthenticated` -> `HTTP 403` externo, `minScale=0, maxScale=1`, `UID 65534` sin IAM). El servidor local de OR27 actúa como proxy autenticado en `/preview/{id}/` inyectando el OIDC ID Token en **`X-Serverless-Authorization`** para dejar libre la cabecera `Authorization` al JWT propio de la aplicación, reescribiendo `Path` de cookies e inyectando `<base href="/preview/{id}/">`. `preview_server.py` añade **Consola Interactiva de API** (`/_or27_console`), descubrimiento OpenAPI (`/docs`) y sincronización automática de SQLite hacia GCS al recibir `SIGTERM` antes del *scale-to-zero*.
+
+### `ADR-007` · FinOps for AI en Simulación Paralela (Default) vs. Aplicación Activa (Opt-in Demo Enterprise)
+- **Contexto (requisito explícito del usuario):** En entrevistas de AI Solutions Architect exigen demostrar mecanismos reales de control de costos FinOps (presupuestos, degradación de modelo y corte duro), pero en el uso diario personal OR27 corre sobre la suscripción pagada **Google AI Ultra 20x** y **\$100 USD/mes de créditos**, por lo que bloquear o degradar tareas normales desperdiciaría cuotas ya incluidas.
+- **Decisión (`app/finops.py`):** Diseñar un motor dual evaluado sobre `api_equivalente_usd` (*cuánto costaría exactamente la carga usando APIs empresariales Pay-as-You-Go sin Ultra*):
+  1. **`simulacion_paralela` (modo por defecto inamovible):** calcula en tiempo real `api_equivalente_usd`, `gcp_bruto_usd`, `desembolso_neto_usd` (`\$0.00`) y `ahorro_ultra_usd`, emitiendo señales diagnósticas (`FINOPS_SIM_WOULD_DOWNGRADE_80`, `FINOPS_SIM_WOULD_STOP_100`) **sin bloquear ni degradar jamás los modelos Ultra 20x**.
+  2. **`aplicacion_activa` (modo *opt-in* por tarea, por Virtual Key o interruptor UI):** ejecuta en vivo la degradación automática a modelos `economico` al 80 % (**conservando familia independiente en el revisor**) y el corte duro síncrono al 100 % (`PRESUPUESTO_COSTO_AGOTADO`) para pruebas conceptuales y demostraciones en entrevistas.
+
+### `ADR-008` · Catálogo externo de tarifas (`precios_modelos.json`) y conciliación BigQuery FOCUS 1.1
+- **Contexto:** Hardcodear precios de tokens en Python genera deuda técnica inmediata y fallos de auditoría financiera.
+- **Decisión:** Externalizar todas las tarifas, umbrales y multiplicadores regionales en [precios_modelos.json](inventario/precios_modelos.json) con `fecha_vigencia` y `fuente_oficial_url`, protegido por una prueba AST (`verificar_finops.py`) que prohíbe literales flotantes de precios en `app/finops.py`. Conciliar contra BigQuery (`or27_finops.v_focus_1_1`) exigiendo filtros de partición temporal y `maximumBytesBilled = 50 MiB`.
+
+### `ADR-009` · Gobierno de API Keys a escala mediante Broker Nativo vs. Apigee X (Trade-off de costo)
+- **Contexto:** Apigee X + AI Gateway resuelve llaves virtuales corporativas pero cuesta ~USD \$300–\$1,500+/mes por entorno activo, inviable para un laboratorio personal permanente.
+- **Decisión (`app/gobierno_claves.py`):** Construir un broker nativo de **Virtual API Keys (`or27_vk_*`)** respaldado por Cloud SQL + *pepper* HMAC en Secret Manager (\$0/mes), con lista blanca `allowed_models`, cuotas RPM/TPM, presupuesto por `tenant_id`, **rotación dual con ventana de gracia sin caída** e inspector de restricciones en `apikeys.googleapis.com`.
+- **Qué se pierde (respuesta honesta de arquitecto):** distribución global en POPs de borde (*edge*), portal externo autogestionado para desarrolladores terceros y monetización nativa de Apigee.
+
+### `ADR-010` · Service Accounts segregadas por componente e Impersonation Efímera
+- **Contexto:** Usar una sola Service Account amplia o múltiples archivos JSON estáticos incrementa el radio de impacto ante credenciales comprometidas.
+- **Decisión (`app/seguridad_gcp.py`):** Segregar `or27-sa-orchestrator`, `or27-sa-ai-caller`, `or27-sa-sandbox-admin` y `or27-runner-exec` (0 IAM), acuñando tokens OAuth2 efímeros ($\text{TTL} \le 3600\text{ s}$) vía `iamcredentials.googleapis.com` y correlacionando cada evento en `credential_audit_log` con **Google Cloud Audit Logs**.
+
+### `ADR-011` · Resiliencia Multi-Tenant: Rate Limiting RPM/TPM, Full Jitter y Circuit Breakers
+- **Contexto:** Un tenant ruidoso o un proveedor temporalmente degradado (`429`/`503`) no debe arrastrar al resto de las tareas ni generar tormentas de reintentos sincronizados.
+- **Decisión (`app/resiliencia.py`):** Ventanas deslizantes independientes de RPM y TPM por Virtual Key/tenant (`HTTP 429` + `Retry-After` + `X-RateLimit-*`), *Exponential Backoff + Full Jitter* y máquina de estados compartida `CLOSED → OPEN → HALF_OPEN` en `Selector` que conmuta en $0\text{ ms}$ hacia otra familia saludable.
+
+### `ADR-012` · Seguridad LLM en profundidad: Anti-Injection `nonce`, PII L1 + Cloud DLP L2 y RBAC por Agente
+- **Contexto:** Documentos adjuntos o fragmentos RAG pueden contener órdenes ocultas (*indirect prompt injection*) para forzar `"veredicto": "APROBADO"` o exfiltrar secretos vía imágenes Markdown; asimismo, escanear el 100 % de logs de consola en Cloud DLP sin tope podría generar cargos variables.
+- **Decisión (`app/seguridad_llm.py`):** (1) Envolver datos externos en etiquetas `<datos_no_confiables_or27 nonce="...">` neutralizando cierres inyectados + adaptador REST a **Model Armor**; (2) aplicar redacción determinista L1 ($0\text{ ms}$, \$0: algoritmo Luhn real para tarjetas, CURP, RFC, SSN, emails, JWTs y llaves) en el 100 % del tráfico y consola SSE, reservando **Cloud Sensitive Data Protection (`dlp.googleapis.com`)** como Nivel L2 con **tope mensual duro de bytes**; (3) imponer una matriz RBAC declarativa por rol de agente (`OWASP LLM06`).
+
+### `ADR-013` · SRE, Eval Gate LLMOps, Cadena Hash sin `UPDATE`, Residencia Regional y HITL Durable
+- **Contexto:** Una plataforma enterprise requiere demostrar cumplimiento matemático de auditoría, control de regresiones al editar prompts, SLOs medibles y suspensión sin consumo humano-en-el-bucle.
+- **Decisión (`app/observabilidad.py`, `app/prompts_registro.py`, `evaluacion/eval_gate.py`, `app/cumplimiento.py`):**
+  - Exportación jerárquica a **Cloud Trace** y **Cloud Monitoring** + cálculo de **SLOs y Error Budget Burn Rate** en `/api/salud`.
+  - Registro SemVer [prompts.json](inventario/prompts.json) grabando `prompt_id` y `template_sha256` en `captures`, validado en cada push por `evaluacion.eval_gate`.
+  - Cadena criptográfica SHA-256 (`prev_hash` + `entry_hash`) calculada *antes* del `INSERT` en `event_log` para preservar la restricción `SELECT, INSERT` (0 `UPDATE`) y verificable en `GET /api/tareas/{id}/integridad-auditoria`.
+  - Política `strict_region_residency="us-central1"`, pausa durable `esperando_aprobacion` (0 consumo de worker mientras el humano aprueba/rechaza) y referencia declarativa **VPC-SC** en [vpc_sc_referencia.yaml](infra/vpc_sc_referencia.yaml) (documentando honestamente que VPC-SC en vivo requiere nodo `Organization` de Google Workspace / Cloud Identity).
+
+### `ADR-014` · Paridad determinista entre Windows (desarrollo local) y Linux (GitHub Actions CI)
+- **Contexto (incidente de Paso 0 y cierre de Paso 3):** El CI en `ubuntu-latest` falló inicialmente por `import msvcrt` exclusivo de Windows, directorios `datos/` ignorados en Git y dependencias opcionales (`sqlite-vec`, `google-auth`).
+- **Decisión:** Abstraer bloqueos de archivo (`msvcrt` en Windows / `fcntl.flock` en POSIX), garantizar `mkdir(parents=True, exist_ok=True)` antes de crear archivos temporales bajo `datos/`, mantener degradación limpia cuando paquetes opcionales de nube no estén presentes e instalar explícitamente el stack de verificación en [.github/workflows/ci.yml](.github/workflows/ci.yml).
+
+---
+
+## 4. Mapa de Capacidades para el Usuario y Alcance del Sandbox de Aplicaciones
+
+### ¿Qué tipos de tareas se le pueden pedir hoy a OR27?
+1. **Ingeniería de software y arquitectura multi-archivo:** creación, auditoría, refactorización y migración de proyectos en Python, Node.js/TypeScript (`tsx`) y SQL, con generación automática de suite de aceptación independiente y ejecución aislada en Cloud Run.
+2. **Aplicaciones Web, Full-Stack y APIs REST con prueba viva en navegador (`Cloud Run Preview Sandbox`):**
+   - **Frontend SPA / estático rico:** HTML5/CSS3/JS vanilla, tableros interactivos, calculadoras financieras, visualizadores SVG/Canvas.
+   - **APIs REST / Microservicios backend:** FastAPI, Flask o Node.js/TypeScript con validación Pydantic, autenticación propia **JWT + Bcrypt**, paginación, OpenAPI/Swagger (`/docs`) y prueba inmediata desde la **Consola Interactiva (`/_or27_console`)**.
+   - **Aplicaciones Full-Stack completas con base de datos:** Frontend + Backend + **SQLite transaccional** (con SQLAlchemy/aiosqlite o `sqlite3`), cuya base de datos persiste automáticamente en GCS (`previews/{id}/state/preview.sqlite3`) cuando el contenedor escala a cero.
+   - **Límite honesto de complejidad del Sandbox actual:** aplicaciones contenidas en un servicio unificado (hasta decenas de módulos/rutas, autenticación JWT/sesiones, CRUD relacional SQLite, generación de reportes PDF/Excel/CSV dentro de la app, hasta `2 GiB RAM / 2 vCPU`). **Quedan fuera del contenedor efímero único:** microservicios distribuidos multi-contenedor con Kafka/RabbitMQ/Redis dedicados, WebSockets permanentes de larga duración sin actividad HTTP, motores pesados de navegador headless dentro del preview o bases externas dedicadas por app salvo que se les inyecte DSN explícito.
+3. **Ciencia de datos, finanzas cuantitativas y reportería ejecutiva verificada por `G2`:** procesamiento de `.csv`, `.xlsx`, `.json`, `.sqlite` y `.zip`, generando libros **Excel (`.xlsx`)** verificados sin errores de fórmula (`#REF!`, `#DIV/0!`), reportes **PDF**, **Word (`.docx`)** y **PowerPoint (`.pptx`)** validados estructuralmente.
+4. **Imagen y diseño visual (creación y edición con foto de referencia):** ilustraciones nuevas con **Imagen 3/4** y composición/edición guiada por fotos subidas por el usuario con **`gemini-2.5-flash-image`** + dictamen visual de **`gemini-3.1-pro-preview`**.
+5. **Audio y multimedia:** extracción/normalización FFmpeg, métricas DSP reales (LUFS/RMS/silencios) y transcripción con marcas de tiempo vía **Gemini Audio** sobre Vertex AI.
+6. **Cómputo intensivo y ML con GPU NVIDIA:** simulaciones Monte Carlo, PyTorch/CUDA o entrenamiento ligero enrutado a **Google Colab MCP** (`T4`/`L4`/`A100`/TPU) o **Cloud Run L4**.
+
+---
+
+## 5. Bitácora Cronológica de Sesiones, Decisiones e Ideas
+
+### 2026-12-13 a 2026-12-19 · Iteraciones 1 a 5 (Base determinista, Memoria Híbrida y Piloto Azure `build-v1`)
+- Construcción del núcleo multi-CLI, chat multi-turno con snapshots inmutables, memoria semántica híbrida FTS + vectores, batería progresiva de **15 conversaciones / 60 turnos (60/60 turnos superados con oráculos externos)** y contrato de arranque web verificable (`HOST`, `PORT`, `DB_PATH`). Ver detalle histórico íntegro en [RECORDATORIO_SESION.md](RECORDATORIO_SESION.md) y [Analisis_orquestador_2026-12-14.md](Analisis_orquestador_2026-12-14.md).
+
+### 2026-12-21 (Mañana / Mediodía) · Discovery Google AI Ultra 20x, Migración 100 % GCP (Fases 1–5), Edición de Imagen y Sandbox Full-Stack
+- **Discovery de cuenta (`armandoenlared@gmail.com`):** verificación de saldo tarjeta `MX$0.00` sin adeudos, activación de créditos del Google Developer Program + Google AI Ultra 20x (23 perfiles Gemini 4 + Claude 5.5, 30 TB Drive, Colab CCUs) y creación del proyecto aislado `or27-lab-2026` con doble presupuesto de protección (`1,800 MXN` y `20 MXN`).
+- **Ejecución completa de Fases 1 a 5 (`eba616e` → `acb9fe7`):** Cloud SQL `pgvector` por IAM, GCS + Drive 30 TB, Cloud Run Jobs políglota + Vertex Sandbox + Colab MCP, compuertas `G0–G2` universales, UI con componedor universal + streaming SSE `Last-Event-ID` + token anti-CSRF, bucle autónomo con detector de ciclos, entropía multi-familia `H` y trazas OTel GenAI.
+- **Corrección de edición de imagen con referencia (`2f27f4e`):** integración de `gemini-2.5-flash-image` + revisión `gemini-3.1-pro-preview` y enrutamiento automático cuando el usuario adjunta fotos con instrucciones de transformación visual.
+- **Sandbox Interactivo Privado Web/Full-Stack/API (`a690ff3`):** despliegue bajo demanda en Cloud Run Services con proxy OIDC local (`/preview/{id}/`), consola REST interactiva (`/_or27_console`), Swagger `/docs` y persistencia SQLite en GCS al apagar.
+
+### 2026-12-21 (Tarde) · Iteración 6: Evolución Enterprise GenAI para Entrevistas de AI Solutions Architect
+- **Motivación originada en el chat:** cubrir de forma práctica y verificable los motivos reales de rechazo en procesos enterprise para **AI Solutions Architect** (*FinOps y control de costos*, *observabilidad de tokens en tiempo real* y *gobierno de API keys a escala*), más las 25 capacidades de producción levantadas en [INVESTIGACION_ENTERPRISE_GENAI.md](INVESTIGACION_ENTERPRISE_GENAI.md).
+- **Paso 0 (`9dae065`, `3e9d3e6`):** reparación total del workflow `OR27 CI · Verificación Offline, UI y Caos` en GitHub Actions (`ubuntu-latest`).
+- **Acuerdo clave de diseño con el usuario:** el motor FinOps opera por defecto en **`simulacion_paralela`** calculando el costo equivalente de API directa sin suscripción Ultra (para ejercicio conceptual y visibilidad ejecutiva **sin limitar jamás las cuotas de Google AI Ultra 20x**), con opción `aplicacion_activa` para demostrar en vivo la degradación al 80 % y el corte al 100 %; y se autorizó aprovisionar en capa gratuita de `or27-lab-2026` BigQuery `or27_finops`, Secret Manager y Service Accounts segregadas.
+- **Ejecución de los 12 commits de Paso 3 (`013b6de` → `14a362f`):** entrega completa de Etapas `6.1` (FinOps FOCUS, `cost_ledger`, presupuestos, BigQuery, vista `#finops` UI y Showback CSV), `6.2` (Secret Manager TTL, Virtual API Keys HMAC con rotación dual, 4 Service Accounts con *impersonation* efímera y Cloud Audit Logs), `6.3` (Rate limiting RPM/TPM `429`, Full Jitter, Circuit Breakers, escudo anti-injection `nonce`, PII L1 + Cloud DLP L2 y RBAC por agente) y `6.4` (Cloud Trace/Monitoring, SLOs + *Burn Rate*, Prompt Registry + Eval Gate en CI, cadena criptográfica SHA-256 en `event_log`, residencia `us-central1`, HITL durable `esperando_aprobacion` y referencia VPC-SC). CI verificado 100 % en verde (`run 50911178596`).
+- **Consolidación de Memoria de Diseño:** por solicitud del usuario, se establece este archivo (`MEMORIA_DISENO_OR27.md`) junto con `RECORDATORIO_SESION.md` como bitácora viva permanente de todas las conversaciones, decisiones e ideas del proyecto.
+
+---
+
+## 6. Ideas y Evoluciones Futuras Registradas (Backlog Opcional Costo-Cero)
+
+1. **Activación manual única del conector Cloud Billing Export → `or27_finops` en GCP Console:** vincular en *Billing → Billing export* el Standard Usage Cost Export hacia `or27-lab-2026.or27_finops` para que `/api/finops/conciliacion` pase automáticamente de `export_pendiente_sin_filas` a conciliación contable diaria con filas reales tras la ventana inicial de 24 h.
+2. **Panel visual de Gobierno de Virtual API Keys y SLOs dentro de la UI (`#gobierno`):** los endpoints REST (`/api/gobierno/claves`, `/api/gobierno/gcp-api-keys`, `/api/gobierno/auditoria`, `/api/salud` SLOs y `/api/tareas/{id}/integridad-auditoria`) ya están operativos; si se desea para demos visuales rápidas sin usar `curl`/Postman, puede añadirse una pestaña hermana en la UI para emitir/rotar Virtual Keys y verificar la cadena hash SHA-256 con 1 clic.
+3. **Ejecución selectiva de `--vertex-eval` en vivo antes de cambios mayores de modelo frontera:** aprovechar el constructor `construir_payload_vertex_eval_service` de [eval_gate.py](evaluacion/eval_gate.py) para comparar pares de versiones de prompts sobre Vertex AI Gen AI Evaluation Service cuando salgan nuevas generaciones de Gemini o Claude.
+
+---
+
+## 7. Guía Rápida de Demostración para Entrevistas de AI Solutions Architect
+
+1. **FinOps y Observabilidad de Tokens en Vivo:** abrir `#finops` en la UI → mostrar el catálogo versionado (`precios_modelos.json` sin precios fijos en código), la diferencia FOCUS entre *Costo Equivalente API Pay-as-You-Go* y *Desembolso Neto* + *Ahorro Ultra*, descargar el **Showback CSV (FOCUS)**, pulsar **Conciliar BigQuery** (`or27_finops.v_focus_1_1` con `maximumBytesBilled=50 MiB`) y activar momentáneamente **`Enforcement activo`** para enseñar cómo al 80 % degrada de `Opus`/`Carbon` a `Haiku`/`Flash` manteniendo revisor de familia independiente y al 100 % corta antes de invocar al modelo.
+2. **Gobierno de API Keys y Secret Manager a Escala:** mostrar `POST /api/gobierno/claves` (`HMAC-SHA256` con *pepper* en Secret Manager `or27-vk-hmac-pepper` con caché TTL 15 min), ejecutar una **rotación dual sin caída** (`POST /api/gobierno/claves/{id}/rotar`), probar un rechazo `HTTP 403` por `allowed_models` y un `HTTP 429` con `Retry-After` por RPM/TPM, y consultar la correlación forense en `GET /api/gobierno/auditoria`.
+3. **Seguridad Zero-Trust, DLP y Cumplimiento Inmutable:** mostrar las 4 Service Accounts segregadas con *impersonation* efímera (`or27-runner-exec` con 0 IAM en `UID 65534`), el sandbox privado Cloud Run `--no-allow-unauthenticated` con proxy OIDC (`X-Serverless-Authorization`), el escudo `nonce` + Cloud DLP con tope mensual de bytes en `app/seguridad_llm.py`, la verificación matemática de la cadena hash en `GET /api/tareas/{id}/integridad-auditoria` y el perímetro de referencia [vpc_sc_referencia.yaml](infra/vpc_sc_referencia.yaml).
+
+---
+
+### Regla de mantenimiento continuo para próximas sesiones
+Cada vez que en el chat se tome una nueva decisión arquitectónica, se resuelva un incidente, se ajuste una política o surja una nueva idea de producto/entrevista, se añadirá una entrada fechada en la **Sección 5** (y un `ADR-0XX` en la **Sección 3** si cambia arquitectura) dentro del mismo commit o cierre de sesión.
