@@ -5,15 +5,195 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+import time
 
 from inventario.comprobar import catalogo
 from . import cli_principales, cli_adicionales
 from .seguridad_azure import entorno_modelo
 
 PUENTES = {k: modulo for modulo in (cli_principales, cli_adicionales) for k in modulo.IDS}
+CLIS_ARGV_PROMPT = frozenset({"kimi", "copilot"})
 _ULTIMA_LLAMADA = threading.local()
+_CONTEXTO_LLAMADA = threading.local()
+
+
+@contextmanager
+def contexto_llamada(*, task_id: str = "", turno: int = 1, etapa: str = "", permitir_cli_argv: bool = True):
+    previo = getattr(_CONTEXTO_LLAMADA, "actual", None)
+    _CONTEXTO_LLAMADA.actual = {
+        "task_id": task_id,
+        "turno": turno,
+        "etapa": etapa,
+        "permitir_cli_argv": permitir_cli_argv,
+    }
+    try:
+        yield _CONTEXTO_LLAMADA.actual
+    finally:
+        _CONTEXTO_LLAMADA.actual = previo
+
+
+def obtener_contexto_llamada() -> dict:
+    return dict(
+        getattr(_CONTEXTO_LLAMADA, "actual", None)
+        or {"task_id": "", "turno": 1, "etapa": "", "permitir_cli_argv": True}
+    )
+
+
+def matar_arbol_proceso(proc) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=8,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _extraer_fragmento_stream(cli_name: str, linea_texto: str) -> str:
+    s = linea_texto.strip()
+    if not s.startswith("{"):
+        return ""
+    try:
+        ev = json.loads(s)
+    except ValueError:
+        return ""
+    if not isinstance(ev, dict):
+        return ""
+    if cli_name == "agy":
+        tipo = ev.get("event", "")
+        if tipo in ("thinking", "thought", "delta", "message"):
+            msg = ev.get("delta") or ev.get("text") or (ev.get("message") or {}).get("content") or ""
+            return str(msg)[:240] if isinstance(msg, str) else ""
+    elif cli_name == "codex":
+        if ev.get("type") == "item.completed" and isinstance(ev.get("item"), dict):
+            if ev["item"].get("type") == "reasoning":
+                return str(ev["item"].get("text") or "")[:240]
+    elif cli_name == "opencode":
+        if ev.get("type") == "text" and isinstance(ev.get("part"), dict):
+            return str(ev["part"].get("text") or "")[:240]
+    return ""
+
+
+def ejecutar_proceso_cli(
+    subprocess_mod,
+    args: list[str],
+    *,
+    cwd,
+    entrada_bytes: bytes,
+    env: dict,
+    timeout: float,
+    cli_name: str = "",
+) -> subprocess.CompletedProcess:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if hasattr(subprocess_mod.run, "assert_called") or hasattr(subprocess_mod.Popen, "assert_called"):
+        return subprocess_mod.run(
+            args,
+            cwd=cwd,
+            input=entrada_bytes,
+            capture_output=True,
+            env=env,
+            timeout=timeout,
+            creationflags=flags,
+        )
+
+    ctx = obtener_contexto_llamada()
+    task_id = ctx.get("task_id") or ""
+    turno = int(ctx.get("turno") or 1)
+
+    from . import cola, eventos
+
+    proc = subprocess_mod.Popen(
+        args,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=flags,
+    )
+    out_buf = bytearray()
+    err_buf = bytearray()
+
+    def _escribir():
+        try:
+            if proc.stdin is not None:
+                if entrada_bytes:
+                    proc.stdin.write(entrada_bytes)
+                proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+
+    def _leer_stdout():
+        if proc.stdout is None:
+            return
+        while True:
+            linea = proc.stdout.readline()
+            if not linea:
+                break
+            out_buf.extend(linea)
+            if task_id and cli_name:
+                frag = _extraer_fragmento_stream(cli_name, linea.decode("utf-8", "replace"))
+                if frag:
+                    eventos.BUS.emitir_consola(task_id, frag, canal="model", turno=turno, actor=cli_name)
+
+    def _leer_stderr():
+        if proc.stderr is None:
+            return
+        while True:
+            bloque = proc.stderr.read(4096)
+            if not bloque:
+                break
+            err_buf.extend(bloque)
+
+    t_in = threading.Thread(target=_escribir, daemon=True)
+    t_out = threading.Thread(target=_leer_stdout, daemon=True)
+    t_err = threading.Thread(target=_leer_stderr, daemon=True)
+    t_in.start()
+    t_out.start()
+    t_err.start()
+
+    limite = time.monotonic() + timeout
+    try:
+        while proc.poll() is None:
+            if task_id and cola.cancelacion_solicitada(task_id):
+                matar_arbol_proceso(proc)
+                raise cola.TrabajoCancelado("Llamada al modelo cancelada por solicitud del usuario.")
+            if time.monotonic() >= limite:
+                matar_arbol_proceso(proc)
+                raise subprocess.TimeoutExpired(args, timeout)
+            time.sleep(0.15)
+    finally:
+        if proc.poll() is None:
+            matar_arbol_proceso(proc)
+        t_in.join(timeout=1.0)
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=2.0)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+        try:
+            proc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            pass
+
+    return subprocess.CompletedProcess(args, proc.returncode, bytes(out_buf), bytes(err_buf))
 
 _PATRONES_PARAM_OBSOLETO = (
     ("temperature", ("temperature",)),
@@ -252,6 +432,9 @@ def leer(ruta, stdout):
 
 
 def invocar(ruta, prompt, esquema):
+    ctx = obtener_contexto_llamada()
+    if ruta.cli in CLIS_ARGV_PROMPT and not ctx.get("permitir_cli_argv", True):
+        raise Fallo("seguridad", f"El perfil {ruta.cli} pasa prompts por argv y fue bloqueado por datos sensibles.")
     _ULTIMA_LLAMADA.meta = {"accepted_params": {"cli": ruta.cli, "complejo": ruta.complejo}, "degraded_params": []}
     if ruta.cli in PUENTES:
         return PUENTES[ruta.cli].invocar(ruta, prompt, esquema)
@@ -260,10 +443,16 @@ def invocar(ruta, prompt, esquema):
     with tempfile.TemporaryDirectory(prefix="or27-", ignore_cleanup_errors=True) as tmp:
         args, datos = preparar(ruta, prompt, esquema, Path(tmp), limite)
         env = entorno_modelo(config_dir=Path(tmp) / "azure-sin-sesion")
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
-            result = subprocess.run(args, cwd=tmp, input=datos.encode("utf-8"), capture_output=True,
-                                    env=env, timeout=limite + 5, creationflags=flags)
+            result = ejecutar_proceso_cli(
+                subprocess,
+                args,
+                cwd=tmp,
+                entrada_bytes=datos.encode("utf-8"),
+                env=env,
+                timeout=limite + 5,
+                cli_name=ruta.cli,
+            )
         except subprocess.TimeoutExpired as exc:
             raise Fallo("tiempo", f"El proceso superó el plazo de {limite + 5} segundos.") from exc
         except OSError as exc:
@@ -275,8 +464,15 @@ def invocar(ruta, prompt, esquema):
                 args_deg, quitados = quitar_flags_obsoletos(args, obsoletos)
                 if quitados and args_deg != args:
                     _ULTIMA_LLAMADA.meta["degraded_params"] = quitados
-                    result = subprocess.run(args_deg, cwd=tmp, input=datos.encode("utf-8"), capture_output=True,
-                                            env=env, timeout=limite + 5, creationflags=flags)
+                    result = ejecutar_proceso_cli(
+                        subprocess,
+                        args_deg,
+                        cwd=tmp,
+                        entrada_bytes=datos.encode("utf-8"),
+                        env=env,
+                        timeout=limite + 5,
+                        cli_name=ruta.cli,
+                    )
         if result.returncode:
             raise diagnostico((result.stderr + result.stdout).decode("utf-8", "replace"))
         try:

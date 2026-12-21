@@ -1,4 +1,5 @@
 """Ejecución de un único programa por stdin. Ningún directorio ni secreto del host se monta."""
+from contextlib import contextmanager
 from functools import lru_cache
 import os
 import re
@@ -22,6 +23,21 @@ DOCKER = shutil.which("docker")
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LIMITE = 32768
 TURNO = threading.Lock()
+_CTX_TAREA = threading.local()
+
+
+@contextmanager
+def contexto_tarea(task_id: str, turno: int = 1):
+    previo = getattr(_CTX_TAREA, "actual", None)
+    _CTX_TAREA.actual = (task_id, int(turno or 1))
+    try:
+        yield
+    finally:
+        _CTX_TAREA.actual = previo
+
+
+def obtener_contexto_tarea() -> tuple[str, int]:
+    return getattr(_CTX_TAREA, "actual", ("", 1))
 
 
 def _docker(*args):
@@ -43,15 +59,37 @@ def _imagen(minuto):
     return ""
 
 
+def _motor_resuelto():
+    raw = (os.getenv("OR27_MOTOR_PRUEBAS") or "").strip().casefold()
+    if raw in ("gcp", "azure", "local"):
+        return raw
+    if raw == "auto":
+        from . import gcp_ejecucion
+        return "gcp" if gcp_ejecucion.gcp_runner_disponible()[0] else "local"
+    if raw:
+        return raw
+    if (os.getenv("OR27_DB_BACKEND") or "").strip().casefold() == "postgres":
+        from . import gcp_ejecucion
+        if gcp_ejecucion.gcp_runner_disponible()[0]:
+            return "gcp"
+    return "local"
+
+
 def disponible():
+    modo = (os.getenv("OR27_MOTOR_PRUEBAS") or "auto").strip().casefold()
+    if modo in ("gcp", "auto"):
+        from . import gcp_ejecucion
+        estado_gcp = gcp_ejecucion.disponible()
+        if estado_gcp["disponible"]:
+            return estado_gcp
     if _imagen(int(time.monotonic() // 60)):
         return dict(disponible=True, motor="Docker · Python 3.13",
                     detalle="Un programa sin red ni acceso a tus carpetas. Biblioteca estándar y hasta 32 KiB de salida.")
     if wasi and wasi.disponible():
         return dict(disponible=True, motor="Python WASI",
                     detalle="Python aislado, sin red ni carpetas del equipo. Hasta 32 KiB de salida.")
-    return dict(disponible=False, motor="Python",
-                detalle=f"Inicia Docker Desktop y comprueba la imagen {IMAGEN}, o instala el motor WASI.")
+    return dict(disponible=False, motor="GCP Cloud Run",
+                detalle="Aprovisiona el runner políglota en GCP (`python -m app.gcp_provision aprovisionar-runner`).")
 
 
 def _contenedor(codigo, ident):
@@ -105,8 +143,11 @@ def _contenedor(codigo, ident):
 
 
 def build_v1_activo():
-    return (os.getenv("OR27_MOTOR_PRUEBAS", "local").casefold() == "azure"
-            and os.getenv("OR27_AZURE_PIPELINE", "legacy").casefold() == "build-v1")
+    motor = _motor_resuelto()
+    if motor == "gcp":
+        return True
+    return (motor == "azure"
+            and (os.getenv("OR27_AZURE_PIPELINE") or "legacy").casefold() == "build-v1")
 
 
 def arranque_web(plan, archivos=None):
@@ -117,10 +158,18 @@ def contrato_web(plan, archivos=None):
     return contratos.CONTRATO_ARRANQUE_WEB if arranque_web(plan, archivos) else ""
 
 
-def ejecutar_proyecto(archivos, patron="test*.py", directorio_evidencias=None, arranque_web=False):
-    motor = os.getenv("OR27_MOTOR_PRUEBAS", "local").casefold()
+def ejecutar_proyecto(archivos, patron="test*.py", directorio_evidencias=None, arranque_web=False, *, task_id="", turno=1, runtime_spec=None):
+    if not task_id:
+        task_id, turno = obtener_contexto_tarea()
+    motor = _motor_resuelto()
+    if motor == "gcp":
+        from . import gcp_ejecucion
+        return gcp_ejecucion.ejecutar_proyecto(
+            archivos, patron, directorio_evidencias, arranque_web,
+            task_id=task_id, turno=turno, runtime_spec=runtime_spec,
+        )
     if motor == "azure":
-        pipeline = os.getenv("OR27_AZURE_PIPELINE", "legacy").casefold()
+        pipeline = (os.getenv("OR27_AZURE_PIPELINE") or "legacy").casefold()
         if pipeline == "build-v1":
             from . import azure_build
             remoto = azure_build.ejecutar_proyecto(archivos, patron, directorio_evidencias, arranque_web)
@@ -131,7 +180,7 @@ def ejecutar_proyecto(archivos, patron="test*.py", directorio_evidencias=None, a
             return contratos.resultado("contrato_invalido", "OR27_AZURE_PIPELINE debe ser legacy o build-v1.", motor="azure")
         return contratos.normalizar_resultado(remoto)
     if motor != "local":
-        return dict(ok=None, salida="", error="OR27_MOTOR_PRUEBAS debe ser local o azure.", motor=motor)
+        return dict(ok=None, salida="", error="OR27_MOTOR_PRUEBAS debe ser gcp, auto, local o azure.", motor=motor)
     with TURNO:
         ident = _imagen(int(time.monotonic() // 60))
         if not ident:
@@ -199,7 +248,14 @@ def ejecutar_proyecto(archivos, patron="test*.py", directorio_evidencias=None, a
                         error="" if proc.returncode == 0 else texto[-4000:], motor="Docker · Python 3.13")
 
 
-def ejecutar(codigo):
+def ejecutar(codigo, *, task_id="", turno=1, runtime_spec=None):
+    if not task_id:
+        task_id, turno = obtener_contexto_tarea()
+    modo = (os.getenv("OR27_MOTOR_PRUEBAS") or "auto").strip().casefold()
+    if modo in ("gcp", "auto"):
+        from . import gcp_ejecucion
+        if gcp_ejecucion.gcp_runner_disponible()[0]:
+            return gcp_ejecucion.ejecutar_programa(codigo, task_id=task_id, turno=turno, runtime_spec=runtime_spec)
     with TURNO:
         ident = _imagen(int(time.monotonic() // 60))
         if ident:

@@ -22,9 +22,15 @@ def opciones(*items):
 
 
 TEXTO = {"type": "string"}
+ENTERO = {"type": "integer"}
 PLAN = objeto(limite=TEXTO, criterios=lista(TEXTO), pasos=lista(objeto(
     titulo=TEXTO, instruccion=TEXTO, tipo=opciones("texto", "codigo", "complejo"), rutas=lista(TEXTO))))
+PLAN_DAG = objeto(limite=TEXTO, criterios=lista(TEXTO), pasos=lista(objeto(
+    titulo=TEXTO, instruccion=TEXTO, tipo=opciones("texto", "codigo", "complejo"),
+    rutas=lista(TEXTO), depende_de=lista(ENTERO))))
 ENTREGA = objeto(archivos=lista(objeto(ruta=TEXTO, contenido=TEXTO)))
+EDICION_ITEM = objeto(target=TEXTO, replacement=TEXTO)
+ENTREGA_PARCHES = objeto(parches=lista(objeto(ruta=TEXTO, ediciones=lista(EDICION_ITEM))))
 REVISION = objeto(veredicto=opciones("APROBADO", "RECHAZADO", "INCIERTO"),
                   evidencia=TEXTO, cambios=TEXTO)
 EVALUACION = objeto(id=TEXTO, requisito=TEXTO, estado=opciones("CUMPLE", "FALLA", "INCIERTO"), evidencia=TEXTO)
@@ -110,19 +116,31 @@ def revisar_plan(plan, req):
                "Explica la capacidad concreta que falta con una frase.")
         return plan
     pasos = plan["pasos"]
-    exigir(1 <= len(pasos) <= 6 and 1 <= len(plan["criterios"]) <= 10 and
+    exigir(1 <= len(pasos) <= 16 and 1 <= len(plan["criterios"]) <= 12 and
            all(x.strip() for x in plan["criterios"]), "Se necesita un plan acotado con criterios de entrega.")
+    usa_dag = any(step.get("depende_de") for step in pasos)
+    orden = list(range(len(pasos)))
+    if usa_dag:
+        from . import compuertas
+        aciclico, orden = compuertas._orden_topologico_dag(pasos)
+        exigir(aciclico, "El grafo DAG del plan contiene ciclos o dependencias inválidas.")
     rutas = set()
-    for step in pasos:
-        exigir(step["titulo"].strip() and step["instruccion"].strip() and 1 <= len(step["rutas"]) <= 12,
+    ultimos_escritores = {}
+    for idx in orden:
+        step = pasos[idx]
+        exigir(step["titulo"].strip() and step["instruccion"].strip() and 1 <= len(step["rutas"]) <= 16,
                "Cada paso necesita instrucciones y archivos.")
+        deps = set(step.get("depende_de") or [])
         for nombre in step["rutas"]:
             ruta_valida(nombre)
             ruta = nombre.casefold()
-            exigir(not any(a == ruta or a.startswith(ruta + "/") or ruta.startswith(a + "/") for a in rutas),
-                   "Dos pasos intentan crear o sobrescribir la misma ruta.")
+            exigir(not any(a.startswith(ruta + "/") or ruta.startswith(a + "/") for a in rutas if a != ruta),
+                   "Dos pasos intentan crear rutas jerárquicamente solapadas.")
+            if ruta in ultimos_escritores and not (usa_dag and ultimos_escritores[ruta] in deps):
+                exigir(False, "Dos pasos intentan crear o sobrescribir la misma ruta.")
+            ultimos_escritores[ruta] = idx
             rutas.add(ruta)
-    exigir(len(rutas) <= 24, "Se excedió el máximo de archivos.")
+    exigir(len(rutas) <= 64, "Se excedió el máximo de archivos.")
     faltantes = pruebas_requeridas(req) - rutas
     exigir(not faltantes, "El plan omite archivos de pruebas exigidos: " + ", ".join(sorted(faltantes)))
     if solo_txt(req):
@@ -203,6 +221,25 @@ def revisar_archivos(obj, esperadas, restantes=MAX_TEXTO, solicitud="", fuentes=
                 exigir(isinstance(datos, dict), "El informe debe ser un objeto JSON.")
                 revisar_informe(datos, solicitud, fuentes)
     return archivos
+
+
+def aplicar_parches_archivos(archivos_base, parches, *, solicitud="", fuentes=()):
+    """Aplica parches verificados no solapados sobre archivos existentes y valida AST/JSON resultante."""
+    from . import artefactos
+
+    mapa = {a["ruta"]: a["contenido"] for a in archivos_base}
+    actualizados = []
+    vistos = set()
+    for entrada in parches:
+        ruta = entrada.get("ruta", "")
+        exigir(ruta in mapa and ruta not in vistos, f"Ruta de parche inexistente o duplicada: {ruta!r}")
+        vistos.add(ruta)
+        try:
+            nuevo = artefactos.aplicar_ediciones(mapa[ruta], entrada.get("ediciones", []))
+        except artefactos.ErrorArtefacto as exc:
+            raise Fallo("contrato", f"Parche inválido en {ruta}: {exc}") from exc
+        actualizados.append({"ruta": ruta, "contenido": nuevo})
+    return revisar_archivos({"archivos": actualizados}, [a["ruta"] for a in actualizados], solicitud=solicitud, fuentes=fuentes)
 
 
 def revisar_dictamen(obj):

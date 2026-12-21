@@ -126,8 +126,16 @@ def _leer(cli, stdout):
 
 
 def invocar(ruta, prompt, esquema):
-    from .proveedores import Fallo, diagnostico
+    from .proveedores import (
+        CLIS_ARGV_PROMPT,
+        Fallo,
+        diagnostico,
+        ejecutar_proceso_cli,
+        obtener_contexto_llamada,
+    )
 
+    if ruta.cli in CLIS_ARGV_PROMPT and not obtener_contexto_llamada().get("permitir_cli_argv", True):
+        raise Fallo("seguridad", f"El perfil {ruta.cli} pasa prompts por argv y fue bloqueado por datos sensibles.")
     plazo = {"opencode": 180, "copilot": 150, "codebuddy": 180, "muse": 140}.get(ruta.cli)
     if not plazo:
         raise Fallo("perfil", "Cliente pendiente de un contrato de ejecución sin herramientas.")
@@ -135,22 +143,21 @@ def invocar(ruta, prompt, esquema):
     try:
         with tempfile.TemporaryDirectory(prefix="or27-cli-", ignore_cleanup_errors=True) as temporal:
             args, entrada, env = _preparar(ruta, prompt, esquema, Path(temporal))
-            with subprocess.Popen(args, cwd=temporal, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
-                try:
-                    out, err = proc.communicate(entrada, timeout=plazo)
-                except subprocess.TimeoutExpired as exc:
-                    if os.name == "nt" and proc.poll() is None:
-                        try:
-                            subprocess.run(["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
-                                           capture_output=True, timeout=8, creationflags=subprocess.CREATE_NO_WINDOW)
-                        except (OSError, subprocess.TimeoutExpired):
-                            pass
-                    if proc.poll() is None:
-                        proc.kill()
-                    raise Fallo("tiempo", f"El cliente superó el plazo de {plazo} s.") from exc
-                if proc.returncode or not out.strip():
-                    raise diagnostico((err + out).decode("utf-8", "replace"))
+            try:
+                res = ejecutar_proceso_cli(
+                    subprocess,
+                    args,
+                    cwd=temporal,
+                    entrada_bytes=entrada,
+                    env=env,
+                    timeout=plazo,
+                    cli_name=ruta.cli,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise Fallo("tiempo", f"El cliente superó el plazo de {plazo} s.") from exc
+            out, err = res.stdout, res.stderr
+            if res.returncode or not out.strip():
+                raise diagnostico((err + out).decode("utf-8", "replace"))
             datos, coste, modelo = _leer(ruta.cli, out.decode("utf-8-sig"))
             if isinstance(datos, str):
                 datos = json.loads(datos)

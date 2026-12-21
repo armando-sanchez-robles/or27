@@ -23,6 +23,8 @@ SQL_INSTANCE = "or27-pg-central"
 DATABASE = "or27"
 SA_CONTROL = "or27-control-broker"
 SA_RUNNER = "or27-runner-exec"
+AR_REPO = "or27-runners"
+CLOUD_RUN_JOB = "or27-polyglot-runner"
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 ROLES_PROYECTO_CONTROL = (
@@ -242,6 +244,88 @@ def aprovisionar(incluir_sql: bool = True) -> dict:
     return datos
 
 
+def aprovisionar_runner(forzar_build: bool = False) -> dict:
+    cfg = cargar_config_gcp()
+    repos = _gcloud(
+        "artifacts", "repositories", "list",
+        f"--location={cfg.region}",
+        f"--project={cfg.project_id}",
+    )
+    if not any(r.get("name", "").endswith("/" + AR_REPO) for r in repos):
+        _gcloud(
+            "artifacts", "repositories", "create", AR_REPO,
+            "--repository-format=docker",
+            f"--location={cfg.region}",
+            "--description=Runners aislados multi-runtime de OR27",
+            f"--project={cfg.project_id}",
+        )
+
+    tag_imagen = f"{cfg.region}-docker.pkg.dev/{cfg.project_id}/{AR_REPO}/polyglot:1"
+    desc = None
+    if not forzar_build:
+        try:
+            desc = _gcloud(
+                "artifacts", "docker", "images", "describe", tag_imagen,
+                f"--project={cfg.project_id}",
+            )
+        except ErrorAprovisionamientoGCP:
+            desc = None
+
+    if not desc:
+        raiz = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory(prefix="or27-cb-ctx-") as tmp:
+            ctx = Path(tmp)
+            for rel in (
+                "app/artefactos.py",
+                "app/ejecucion_contratos.py",
+                "runner/python/ejecutar.py",
+                "runner/python/unittest_runner.py",
+                "runner/polyglot/Dockerfile",
+                "runner/polyglot/supervisor.py",
+            ):
+                destino = ctx / rel
+                destino.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(raiz / rel, destino)
+            shutil.copy2(raiz / "runner/polyglot/Dockerfile", ctx / "Dockerfile")
+            _gcloud(
+                "builds", "submit", str(ctx),
+                f"--tag={tag_imagen}",
+                f"--project={cfg.project_id}",
+                json_out=False,
+                timeout=1200,
+            )
+        desc = _gcloud(
+            "artifacts", "docker", "images", "describe", tag_imagen,
+            f"--project={cfg.project_id}",
+        )
+    digest = desc.get("image_summary", {}).get("digest", "")
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+        raise ErrorAprovisionamientoGCP(f"Artifact Registry no devolvió un digest válido: {digest!r}")
+    imagen_inmutable = f"{cfg.region}-docker.pkg.dev/{cfg.project_id}/{AR_REPO}/polyglot@{digest}"
+
+    jobs = _gcloud("run", "jobs", "list", f"--region={cfg.region}", f"--project={cfg.project_id}")
+    existe_job = any(j.get("metadata", {}).get("name") == CLOUD_RUN_JOB for j in jobs)
+    accion_job = "update" if existe_job else "create"
+    _gcloud(
+        "run", "jobs", accion_job, CLOUD_RUN_JOB,
+        f"--image={imagen_inmutable}",
+        f"--region={cfg.region}",
+        f"--service-account={cfg.runner_sa}",
+        "--max-retries=0",
+        "--tasks=1",
+        "--cpu=2",
+        "--memory=2Gi",
+        "--task-timeout=600s",
+        f"--project={cfg.project_id}",
+    )
+
+    nuevos_datos = dict(vars(cfg))
+    nuevos_datos["runner_image"] = imagen_inmutable
+    nuevos_datos["cloud_run_job"] = CLOUD_RUN_JOB
+    guardar_config_gcp(nuevos_datos)
+    return nuevos_datos
+
+
 def controlar_sql(encender: bool) -> dict:
     cfg = cargar_config_gcp()
     politica = "ALWAYS" if encender else "NEVER"
@@ -270,11 +354,14 @@ def estado_gcp() -> dict:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Aprovisionamiento Google Cloud para OR27.")
-    parser.add_argument("operacion", choices=("aprovisionar", "estado", "sql-start", "sql-stop"))
+    parser.add_argument("operacion", choices=("aprovisionar", "aprovisionar-runner", "estado", "sql-start", "sql-stop"))
+    parser.add_argument("--rebuild", action="store_true", help="Fuerza recompilar la imagen del runner en Cloud Build.")
     args = parser.parse_args(argv)
     try:
         if args.operacion == "aprovisionar":
             salida = aprovisionar(incluir_sql=True)
+        elif args.operacion == "aprovisionar-runner":
+            salida = aprovisionar_runner(forzar_build=args.rebuild)
         elif args.operacion == "estado":
             salida = estado_gcp()
         elif args.operacion == "sql-start":

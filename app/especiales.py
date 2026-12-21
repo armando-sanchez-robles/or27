@@ -60,10 +60,14 @@ def archivo(nombre, texto):
 
 
 def generar_imagen(t, root):
+    from . import multimodal_gcp
+
     flow = t["flujo"]
     nombre = "imagen.png"
+    usa_gcp = multimodal_gcp.gcp_multimodal_disponible()[0]
+    clave_gen = "vertex:imagen" if usa_gcp else "codex:image_generation"
     if nombre not in flow["entregas"] or flow["entregas"][nombre].get("turno", 1) != turno(t):
-        (datos, meta), evento = operacion(t, 0, "codex:image_generation", imagen.VERSION,
+        (datos, meta), evento = operacion(t, 0, clave_gen, imagen.VERSION,
                                          lambda: imagen.generar(solicitud(t)))
         ruta = root / "registros" / f"turno-{turno(t)}" / "version-1" / str(evento) / nombre
         db.guardar(ruta, datos)
@@ -77,7 +81,7 @@ def generar_imagen(t, root):
     datos = ruta.read_bytes()
     exigir(hashlib.sha256(datos).hexdigest() == info["sha256"], "La imagen cambió desde su generación.")
     if not dictamenes_actuales(t):
-        revisor = "codex:" + imagen.VISOR
+        revisor = "vertex:gemini-vision" if usa_gcp else ("codex:" + imagen.VISOR)
         try:
             juicio, _ = operacion(t, 1, revisor, imagen.VERSION, lambda: imagen.revisar(solicitud(t), ruta))
         except Fallo as exc:

@@ -14,7 +14,7 @@ def configurado(rol):
     return os.getenv("OR27_" + nombre + "_MODEL", "")
 
 
-def candidatos(rol, autores, descartados, evitar=(), preferencia=""):
+def candidatos(rol, autores, descartados, evitar=(), preferencia="", *, permitir_cli_argv=True):
     stats = estado.metricas(rol)
     familias = {RUTAS[a].familia for a in autores if a in RUTAS}
     elegido = preferencia or configurado(rol)
@@ -22,6 +22,8 @@ def candidatos(rol, autores, descartados, evitar=(), preferencia=""):
     orden = []
     for r in RUTAS.values():
         if not r.binario or r.clave in descartados or r.clave in autores:
+            continue
+        if not permitir_cli_argv and r.cli in proveedores.CLIS_ARGV_PROMPT:
             continue
         nombres = (r.modelo, r.clave, r.canonico)
         fijo = elegido in nombres
@@ -46,15 +48,19 @@ def candidatos(rol, autores, descartados, evitar=(), preferencia=""):
 
 
 class Selector:
-    def __init__(self, tarea):
+    def __init__(self, tarea, *, permitir_cli_argv: bool = True):
         self.tarea = tarea
         self.descartados = set()
         self.inactivos = set()
+        self.permitir_cli_argv = permitir_cli_argv
 
     def pedir(self, etapa, rol, prompt, schema, comprobar, autores=(), evitar=(), step=None):
         preferencia = self.tarea["flujo"].get("preferencia", "") if rol not in ("plan", "revision") else ""
         previos = estado.fallos_previos(self.tarea["id"], etapa)
-        opciones = candidatos(rol, autores, self.descartados, set(evitar) | previos, preferencia)
+        opciones = candidatos(
+            rol, autores, self.descartados, set(evitar) | previos, preferencia,
+            permitir_cli_argv=self.permitir_cli_argv,
+        )
         errores = []
         ultimo = None
         for _ in range(3):
@@ -94,7 +100,13 @@ class Selector:
                     datos, real, costo = existente["datos"], existente["real"], existente["cost"]
                     manifiesto = existente.get("manifest") or {}
                 else:
-                    datos, real, costo = proveedores.invocar(ruta, prompt, schema)
+                    with proveedores.contexto_llamada(
+                        task_id=self.tarea["id"],
+                        turno=turno_act,
+                        etapa=etapa,
+                        permitir_cli_argv=self.permitir_cli_argv,
+                    ):
+                        datos, real, costo = proveedores.invocar(ruta, prompt, schema)
                     meta_cli = proveedores.metadatos_ultima_llamada()
                     manifiesto = eventos.construir_manifiesto_llamada(
                         modelo_solicitado=ruta.modelo,

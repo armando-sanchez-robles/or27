@@ -20,5 +20,6 @@ suites_offline = [
     "app.verificar_build",
     "app.verificar_evidencias",
     "app.verificar_fase2",
+    "app.verificar_fase3",
     "evaluacion.verificar_azure",
 ]

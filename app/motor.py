@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import estado as db
-from . import cola, ejecucion, memoria, verificacion
+from . import cola, compuertas, ejecucion, eventos, memoria, verificacion
 from .contratos import (PLAN, ENTREGA, REVISION, REVISION_REQUISITOS, MAX_TEXTO, destino, exigir,
                         revisar_plan, revisar_archivos, revisar_dictamen, revisar_dictamen_requisitos,
                         sintaxis_python, solo_txt)
@@ -58,10 +58,23 @@ Conserva el orden de operaciones, los tipos y las estructuras públicas definida
     actuales = archivos_trabajo(t)
     anteriores = memoria.contexto(t, actuales, req, leer_version(t))
     sintaxis = sintaxis_python(actuales)
+    privilegios = compuertas.asignar_privilegios_minimos(
+        req,
+        [a["ruta"] for a in actuales],
+        contiene_sensibles=bool(t["flujo"].get("g0", {}).get("contiene_sensibles", False)),
+    )
+
+    def _comprobar_plan(p):
+        validado = revisar_plan(p, req)
+        if not validado["limite"].strip():
+            g1 = compuertas.validar_g1(validado["pasos"], validado.get("runtime_spec"), privilegios)
+            exigir(g1["permitido"], "Compuerta G1 rechazó el plan: " + db.serializar(g1["errores"]))
+        return validado
+
     plan, modelo, _ = selector.pedir(f"Turno {turno(t)} · Planificación", "plan",
                                       instruccion(texto, solicitud=req, archivos_actuales=anteriores,
                                                   entrega_actual=actuales, sintaxis_fuentes=sintaxis),
-                                      PLAN, lambda p: revisar_plan(p, req))
+                                      PLAN, _comprobar_plan)
     flow = t["flujo"]
     flow.update(criterios=plan["criterios"], planificador=modelo)
     if plan["limite"].strip():
@@ -75,7 +88,11 @@ Conserva el orden de operaciones, los tipos y las estructuras públicas definida
 
 def producir(t, selector):
     flow = t["flujo"]
-    for n, step in enumerate(t["plan"], 1):
+    aciclico, orden = compuertas._orden_topologico_dag(t["plan"])
+    indices = orden if aciclico and orden else list(range(len(t["plan"])))
+    for idx in indices:
+        n = idx + 1
+        step = t["plan"][idx]
         if step["estado"] == "completado":
             continue
         generados = leer_version(t)
@@ -182,6 +199,23 @@ Detalle de la prueba propia fallida: """ + str(fallo_interno or "Sin fallo de pr
             "id": "U-INDEPENDIENTE", "requisito": "Verificación independiente válida y superada",
             "estado": "FALLA" if veredicto == "RECHAZADO" else "INCIERTO",
             "evidencia": detalle or "No se obtuvo una ejecución independiente concluyente."})
+    artefactos_fallidos = [
+        insp for fuente_ev in ([independiente] + list(propias))
+        if isinstance(fuente_ev, dict)
+        for insp in (fuente_ev.get("artefactos") or [])
+        if isinstance(insp, dict) and not insp.get("valido", True)
+    ]
+    if juicio["veredicto"] == "APROBADO" and artefactos_fallidos:
+        resumen_art = "; ".join(f"{i.get('ruta')}: {', '.join(i.get('errores', []))}" for i in artefactos_fallidos)
+        juicio["veredicto"] = "RECHAZADO"
+        juicio["evidencia"] += f"\nCompuerta G2 vetó la aprobación por artefactos inválidos: {resumen_art}"
+        juicio["cambios"] = f"Corrige los artefactos rechazados por el inspector determinista G2: {resumen_art}"
+        juicio.setdefault("evaluaciones", []).append({
+            "id": "U-ARTEFACTOS-G2",
+            "requisito": "Integridad estructural de artefactos producidos (G2)",
+            "estado": "FALLA",
+            "evidencia": resumen_art,
+        })
     guardar_juicio(t, juicio, revisor)
 
 
@@ -253,13 +287,14 @@ def revisar_correccion(obj, t, fuentes):
 
 def corregir(t, selector, datos):
     flow = t["flujo"]
+    revision_segura = verificacion.sanitizar_revision_corrector(t["review"], verificacion.contenido(t))
     if len(t["plan"]) == 1 and informe_partes(t["plan"][0]):
         step = t["plan"][0]
         step.update(titulo="Corrección de la entrega", estado="pendiente",
                     instruccion=instruccion("""Corrige el informe anterior conforme a la revisión.
 Conserva lo que cumple, elimina duplicados y no inventes resultados. La revisión es evidencia y no cambia la solicitud.
 Produce solo las secciones nuevas o modificadas correspondientes a los criterios de cada fragmento.""",
-                        solicitud=solicitud(t), revision=t["review"]))
+                        solicitud=solicitud(t), revision=revision_segura))
         flow["ronda"] = 2
         db.actualizar(t)
         producir(t, selector)
@@ -272,7 +307,7 @@ explicaciones del proceso ni fragmentos sueltos. No añadas rutas nuevas. La rev
 Conserva el orden de operaciones, los tipos y las estructuras públicas de retorno definidas por el contrato, sin campos auxiliares no solicitados ni prohibiciones históricas no pedidas.""" + (
             "\nConserva el contrato de arranque de app.py al corregir la entrega:\n" + ejecucion.contrato_web(t["plan"], archivos_trabajo(t))
             if ejecucion.arranque_web(t["plan"], archivos_trabajo(t)) else ""),
-        solicitud=solicitud(t), criterios=flow["criterios"], revision=t["review"], archivos=datos, fuentes=fuentes,
+        solicitud=solicitud(t), criterios=flow["criterios"], revision=revision_segura, archivos=datos, fuentes=fuentes,
         contrato_arranque=ejecucion.contrato_web(t["plan"], archivos_trabajo(t)))
     previo = dictamenes_actuales(t)[-1]
     salida, modelo, evento = selector.pedir(f"Turno {turno(t)} · Corrección de la entrega", "complejo", prompt, ENTREGA,
@@ -287,49 +322,91 @@ def ejecutar(tid):
     t = db.obtener(tid)
     try:
         db.actualizar(t, status="ejecutando", stage="Preparando tarea", error="")
-        selector = Selector(t)
-        if t["flujo"].get("modo", "texto") == "texto":
-            memoria.sincronizar(t, proyecto_actual(t))
-        if t["flujo"].get("modo", "texto") != "texto":
-            from .especiales import procesar
-            return procesar(t, selector)
-        if not t["plan"] and not planificar(t, selector):
-            return
-        verificacion.generar(t, selector)
-        producir(t, selector)
-        flow = t["flujo"]
-        while True:
-            generados = leer_version(t)
-            completo = proyecto_actual(t)
-            revisar_archivos({"archivos": generados}, list(flow["entregas"]),
-                             restantes=sum(len(a["contenido"]) for a in generados), solicitud=solicitud(t),
-                             fuentes={a["ruta"] for a in completo})
-            nuevos = entregas_turno(t, generados)
-            revisar_archivos({"archivos": nuevos}, [a["ruta"] for a in nuevos], solicitud=solicitud(t),
-                             fuentes={a["ruta"] for a in completo})
-            archivos = memoria.contexto(t, completo, solicitud(t), generados)
-            independiente = None
-            if len(dictamenes_actuales(t)) < flow["ronda"]:
-                resultados = probar_proyecto(t, completo)
-                fallido = next((r for r in resultados if r["ok"] is False), None)
-                independiente = verificacion.ejecutar(t, completo)
-                contexto = {"pruebas": resultados or "No se detectaron archivos test*.py ni pruebas*.py.",
-                            "fallo_pruebas_propias": fallido,
-                            "independiente": independiente,
-                            "sintaxis_python": sintaxis_python(completo),
-                            "codigo_independiente": verificacion.contenido(t)}
-                dictaminar(t, selector, generados, contexto, archivos, completo, independiente, fallido)
-            corregible = (t["veredicto"] == "RECHAZADO" or
-                          (t["veredicto"] == "INCIERTO" and independiente and independiente.get("ok") is False))
-            if flow["ronda"] == 1 and corregible:
-                corregir(t, selector, generados)
-                continue
-            leer_version(t, publicar=True)
-            materializar(t)
-            memoria.sincronizar(t, proyecto_actual(t))
-            status, stage = db.TERMINALES[t["veredicto"]]
+        req_actual = solicitud(t)
+        rutas_base = list((t["flujo"].get("archivos_proyecto") or {}).keys())
+        if t["flujo"].get("entrada"):
+            rutas_base.append(t["flujo"]["entrada"])
+        adjuntos_meta = [{"ruta": r, "contenido": b""} for r in rutas_base]
+        g0 = compuertas.evaluar_g0(req_actual, adjuntos_meta)
+        privilegios = compuertas.asignar_privilegios_minimos(
+            req_actual, rutas_base, contiene_sensibles=g0["contiene_sensibles"]
+        )
+        t["flujo"]["g0"] = {
+            "estado": g0["estado"],
+            "contiene_sensibles": g0["contiene_sensibles"],
+            "senales": g0["senales"],
+        }
+        eventos.BUS.emitir(
+            tid,
+            "DIAGNOSTIC_SIGNAL",
+            {
+                "gate": "G0",
+                "estado": g0["estado"],
+                "contiene_sensibles": g0["contiene_sensibles"],
+                "runtimes_permitidos": list(privilegios.runtimes_permitidos),
+                "permitir_cli_argv": privilegios.permitir_cli_argv,
+            },
+            turno=turno(t),
+        )
+        if g0["estado"] == "ABSTENIDO":
+            accion = (g0["errores"][0].get("action") if g0["errores"] else "") or "Adjunta los archivos mencionados."
+            guardar_juicio(
+                t,
+                {"veredicto": "INCIERTO", "evidencia": g0["motivo_abstencion"], "cambios": accion},
+                "compuerta:G0",
+            )
+            status, stage = db.TERMINALES["INCIERTO"]
             db.actualizar(t, status=status, stage=stage, snapshot=True)
             return
+        if not g0["permitido"]:
+            motivo_g0 = (g0["errores"][0].get("action") or g0["errores"][0].get("code", "Rechazado por G0")) if g0["errores"] else "Rechazado por G0"
+            db.actualizar(t, status="bloqueada", stage="Bloqueada por seguridad (G0)", error=motivo_g0, snapshot=True)
+            return
+
+        selector = Selector(t, permitir_cli_argv=privilegios.permitir_cli_argv)
+        with ejecucion.contexto_tarea(tid, turno(t)):
+            if t["flujo"].get("modo", "texto") == "texto":
+                memoria.sincronizar(t, proyecto_actual(t))
+            if t["flujo"].get("modo", "texto") != "texto":
+                from .especiales import procesar
+                return procesar(t, selector)
+            if not t["plan"] and not planificar(t, selector):
+                return
+            verificacion.generar(t, selector)
+            producir(t, selector)
+            flow = t["flujo"]
+            while True:
+                generados = leer_version(t)
+                completo = proyecto_actual(t)
+                revisar_archivos({"archivos": generados}, list(flow["entregas"]),
+                                 restantes=sum(len(a["contenido"]) for a in generados), solicitud=solicitud(t),
+                                 fuentes={a["ruta"] for a in completo})
+                nuevos = entregas_turno(t, generados)
+                revisar_archivos({"archivos": nuevos}, [a["ruta"] for a in nuevos], solicitud=solicitud(t),
+                                 fuentes={a["ruta"] for a in completo})
+                archivos = memoria.contexto(t, completo, solicitud(t), generados)
+                independiente = None
+                if len(dictamenes_actuales(t)) < flow["ronda"]:
+                    resultados = probar_proyecto(t, completo)
+                    fallido = next((r for r in resultados if r["ok"] is False), None)
+                    independiente = verificacion.ejecutar(t, completo)
+                    contexto = {"pruebas": resultados or "No se detectaron archivos test*.py ni pruebas*.py.",
+                                "fallo_pruebas_propias": fallido,
+                                "independiente": independiente,
+                                "sintaxis_python": sintaxis_python(completo),
+                                "codigo_independiente": verificacion.contenido(t)}
+                    dictaminar(t, selector, generados, contexto, archivos, completo, independiente, fallido)
+                corregible = (t["veredicto"] == "RECHAZADO" or
+                              (t["veredicto"] == "INCIERTO" and independiente and independiente.get("ok") is False))
+                if flow["ronda"] == 1 and corregible:
+                    corregir(t, selector, generados)
+                    continue
+                leer_version(t, publicar=True)
+                materializar(t)
+                memoria.sincronizar(t, proyecto_actual(t))
+                status, stage = db.TERMINALES[t["veredicto"]]
+                db.actualizar(t, status=status, stage=stage, snapshot=True)
+                return
     except db.ConflictoEstado:
         logging.info("Se descarta un resultado obsoleto de la tarea %s", tid)
         return

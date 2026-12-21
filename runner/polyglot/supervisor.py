@@ -1,0 +1,401 @@
+"""Supervisor aislado dentro de Cloud Run Jobs para el runner políglota de OR27 (UID 65534, sin IAM)."""
+import ctypes
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import zipfile
+
+sys.path.insert(0, "/opt/or27")
+from app import artefactos, ejecucion_contratos as contratos  # noqa: E402
+
+UID_NOBODY = 65534
+GID_NOBODY = 65534
+PR_SET_NO_NEW_PRIVS = 38
+READINESS_SEGUNDOS = 8
+
+
+def _opener_directo():
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _descargar_input(url: str, sha256_esperado: str, destino: Path) -> None:
+    with _opener_directo().open(url, timeout=90) as resp:
+        datos = resp.read(artefactos.CUOTAS_ARTEFACTOS["max_bytes_input"] + 1)
+    if len(datos) > artefactos.CUOTAS_ARTEFACTOS["max_bytes_input"]:
+        raise ValueError("El paquete de entrada excede la cuota máxima.")
+    real = hashlib.sha256(datos).hexdigest()
+    if sha256_esperado and real != sha256_esperado:
+        raise ValueError(f"SHA-256 de entrada no coincide: {real} != {sha256_esperado}")
+    destino.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(io.BytesIO(datos)) as zf:
+        for info in zf.infolist():
+            p = PurePosixPath(info.filename)
+            if p.is_absolute() or ".." in p.parts or info.is_dir():
+                continue
+            target = destino.joinpath(*p.parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(zf.read(info))
+            target.chmod(0o444)
+
+
+def _subir_put(url: str, datos: bytes, content_type: str = "application/zip") -> None:
+    req = urllib.request.Request(url, data=datos, method="PUT", headers={"Content-Type": content_type})
+    with _opener_directo().open(req, timeout=120) as resp:
+        if resp.status not in (200, 201):
+            raise RuntimeError(f"Error HTTP {resp.status} al subir artefactos a GCS.")
+
+
+def _reducir_privilegios():
+    if os.name == "nt" or os.geteuid() != 0:
+        return None
+
+    def _preexec():
+        os.setgroups([])
+        os.setgid(GID_NOBODY)
+        os.setuid(UID_NOBODY)
+        try:
+            libc = ctypes.CDLL("libc.so.6")
+            libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+        except Exception:
+            pass
+
+    return _preexec
+
+
+def _ruta_segura_workspace(workspace: Path, relativa: str) -> Path:
+    base = workspace.resolve()
+    destino = (base / relativa).resolve()
+    if not destino.is_relative_to(base):
+        raise ValueError(f"Entrypoint fuera de /workspace: {relativa!r}")
+    return destino
+
+
+def _construir_comando(spec: dict, workspace: Path, salida_meta: Path) -> list[str]:
+    cmd_id = spec["comando_id"]
+    patron = spec.get("patron_pruebas", "test*.py")
+    entrada = spec.get("entrypoint", "")
+    py_tools = "/opt/or27-tools/bin/python" if Path("/opt/or27-tools/bin/python").is_file() else sys.executable
+    junit_path = salida_meta / "junit.xml"
+
+    if cmd_id == "python_unittest":
+        return [py_tools, "/opt/or27/runner/python/unittest_runner.py", str(workspace), patron, str(junit_path)]
+    if cmd_id == "python_pytest":
+        candidatas = [str(p) for p in sorted(workspace.rglob(patron)) if p.is_file()]
+        return [py_tools, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={junit_path}", *candidatas]
+    if cmd_id == "python_script":
+        objetivo = _ruta_segura_workspace(workspace, entrada or "programa.py")
+        return [py_tools, "-B", "-X", "utf8", str(objetivo)]
+    if cmd_id == "node_test":
+        return ["node", "--test"]
+    if cmd_id == "node_script":
+        objetivo = _ruta_segura_workspace(workspace, entrada or "index.mjs")
+        return ["node", str(objetivo)]
+    if cmd_id == "tsx_script":
+        objetivo = _ruta_segura_workspace(workspace, entrada or "index.ts")
+        return ["tsx", str(objetivo)]
+    if cmd_id == "sqlite_script":
+        objetivo = _ruta_segura_workspace(workspace, entrada or "script.sql")
+        nombre_db = PurePosixPath(spec.get("sqlite_db") or "resultado.sqlite").name
+        db_out = Path("/output") / nombre_db
+        return ["sqlite3", "-bail", str(db_out), f".read {objetivo.as_posix()}"]
+    if cmd_id == "shell_pipeline":
+        objetivo = _ruta_segura_workspace(workspace, entrada or "pipeline.sh")
+        return ["/bin/sh", "-e", str(objetivo)]
+    raise ValueError(f"Comando no permitido en catálogo cerrado: {cmd_id!r}")
+
+
+def _puerto_libre() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _detener_proceso(proc) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            proc.terminate()
+        else:
+            os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        try:
+            if os.name == "nt":
+                proc.kill()
+            else:
+                os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            proc.kill()
+        proc.wait()
+
+
+def _iniciar_web(workspace: Path, env_base: dict, dir_meta: Path):
+    entrada = _ruta_segura_workspace(workspace, "app.py")
+    if not entrada.is_file():
+        raise contratos.ErrorEjecucion("contrato_invalido", "El arranque web exige app.py en la raíz del proyecto.")
+    puerto = _puerto_libre()
+    tmp_dir = Path(tempfile.mkdtemp(prefix="or27-web-", dir="/tmp"))
+    if os.name != "nt" and os.geteuid() == 0:
+        os.chown(tmp_dir, UID_NOBODY, GID_NOBODY)
+        tmp_dir.chmod(0o755)
+    db_path = tmp_dir / "catalogo.sqlite3"
+    base_url = f"http://127.0.0.1:{puerto}"
+    env_web = dict(
+        env_base,
+        HOST="127.0.0.1",
+        PORT=str(puerto),
+        DB_PATH=str(db_path),
+        OR27_BASE_URL=base_url,
+        OR27_DB_PATH=str(db_path),
+        NO_PROXY="127.0.0.1,localhost",
+        no_proxy="127.0.0.1,localhost",
+        PYTHONUNBUFFERED="1",
+    )
+    py_tools = "/opt/or27-tools/bin/python" if Path("/opt/or27-tools/bin/python").is_file() else sys.executable
+    srv_log_path = dir_meta / "servidor.log"
+    proc = None
+    try:
+        with srv_log_path.open("w", encoding="utf-8") as srv_log:
+            proc = subprocess.Popen(
+                [py_tools, "-B", str(entrada)],
+                cwd=workspace,
+                env=env_web,
+                stdin=subprocess.DEVNULL,
+                stdout=srv_log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                preexec_fn=_reducir_privilegios(),
+            )
+        fin = time.monotonic() + READINESS_SEGUNDOS
+        opener = _opener_directo()
+        while True:
+            rc = proc.poll()
+            if rc is not None:
+                raise contratos.ErrorEjecucion(
+                    "pruebas_fallidas",
+                    f"El servidor terminó con código {rc} antes de aceptar conexiones en {base_url}. Consulta servidor.log.",
+                )
+            try:
+                with opener.open(base_url + "/", timeout=0.3):
+                    break
+            except urllib.error.HTTPError:
+                break
+            except (urllib.error.URLError, TimeoutError, OSError):
+                if time.monotonic() >= fin:
+                    raise contratos.ErrorEjecucion(
+                        "pruebas_fallidas",
+                        f"La API no respondió en {base_url} durante {READINESS_SEGUNDOS} segundos; app.py debe respetar HOST y PORT.",
+                    )
+                time.sleep(0.05)
+    except Exception:
+        _detener_proceso(proc)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    return proc, tmp_dir, env_web, puerto
+
+
+def _ejecutar_streaming(cmd: list[str], cwd: Path, env: dict, plazo: int) -> tuple[int, str, bool]:
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        preexec_fn=_reducir_privilegios(),
+    )
+    acumulado = bytearray()
+
+    def _lector():
+        assert proc.stdout is not None
+        while True:
+            linea = proc.stdout.readline()
+            if not linea:
+                break
+            acumulado.extend(linea)
+            if len(acumulado) > 131072:
+                del acumulado[:-65536]
+            sys.stdout.write(linea.decode("utf-8", "replace"))
+            sys.stdout.flush()
+
+    hilo = threading.Thread(target=_lector, daemon=True)
+    hilo.start()
+    timed_out = False
+    try:
+        rc = proc.wait(timeout=plazo)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _detener_proceso(proc)
+        rc = 124
+    hilo.join(timeout=3.0)
+    return rc, bytes(acumulado[-65536:]).decode("utf-8", "replace"), timed_out
+
+
+def main() -> int:
+    inicio = time.monotonic()
+    input_url = os.environ.pop("OR27_INPUT_URL", "")
+    input_sha = os.environ.pop("OR27_INPUT_SHA256", "")
+    output_put_url = os.environ.pop("OR27_OUTPUT_PUT_URL", "")
+    spec = json.loads(os.environ.pop("OR27_RUNTIME_SPEC", "{}"))
+    plazo = max(5, min(1800, int(spec.get("timeout_s", 300))))
+
+    dir_input = Path("/input")
+    dir_work = Path("/workspace")
+    dir_out = Path("/output")
+    dir_meta = Path("/meta")
+    for carpeta in (dir_work, dir_out, dir_meta):
+        carpeta.mkdir(parents=True, exist_ok=True)
+
+    if input_url:
+        _descargar_input(input_url, input_sha, dir_input)
+        shutil.copytree(dir_input, dir_work, dirs_exist_ok=True)
+
+    if os.name != "nt" and os.geteuid() == 0:
+        for base in (dir_work, dir_out, dir_meta, Path("/tmp")):
+            os.chown(base, UID_NOBODY, GID_NOBODY)
+            base.chmod(0o755)
+            for sub in base.rglob("*"):
+                os.chown(sub, UID_NOBODY, GID_NOBODY)
+                sub.chmod(0o755 if sub.is_dir() else 0o644)
+
+    env_limpio = {
+        "PATH": "/opt/or27-tools/bin:/usr/local/bin:/usr/bin:/bin",
+        "HOME": "/tmp",
+        "TMPDIR": "/tmp",
+        "LANG": "C.UTF-8",
+        "PYTHONUTF8": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "OR27_INPUT_DIR": str(dir_input),
+        "OR27_OUTPUT_DIR": str(dir_out),
+    }
+
+    es_prueba = spec.get("comando_id") in ("python_unittest", "python_pytest", "node_test")
+    patron = spec.get("patron_pruebas", "test*.py")
+    arranque_web = bool(spec.get("arranque_web", False))
+    servidor = None
+    tmp_web = None
+    puerto_web = None
+    categoria_forzada = None
+    error_arranque = ""
+
+    print(f"[OR27-SANDBOX] Iniciando {spec.get('comando_id')} ({spec.get('runtime')})", flush=True)
+    try:
+        if spec.get("comando_id") in ("python_unittest", "python_pytest"):
+            candidatas = [p for p in dir_work.rglob(patron) if p.is_file()]
+            if not candidatas:
+                categoria_forzada = "sin_pruebas"
+                rc, salida_txt, timed_out = 0, "", False
+            else:
+                if arranque_web:
+                    servidor, tmp_web, env_limpio, puerto_web = _iniciar_web(dir_work, env_limpio, dir_meta)
+                cmd = _construir_comando(spec, dir_work, dir_meta)
+                rc, salida_txt, timed_out = _ejecutar_streaming(cmd, dir_work, env_limpio, plazo)
+        else:
+            cmd = _construir_comando(spec, dir_work, dir_meta)
+            rc, salida_txt, timed_out = _ejecutar_streaming(cmd, dir_work, env_limpio, plazo)
+    except contratos.ErrorEjecucion as exc:
+        categoria_forzada = exc.categoria
+        error_arranque = str(exc)
+        rc, salida_txt, timed_out = 1, error_arranque, False
+    finally:
+        _detener_proceso(servidor)
+        if tmp_web is not None:
+            shutil.rmtree(tmp_web, ignore_errors=True)
+
+    inspecciones = []
+    archivos_zip: dict[str, bytes] = {}
+    for archivo_out in sorted(p for p in dir_out.rglob("*") if p.is_file()):
+        rel = archivo_out.relative_to(dir_out).as_posix()
+        raw = archivo_out.read_bytes()
+        insp = artefactos.inspeccionar_artefacto(rel, raw, exigir_sin_placeholders=bool(spec.get("exigir_sin_placeholders", True)))
+        inspecciones.append(insp)
+        archivos_zip[f"output/{rel}"] = raw
+
+    srv_log = dir_meta / "servidor.log"
+    if srv_log.is_file():
+        archivos_zip["servidor.log"] = srv_log.read_bytes()
+
+    junit_file = dir_meta / "junit.xml"
+    conteos = {"pruebas_descubiertas": 0, "pruebas_ejecutadas": 0, "pruebas_fallidas": 0, "errores": 0, "omitidas": 0}
+    if junit_file.is_file():
+        raw_junit = junit_file.read_bytes()
+        archivos_zip["junit.xml"] = raw_junit
+        try:
+            conteos = contratos.analizar_junit(raw_junit)
+        except Exception:
+            pass
+
+    artefactos_ok = all(i["valido"] for i in inspecciones)
+    if categoria_forzada is not None:
+        categoria = categoria_forzada
+        ok = contratos.OK_CATEGORIA[categoria]
+    elif timed_out:
+        categoria = "timeout"
+        ok = None
+    elif es_prueba and junit_file.is_file():
+        if conteos["pruebas_fallidas"] or conteos["errores"] or rc != 0:
+            categoria, ok = "pruebas_fallidas", False
+        elif conteos["pruebas_descubiertas"] < 1:
+            categoria, ok = "sin_pruebas", None
+        else:
+            categoria, ok = ("exito", True) if artefactos_ok else ("pruebas_fallidas", False)
+    elif es_prueba and spec.get("comando_id") == "node_test":
+        ok = (rc == 0) and artefactos_ok
+        categoria = "exito" if ok else "pruebas_fallidas"
+    else:
+        ok = (rc == 0) and artefactos_ok
+        categoria = "exito" if ok else "pruebas_fallidas"
+
+    errores_art = [f"{i['ruta']}: {'; '.join(i['errores'])}" for i in inspecciones if not i["valido"]]
+    detalle_err = error_arranque or salida_txt
+    if errores_art:
+        detalle_err = (detalle_err + "\nArtefactos rechazados por G2: " + " | ".join(errores_art)).strip()
+
+    resumen = {
+        "ok": ok,
+        "categoria": categoria,
+        "exit_code": rc,
+        "duracion_s": round(time.monotonic() - inicio, 3),
+        "motor": f"GCP Cloud Run · {spec.get('runtime', 'polyglot')}",
+        "comando_id": spec.get("comando_id"),
+        "puerto": puerto_web,
+        "salida": salida_txt if ok else "",
+        "error": "" if ok else (detalle_err or f"Falló con código {rc}."),
+        **conteos,
+        "artefactos": inspecciones,
+    }
+    archivos_zip["ejecucion.log"] = salida_txt.encode("utf-8")
+    archivos_zip["pruebas.log"] = salida_txt.encode("utf-8")
+    archivos_zip["artefactos_manifiesto.json"] = json.dumps(inspecciones, ensure_ascii=False, indent=2).encode("utf-8")
+    archivos_zip["resultado.json"] = json.dumps(resumen, ensure_ascii=False, indent=2).encode("utf-8")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
+        for nombre, contenido in sorted(archivos_zip.items()):
+            zout.writestr(nombre, contenido)
+    if output_put_url:
+        _subir_put(output_put_url, buf.getvalue())
+
+    print(f"[OR27-SANDBOX] Finalizado categoria={categoria} rc={rc} artefactos={len(inspecciones)}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

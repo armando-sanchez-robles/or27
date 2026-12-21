@@ -31,6 +31,8 @@ class ConfiguracionGCP:
     control_sa: str
     runner_sa: str
     iam_db_user: str
+    runner_image: str = ""
+    cloud_run_job: str = ""
 
 
 def ruta_secreto_gcp() -> Path:
@@ -118,8 +120,15 @@ def guardar_config_gcp(datos: dict, ruta: Path | None = None) -> ConfiguracionGC
 
 
 def validar_config_gcp(datos: dict) -> ConfiguracionGCP:
+    requeridos = (
+        "project_id", "project_number", "region", "bucket", "sql_instance",
+        "sql_connection_name", "database", "control_sa", "runner_sa", "iam_db_user",
+    )
     try:
-        cfg = ConfiguracionGCP(**{k: datos[k] for k in ConfiguracionGCP.__dataclass_fields__})
+        kwargs = {k: datos[k] for k in requeridos}
+        kwargs["runner_image"] = datos.get("runner_image", "")
+        kwargs["cloud_run_job"] = datos.get("cloud_run_job", "")
+        cfg = ConfiguracionGCP(**kwargs)
     except (KeyError, TypeError) as exc:
         raise ErrorSeguridadGCP("La configuración pública de GCP está incompleta.") from exc
     if cfg.project_id != PROYECTO_AUTORIZADO or cfg.region != REGION_AUTORIZADA:
@@ -131,6 +140,8 @@ def validar_config_gcp(datos: dict) -> ConfiguracionGCP:
     esperado_conn = f"{cfg.project_id}:{cfg.region}:{cfg.sql_instance}"
     if cfg.sql_connection_name != esperado_conn:
         raise ErrorSeguridadGCP("El identificador de conexión de Cloud SQL es inconsistente.")
+    if cfg.runner_image and "@sha256:" not in cfg.runner_image:
+        raise ErrorSeguridadGCP("La imagen del runner en GCP debe fijarse por digest inmutable @sha256.")
     return cfg
 
 

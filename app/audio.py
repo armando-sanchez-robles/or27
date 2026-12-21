@@ -45,11 +45,19 @@ def disponible():
         return dict(disponible=False, motor="FFmpeg", transcripcion=False,
                     detalle="Falta instalar " + ", ".join(faltan) + ".")
     modelo = _modelo()
-    return dict(disponible=True, motor="FFmpeg" + (f" + faster-whisper {modelo[0]}" if modelo else ""),
-                transcripcion=bool(modelo),
-                detalle=("Análisis técnico y transcripción local." if modelo else
-                         "Solo análisis técnico. Faltan faster-whisper o los pesos locales.")
-                         + " Hasta 10 minutos y 50 MiB.")
+    if modelo:
+        return dict(disponible=True, motor=f"FFmpeg + faster-whisper {modelo[0]}",
+                    transcripcion=True,
+                    detalle="Análisis técnico y transcripción local. Hasta 10 minutos y 50 MiB.")
+    from . import multimodal_gcp
+    ok_gcp, detalle_gcp = multimodal_gcp.gcp_multimodal_disponible()
+    if ok_gcp:
+        return dict(disponible=True, motor="FFmpeg + Vertex AI Gemini Audio",
+                    transcripcion=True,
+                    detalle=f"Análisis técnico DSP y transcripción en {detalle_gcp}. Hasta 10 minutos y 50 MiB.")
+    return dict(disponible=True, motor="FFmpeg",
+                transcripcion=False,
+                detalle="Solo análisis técnico. Faltan faster-whisper o Vertex AI GCP. Hasta 10 minutos y 50 MiB.")
 
 
 def _llamar(args, limite, carpeta, datos=None):
@@ -156,7 +164,21 @@ def analizar(entrada: Path, carpeta: Path):
         info["estado_transcripcion"] = "sin_senal"
         notas.append("La señal decodificada contiene solo ceros.")
     elif modelo is None:
-        notas.append(perfil["detalle"])
+        from . import multimodal_gcp
+        if multimodal_gcp.gcp_multimodal_disponible()[0]:
+            try:
+                info.update(multimodal_gcp.transcribir_audio_gcp(pcm, info["duracion"]))
+                if info["transcripcion"]:
+                    info["estado_transcripcion"] = "completa"
+                    notas.append("Transcripción automática vía Vertex AI Gemini Audio. Las palabras o tiempos pueden contener errores.")
+                else:
+                    info["estado_transcripcion"] = "sin_voz_detectada"
+                    notas.append("El modelo no identificó voz transcribible. No deduzcas el contenido del audio.")
+            except Exception:
+                info["estado_transcripcion"] = "error"
+                notas.append("La transcripción en Vertex AI falló. Solo se verificaron las métricas técnicas.")
+        else:
+            notas.append(perfil["detalle"])
     else:
         # El límite de proceso también cubre la carga del modelo y las bibliotecas nativas.
         try:

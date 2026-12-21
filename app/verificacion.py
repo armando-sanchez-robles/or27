@@ -1,6 +1,7 @@
 """Aceptación independiente derivada del contrato público y ejecutada fuera de la entrega."""
 import ast
 import hashlib
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -213,6 +214,55 @@ Devuelve exactamente or27_verificacion.py, con biblioteca estándar y pruebas de
         return False
     guardar_reparacion(t, salida[0], modelo, evento, meta)
     return True
+
+
+_RX_TRACE_VERIF = re.compile(r'^(\s*File\s+"[^"]*or27[^"]*verificacion\.py",\s*line\s*\d+.*)$', re.I)
+
+
+def sanitizar_texto_verificador(texto: str, codigo_suite: str = "") -> str:
+    """Elimina líneas fuente y literales internos de or27*_verificacion.py para impedir reward hacking en corrección."""
+    if not texto:
+        return ""
+    lineas_prohibidas = set()
+    for cruda in (codigo_suite or "").splitlines():
+        limpia = cruda.strip()
+        if len(limpia) >= 12 and not limpia.startswith(("import ", "from ", "class ")) and (
+            "assert" in limpia or "==" in limpia or "def test_" in limpia or "OR27_" in limpia or "'" in limpia or '"' in limpia
+        ):
+            lineas_prohibidas.add(limpia)
+
+    salida = []
+    ocultar_siguiente_codigo = False
+    for linea in texto.splitlines():
+        if _RX_TRACE_VERIF.match(linea):
+            salida.append("  [ubicación interna del verificador independiente omitida]")
+            ocultar_siguiente_codigo = True
+            continue
+        if ocultar_siguiente_codigo:
+            ocultar_siguiente_codigo = False
+            if linea.startswith("    ") and not linea.lstrip().startswith(("File ", "Traceback", "AssertionError", "ValueError", "TypeError", "KeyError", "RuntimeError")):
+                salida.append("    [aserción interna del verificador omitida]")
+                continue
+        strip_l = linea.strip()
+        if strip_l and strip_l in lineas_prohibidas:
+            salida.append("    [fragmento interno del verificador omitido]")
+            continue
+        salida.append(linea)
+    return "\n".join(salida)
+
+
+def sanitizar_fallo_independiente(resultado: dict | None, codigo_suite: str = "") -> dict | None:
+    if not isinstance(resultado, dict):
+        return resultado
+    copia = dict(resultado)
+    for campo in ("salida", "error"):
+        if isinstance(copia.get(campo), str) and copia[campo]:
+            copia[campo] = sanitizar_texto_verificador(copia[campo], codigo_suite)
+    return copia
+
+
+def sanitizar_revision_corrector(revision_md: str, codigo_suite: str = "") -> str:
+    return sanitizar_texto_verificador(revision_md or "", codigo_suite)
 
 
 def ejecutar(t, archivos):

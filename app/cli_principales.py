@@ -168,17 +168,31 @@ def _leer(ruta, stdout, folder):
 
 
 def invocar(ruta, prompt, esquema):
-    from .proveedores import Fallo, diagnostico
+    from .proveedores import (
+        CLIS_ARGV_PROMPT,
+        Fallo,
+        diagnostico,
+        ejecutar_proceso_cli,
+        obtener_contexto_llamada,
+    )
 
+    if ruta.cli in CLIS_ARGV_PROMPT and not obtener_contexto_llamada().get("permitir_cli_argv", True):
+        raise Fallo("seguridad", f"El perfil {ruta.cli} pasa prompts por argv y fue bloqueado por datos sensibles.")
     timeout = ruta.plazo(_TIMEOUT[ruta.cli])
     try:
         with tempfile.TemporaryDirectory(prefix="or27-cli-", ignore_cleanup_errors=True) as tmp:
             folder = Path(tmp)
             args, contenido = _preparar(ruta, prompt, esquema, folder)
             from .seguridad_azure import entorno_modelo
-            proc = subprocess.run(args, cwd=folder, input=contenido.encode("utf-8"),
-                                  env=entorno_modelo(config_dir=folder / "azure-sin-sesion"),
-                                  capture_output=True, creationflags=_FLAGS, timeout=timeout)
+            proc = ejecutar_proceso_cli(
+                subprocess,
+                args,
+                cwd=folder,
+                entrada_bytes=contenido.encode("utf-8"),
+                env=entorno_modelo(config_dir=folder / "azure-sin-sesion"),
+                timeout=timeout,
+                cli_name=ruta.cli,
+            )
             if proc.returncode:
                 error = (proc.stderr + proc.stdout).decode("utf-8", "replace")
                 if "UNSUPPORTED_CLIENT" in error:
