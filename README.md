@@ -30,7 +30,12 @@ python -X utf8 -B -m evaluacion.confiabilidad_mast
 python -X utf8 -B -m app.ejecutar_pruebas
 ```
 
-Consulta el detalle arquitectónico completo en [PLAN_MAESTRO_OR27.md](PLAN_MAESTRO_OR27.md).
+Consulta el detalle arquitectónico completo en [PLAN_MAESTRO_OR27.md](PLAN_MAESTRO_OR27.md), la auditoría enterprise en [INVESTIGACION_ENTERPRISE_GENAI.md](INVESTIGACION_ENTERPRISE_GENAI.md) y el plan de evolución en [PLAN_ITERACION_6.md](PLAN_ITERACION_6.md).
+
+### Evidencia Enterprise para Entrevistas de AI Solutions Architect (Google Cloud · Iteración 6)
+
+- **Capacidad 6.1.1 · Catálogo Versionado de Precios y Contabilidad Paralela FOCUS (`inventario/precios_modelos.json` + `app/finops.py`):**  
+  Demuestra disciplina **FinOps for AI** desacoplando tarifas volátiles del código fuente mediante un catálogo versionado con fecha de vigencia y URL oficial de Vertex AI, contemplando contexto largo (`>200k`), lectura/escritura de caché (-90 %) y multiplicador regional (`us-central1` vs. `global`). Implementa la separación contable del estándar **FOCUS** entre *ListCost* (`api_equivalente_usd` Pay-as-You-Go), *BilledCost* (`gcp_bruto_usd`) y *EffectiveCost* (`desembolso_neto_usd`), permitiendo medir economía unitaria empresarial en paralelo sin limitar cuotas planas ni créditos.
 
 ---
 

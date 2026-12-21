@@ -128,3 +128,12 @@ Con base en `investigaciones/agentes-ia-confiables-produccion.md`, `investigacio
 3. **Inferencia determinista bit a bit autoalojada** (*batch invariance*, *CoRun*, *TBIK*, FP32): inviable sobre modelos frontier alojados; la reproducibilidad y auditoría se garantizan mediante *event sourcing* inmutable y replay por registro.
 4. **Guardrails aprendidos (*DreamGuard*, *safety games*), apilamiento de filtros de texto y debate entre pares sin verificador:** degradan utilidad y exactitud; se mantiene **planificador → ejecutor → verificador independiente con veto mecánico (`G0–G2`)** y defensa en infraestructura.
 5. **Muestreo masivo (`k=8`) en cada tarea interactiva:** innecesario en operación normal; `k=2–3` se aplica selectivamente en decisiones frontera (aprovechando Gemini 4 + Claude 5.5 en Ultra 20x) y `pass^k` en evaluaciones periódicas.
+
+---
+
+## 6. Iteración 6 · Capacidades Enterprise GenAI en Producción (FinOps, Gobierno de API Keys, Seguridad LLM y SRE)
+
+Documentación de referencia: [INVESTIGACION_ENTERPRISE_GENAI.md](INVESTIGACION_ENTERPRISE_GENAI.md) y [PLAN_ITERACION_6.md](PLAN_ITERACION_6.md).
+
+### Capacidades completadas y evidencia para entrevistas de AI Solutions Architect
+- **6.1.1 · Catálogo Versionado de Precios y Motor FOCUS (`inventario/precios_modelos.json`, `app/finops.py`, `app/verificar_finops.py`):** elimina cualquier tarifa fija en código, versiona precios por modelo/tramo de contexto/caché/región con fecha y fuente oficial de Google Cloud, y calcula en paralelo `api_equivalente_usd` (*ListCost*), `gcp_bruto_usd` (*BilledCost*), `desembolso_neto_usd` (*EffectiveCost*) y `ahorro_ultra_usd` sin restringir el aprovechamiento de Google AI Ultra 20x.
