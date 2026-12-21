@@ -32,7 +32,7 @@ def _cliente_vertex(location: str | None = None):
     from google import genai
 
     cfg = seguridad_gcp.cargar_config_gcp()
-    creds = seguridad_gcp.credenciales_gcp()
+    creds = seguridad_gcp.credenciales_componente_gcp("ai_caller", cfg=cfg)
     return genai.Client(vertexai=True, project=cfg.project_id, location=location or cfg.region, credentials=creds)
 
 

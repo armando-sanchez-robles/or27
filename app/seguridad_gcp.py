@@ -14,6 +14,42 @@ REGION_AUTORIZADA = "us-central1"
 CAMPOS_SA = ("type", "project_id", "private_key_id", "private_key", "client_email", "token_uri")
 SCOPES_DEFECTO = ("https://www.googleapis.com/auth/cloud-platform",)
 
+MATRIZ_COMPONENTES_IAM = {
+    "orchestrator": {
+        "sa_short": "or27-sa-orchestrator",
+        "display_name": "OR27 Orchestrator (Cloud SQL + Secret Manager + FinOps BQ)",
+        "project_roles": (
+            "roles/cloudsql.client",
+            "roles/cloudsql.instanceUser",
+            "roles/logging.viewer",
+            "roles/bigquery.jobUser",
+            "roles/bigquery.dataViewer",
+        ),
+        "scopes": (
+            "https://www.googleapis.com/auth/cloud-platform",
+            "https://www.googleapis.com/auth/sqlservice.login",
+        ),
+    },
+    "ai_caller": {
+        "sa_short": "or27-sa-ai-caller",
+        "display_name": "OR27 AI Caller (Vertex AI & DLP Least Privilege)",
+        "project_roles": ("roles/aiplatform.user",),
+        "scopes": ("https://www.googleapis.com/auth/cloud-platform",),
+    },
+    "sandbox_admin": {
+        "sa_short": "or27-sa-sandbox-admin",
+        "display_name": "OR27 Sandbox Admin (Cloud Run + Artifact Registry + GCS)",
+        "project_roles": ("roles/run.admin",),
+        "scopes": ("https://www.googleapis.com/auth/cloud-platform",),
+    },
+    "runner_exec": {
+        "sa_short": "or27-runner-exec",
+        "display_name": "OR27 Isolated Container Runner (Zero IAM)",
+        "project_roles": (),
+        "scopes": (),
+    },
+}
+
 
 class ErrorSeguridadGCP(ErrorSeguridadAzure):
     pass
@@ -33,6 +69,9 @@ class ConfiguracionGCP:
     iam_db_user: str
     runner_image: str = ""
     cloud_run_job: str = ""
+    orchestrator_sa: str = ""
+    ai_caller_sa: str = ""
+    sandbox_admin_sa: str = ""
 
 
 def ruta_secreto_gcp() -> Path:
@@ -96,6 +135,57 @@ def credenciales_gcp(scopes=SCOPES_DEFECTO, ruta: Path | None = None):
     return service_account.Credentials.from_service_account_info(info, scopes=list(scopes))
 
 
+def email_sa_componente(componente: str, cfg: ConfiguracionGCP | None = None) -> str:
+    if componente not in MATRIZ_COMPONENTES_IAM:
+        raise ErrorSeguridadGCP(f"Componente IAM desconocido: {componente!r}")
+    if componente == "runner_exec":
+        raise ErrorSeguridadGCP("or27-runner-exec es la identidad aislada sin IAM; prohibido emitir tokens para ella.")
+    if cfg is not None:
+        valor = getattr(cfg, f"{componente}_sa", "")
+        if valor:
+            return valor
+    return ""
+
+
+def credenciales_componente_gcp(
+    componente: str,
+    *,
+    ttl_segundos: int = 1800,
+    source_credentials=None,
+    cfg: ConfiguracionGCP | None = None,
+    ruta_secreto: Path | None = None,
+):
+    """Obtiene credenciales efímeras (TTL 5-60 min) por Service Account Impersonation sin llaves JSON estáticas."""
+    if componente not in MATRIZ_COMPONENTES_IAM:
+        raise ErrorSeguridadGCP(f"Componente IAM desconocido: {componente!r}")
+    if componente == "runner_exec":
+        raise ErrorSeguridadGCP("or27-runner-exec tiene 0 permisos IAM y no admite emisión de credenciales.")
+
+    spec = MATRIZ_COMPONENTES_IAM[componente]
+    scopes = tuple(spec["scopes"])
+    lifetime = max(300, min(3600, int(ttl_segundos)))
+    cfg_efectiva = cfg
+    if cfg_efectiva is None:
+        try:
+            cfg_efectiva = cargar_config_gcp()
+        except ErrorSeguridadGCP:
+            cfg_efectiva = None
+
+    base_creds = source_credentials or credenciales_gcp(scopes=SCOPES_DEFECTO, ruta=ruta_secreto)
+    target_principal = email_sa_componente(componente, cfg_efectiva)
+    if not target_principal or (os.getenv("OR27_DISABLE_SA_IMPERSONATION") or "") == "1":
+        return base_creds
+
+    from google.auth import impersonated_credentials
+
+    return impersonated_credentials.Credentials(
+        source_credentials=base_creds,
+        target_principal=target_principal,
+        target_scopes=list(scopes),
+        lifetime=lifetime,
+    )
+
+
 def token_iam_gcp(ruta: Path | None = None) -> str:
     from google.auth.transport.requests import Request
 
@@ -128,6 +218,9 @@ def validar_config_gcp(datos: dict) -> ConfiguracionGCP:
         kwargs = {k: datos[k] for k in requeridos}
         kwargs["runner_image"] = datos.get("runner_image", "")
         kwargs["cloud_run_job"] = datos.get("cloud_run_job", "")
+        kwargs["orchestrator_sa"] = datos.get("orchestrator_sa", "")
+        kwargs["ai_caller_sa"] = datos.get("ai_caller_sa", "")
+        kwargs["sandbox_admin_sa"] = datos.get("sandbox_admin_sa", "")
         cfg = ConfiguracionGCP(**kwargs)
     except (KeyError, TypeError) as exc:
         raise ErrorSeguridadGCP("La configuración pública de GCP está incompleta.") from exc

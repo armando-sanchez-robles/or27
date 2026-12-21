@@ -12,11 +12,13 @@ import urllib.error
 import urllib.request
 
 from .seguridad_gcp import (
+    MATRIZ_COMPONENTES_IAM,
     PROYECTO_AUTORIZADO,
     REGION_AUTORIZADA,
     ErrorSeguridadGCP,
     cargar_config_gcp,
     cargar_secreto_gcp,
+    credenciales_componente_gcp,
     guardar_config_gcp,
     guardar_secreto_gcp,
     ruta_secreto_gcp,
@@ -566,6 +568,102 @@ def aprovisionar_secretos_gcp() -> dict:
     }
 
 
+def aprovisionar_identidades_componentes() -> dict:
+    """Separa Service Accounts por componente con privilegio mínimo e impersonation efímera (0 llaves JSON nuevas)."""
+    from google.auth.transport.requests import Request
+    from .secretos_gcp import SECRETO_PEPPER_VIRTUAL_KEYS
+
+    cfg = cargar_config_gcp()
+    _gcloud("services", "enable", "iamcredentials.googleapis.com", f"--project={cfg.project_id}", json_out=False)
+
+    emails: dict[str, str] = {}
+    for comp in ("orchestrator", "ai_caller", "sandbox_admin"):
+        spec = MATRIZ_COMPONENTES_IAM[comp]
+        email_sa = _asegurar_sa(spec["sa_short"], spec["display_name"])
+        emails[comp] = email_sa
+        for rol_p in spec["project_roles"]:
+            _gcloud(
+                "projects",
+                "add-iam-policy-binding",
+                cfg.project_id,
+                f"--member=serviceAccount:{email_sa}",
+                f"--role={rol_p}",
+                "--condition=None",
+            )
+        # Permitir a control_sa emitir tokens efímeros (TTL <= 3600s) mediante iamcredentials.googleapis.com
+        _gcloud(
+            "iam",
+            "service-accounts",
+            "add-iam-policy-binding",
+            email_sa,
+            f"--member=serviceAccount:{cfg.control_sa}",
+            "--role=roles/iam.serviceAccountTokenCreator",
+            f"--project={cfg.project_id}",
+        )
+
+    # Permisos granulares por recurso individual (no a nivel de proyecto completo)
+    _gcloud(
+        "secrets",
+        "add-iam-policy-binding",
+        SECRETO_PEPPER_VIRTUAL_KEYS,
+        f"--member=serviceAccount:{emails['orchestrator']}",
+        "--role=roles/secretmanager.secretAccessor",
+        f"--project={cfg.project_id}",
+    )
+    _gcloud(
+        "artifacts",
+        "repositories",
+        "add-iam-policy-binding",
+        AR_REPO,
+        f"--location={cfg.region}",
+        f"--member=serviceAccount:{emails['sandbox_admin']}",
+        "--role=roles/artifactregistry.reader",
+        f"--project={cfg.project_id}",
+    )
+    _gcloud(
+        "storage",
+        "buckets",
+        "add-iam-policy-binding",
+        f"gs://{cfg.bucket}",
+        f"--member=serviceAccount:{emails['sandbox_admin']}",
+        "--role=roles/storage.objectAdmin",
+        f"--project={cfg.project_id}",
+    )
+    _gcloud(
+        "iam",
+        "service-accounts",
+        "add-iam-policy-binding",
+        cfg.runner_sa,
+        f"--member=serviceAccount:{emails['sandbox_admin']}",
+        "--role=roles/iam.serviceAccountUser",
+        f"--project={cfg.project_id}",
+    )
+
+    nuevos = dict(vars(cfg))
+    nuevos["orchestrator_sa"] = emails["orchestrator"]
+    nuevos["ai_caller_sa"] = emails["ai_caller"]
+    nuevos["sandbox_admin_sa"] = emails["sandbox_admin"]
+    cfg_act = guardar_config_gcp(nuevos)
+
+    # Verificación en vivo de emisión de token efímero OAuth2 para ai_caller (sin llave JSON estática)
+    token_efimero_ok = False
+    try:
+        creds_ai = credenciales_componente_gcp("ai_caller", ttl_segundos=900, cfg=cfg_act)
+        creds_ai.refresh(Request())
+        token_efimero_ok = bool(creds_ai.token)
+    except Exception:
+        token_efimero_ok = False
+
+    return {
+        "project_id": cfg_act.project_id,
+        "orchestrator_sa": cfg_act.orchestrator_sa,
+        "ai_caller_sa": cfg_act.ai_caller_sa,
+        "sandbox_admin_sa": cfg_act.sandbox_admin_sa,
+        "runner_sa_zero_iam": cfg_act.runner_sa,
+        "ephemeral_impersonation_verified": token_efimero_ok,
+    }
+
+
 def estado_gcp() -> dict:
     cfg = cargar_config_gcp()
     inst = _gcloud("sql", "instances", "describe", cfg.sql_instance, f"--project={cfg.project_id}")
@@ -589,6 +687,7 @@ def main(argv=None) -> int:
             "aprovisionar-runner",
             "aprovisionar-finops-bq",
             "aprovisionar-secretos",
+            "aprovisionar-identidades",
             "estado",
             "sql-start",
             "sql-stop",
@@ -605,6 +704,8 @@ def main(argv=None) -> int:
             salida = aprovisionar_finops_bq()
         elif args.operacion == "aprovisionar-secretos":
             salida = aprovisionar_secretos_gcp()
+        elif args.operacion == "aprovisionar-identidades":
+            salida = aprovisionar_identidades_componentes()
         elif args.operacion == "estado":
             salida = estado_gcp()
         elif args.operacion == "sql-start":

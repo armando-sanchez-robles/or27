@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from . import estado as db, eventos, finops, gobierno_claves, memoria, proveedores, secretos_gcp, selector, server
+from . import estado as db, eventos, finops, gobierno_claves, memoria, proveedores, secretos_gcp, seguridad_gcp, selector, server
 
 
 class TransporteSecretManagerEnMemoria:
@@ -218,6 +218,50 @@ class VerificarGobiernoClaves(unittest.TestCase):
         self.assertEqual(aud["claves_conformes"], 1)
         self.assertEqual(aud["claves_con_riesgo"], 1)
         self.assertFalse(aud["cumple_postura_zero_unrestricted_keys"])
+
+    def test_03_separacion_service_accounts_por_componente_e_impersonation_efimera(self):
+        from google.auth import credentials as ga_creds
+
+        class CredencialBaseDummy(ga_creds.Credentials):
+            def refresh(self, request):
+                self.token = "dummy_base_token"
+
+        cfg = seguridad_gcp.ConfiguracionGCP(
+            project_id="or27-lab-2026",
+            project_number="14036266998",
+            region="us-central1",
+            bucket="or27-artefactos-14036266998",
+            sql_instance="or27-pg-central",
+            sql_connection_name="or27-lab-2026:us-central1:or27-pg-central",
+            database="or27",
+            control_sa="or27-control-broker@or27-lab-2026.iam.gserviceaccount.com",
+            runner_sa="or27-runner-exec@or27-lab-2026.iam.gserviceaccount.com",
+            iam_db_user="or27-control-broker@or27-lab-2026.iam",
+            orchestrator_sa="or27-sa-orchestrator@or27-lab-2026.iam.gserviceaccount.com",
+            ai_caller_sa="or27-sa-ai-caller@or27-lab-2026.iam.gserviceaccount.com",
+            sandbox_admin_sa="or27-sa-sandbox-admin@or27-lab-2026.iam.gserviceaccount.com",
+        )
+
+        # 1) runner_exec tiene 0 roles IAM declarados y bloquea cualquier intento de emitir credenciales
+        self.assertEqual(seguridad_gcp.MATRIZ_COMPONENTES_IAM["runner_exec"]["project_roles"], ())
+        with self.assertRaises(seguridad_gcp.ErrorSeguridadGCP):
+            seguridad_gcp.credenciales_componente_gcp("runner_exec", source_credentials=CredencialBaseDummy(), cfg=cfg)
+
+        # 2) ai_caller solo declara roles/aiplatform.user (sin permisos de Cloud SQL ni Cloud Run Admin)
+        roles_ai = seguridad_gcp.MATRIZ_COMPONENTES_IAM["ai_caller"]["project_roles"]
+        self.assertEqual(roles_ai, ("roles/aiplatform.user",))
+        self.assertNotIn("roles/cloudsql.client", roles_ai)
+        self.assertNotIn("roles/run.admin", roles_ai)
+
+        # 3) Emite objeto ImpersonatedCredentials apuntando al principal específico con TTL acotado <= 3600s
+        imp_ai = seguridad_gcp.credenciales_componente_gcp(
+            "ai_caller",
+            ttl_segundos=99999,  # Debe acotarse automáticamente a 3600s (1 hora máx)
+            source_credentials=CredencialBaseDummy(),
+            cfg=cfg,
+        )
+        self.assertEqual(imp_ai.service_account_email, "or27-sa-ai-caller@or27-lab-2026.iam.gserviceaccount.com")
+        self.assertLessEqual(imp_ai._lifetime, 3600)
 
 
 if __name__ == "__main__":
