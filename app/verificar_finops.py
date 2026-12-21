@@ -8,7 +8,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from . import contratos, estado as db, eventos, finops, finops_conciliacion, memoria, observabilidad, proveedores, selector
+from fastapi.testclient import TestClient
+
+from . import contratos, estado as db, eventos, finops, finops_conciliacion, memoria, observabilidad, proveedores, selector, server
 
 
 class VerificarFinOps(unittest.TestCase):
@@ -411,6 +413,69 @@ class VerificarFinOps(unittest.TestCase):
                 )
                 self.assertEqual(rep_vacio["estado_conciliacion"], "export_pendiente_sin_filas")
                 self.assertIn("24 h", rep_vacio["nota_arquitectura"])
+
+    def test_07_endpoints_tablero_finops_showback_csv_seguro_y_cambio_modo(self):
+        finops.restablecer_politica_finops()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                with (
+                    patch.object(db, "DB", base / "finops_t7.sqlite"),
+                    patch.object(db, "TASKS", base / "tareas"),
+                    patch.dict(os.environ, {"OR27_DB_BACKEND": "sqlite", "OR27_EMBEDDINGS": "0"}, clear=False),
+                ):
+                    db.iniciar()
+                    memoria.iniciar()
+                    eventos.asegurar_tabla_sqlite()
+                    finops.asegurar_tabla_finops()
+
+                    tid = db.crear("Auditoría FinOps UI y Showback")
+                    t = db.obtener(tid)
+                    db.actualizar(t, status="completada", veredicto="APROBADO")
+
+                    # Tenant con prefijo '=CMD()' para verificar sanitización contra CSV formula injection
+                    finops.registrar_uso_y_costo(
+                        task_id=tid,
+                        tenant_id="=SUM(1,2)-equipo",
+                        agent_role="plan",
+                        proveedor_cli="agy",
+                        modelo="claude-opus-5-5-low",
+                        familia="claude",
+                        token_source="exact",
+                        input_tokens=50_000,
+                        output_tokens=10_000,
+                        cache_read_tokens=5_000,
+                        emitir_sse=False,
+                    )
+
+                    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+                    r_res = client.get("/api/finops/resumen")
+                    self.assertEqual(r_res.status_code, 200)
+                    datos = r_res.json()
+                    self.assertGreater(datos["hoy"]["api_equivalente_usd"], 0.0)
+                    self.assertGreater(datos["mes"]["ahorro_ultra_usd"], 0.0)
+                    self.assertEqual(datos["economia_unitaria"]["tareas_aprobadas"], 1)
+                    self.assertEqual(len(datos["por_modelo"]), 1)
+                    self.assertEqual(len(datos["por_tarea"]), 1)
+
+                    r_csv = client.get("/api/finops/showback?formato=csv&dias=7")
+                    self.assertEqual(r_csv.status_code, 200)
+                    self.assertIn("text/csv", r_csv.headers["content-type"])
+                    texto_csv = r_csv.text
+                    self.assertIn("ChargePeriodStart,CostCenterTenant,TaskId", texto_csv)
+                    self.assertIn("'=SUM(1,2)-equipo", texto_csv, "El CSV debe neutralizar fórmulas Excel/Sheets")
+
+                    tok = client.get("/api/sesion").json()["csrf_token"]
+                    r_modo = client.post(
+                        "/api/finops/modo",
+                        headers={"X-OR27-Token": tok},
+                        json={"modo_finops": "aplicacion_activa", "tarea_max_api_usd": 1.25},
+                    )
+                    self.assertEqual(r_modo.status_code, 200)
+                    self.assertEqual(r_modo.json()["modo_finops"], "aplicacion_activa")
+                    self.assertAlmostEqual(r_modo.json()["tarea_max_api_usd"], 1.25)
+        finally:
+            finops.restablecer_politica_finops()
 
 
 if __name__ == "__main__":

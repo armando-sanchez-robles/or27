@@ -41,7 +41,7 @@ aside {
   color-scheme: dark;
   border-right: 1px solid #091818;
 }
-.brand, .action, .outline, #catalogLink, header, .trail, .toolbar, #hint, .sectionTop,
+.brand, .action, .outline, #catalogLink, #finopsLink, header, .trail, .toolbar, #hint, .sectionTop,
 .response, .actions, summary, .file, .filters, .filters label, .taskMeta, #connection,
 .headerTelemetry, .composerBar, .attachActions, .submitActions { display: flex; align-items: center }
 
@@ -49,7 +49,7 @@ aside {
 .brand > svg { width: 29px; height: 29px; color: var(--mint); margin-right: 10px }
 .brand span { color: var(--mint) }
 
-.action, .outline, #catalogLink {
+.action, .outline, #catalogLink, #finopsLink {
   padding: 9px 15px;
   font-weight: 600;
   font-size: .92rem;
@@ -74,8 +74,9 @@ aside {
 
 #new { background: var(--mint); color: #0d2b23; font-weight: 650; justify-content: flex-start }
 #new:hover { background: #b0f0d5 }
-#catalogLink { justify-content: flex-start; margin: 8px 0 22px; color: #cfe0da }
-#catalogLink:hover, #catalogLink[aria-current], .recent:hover, .recent[aria-current] { background: #1e3735; color: #fff }
+#catalogLink { justify-content: flex-start; margin: 8px 0 4px; color: #cfe0da }
+#finopsLink { justify-content: flex-start; margin: 0 0 22px; color: #cfe0da }
+#catalogLink:hover, #catalogLink[aria-current], #finopsLink:hover, #finopsLink[aria-current], .recent:hover, .recent[aria-current] { background: #1e3735; color: #fff }
 .eyebrow { color: #9ab5ae; font-size: .7rem; text-transform: uppercase; letter-spacing: .12em; padding: 0 12px 10px; font-weight: 650 }
 #tasks { overflow: auto; min-height: 0; flex: 1; margin: 0 -4px; padding: 3px 4px; scrollbar-width: thin }
 #tasks p { padding: 9px 12px; color: #aec3bc; font-size: .87rem }
@@ -414,7 +415,33 @@ details[open] > summary::after { transform: rotate(225deg); margin-bottom: -3px 
 .testResult pre { max-height: 260px; overflow: auto; white-space: pre-wrap; background: #f4f7f5; border-radius: 8px; padding: 11px; margin-top: 6px; font: .81rem/1.5 ui-monospace,Consolas,monospace }
 .evidenceLinks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px }
 
+/* Vista FinOps y Costos (FOCUS 1.1) */
+.finopsHeader { flex-wrap: wrap; gap: 12px; margin-bottom: 16px }
+.finopsActions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
+.finopsPolicyPanel { margin-top: 14px }
+.finopsControlsGrid {
+  display: grid; grid-template-columns: 1.5fr 1fr 1fr auto; gap: 10px; align-items: end; margin-top: 12px;
+}
+.finopsControlsGrid label { display: flex; flex-direction: column; gap: 5px; font-size: .82rem; color: var(--dim) }
+.finopsControlsGrid input[type="number"], .finopsControlsGrid select {
+  border: 1px solid #cbd7d0; border-radius: 8px; padding: 7px 10px; background: #fff; font-size: .88rem; color: var(--ink);
+}
+.finopsControlBtns { display: flex; gap: 7px; align-items: center }
+.budgetBars { display: grid; gap: 10px; margin-top: 14px }
+.budgetBarTop { display: flex; justify-content: space-between; gap: 10px; font-size: .85rem; margin-bottom: 4px }
+.budgetTrack { height: 9px; background: #e6efeb; border-radius: 999px; overflow: hidden }
+.budgetFill { height: 100%; width: 0%; background: var(--green); border-radius: 999px; transition: width .25s ease }
+.budgetFill.warn { background: #d18400 }
+.budgetFill.bad { background: var(--danger) }
+.finopsTableWrap { overflow-x: auto; margin-top: 10px }
+.finopsTable { width: 100%; border-collapse: collapse; font-size: .86rem }
+.finopsTable th, .finopsTable td { padding: 8px 10px; border-bottom: 1px solid #e9efec; text-align: left }
+.finopsTable th { color: var(--dim); font-weight: 620; font-size: .79rem; text-transform: uppercase; letter-spacing: .04em }
+.finopsTable .numCell { text-align: right; font-variant-numeric: tabular-nums }
+.finopsTable .monoCell { font-family: ui-monospace, Consolas, monospace; font-size: .83rem }
+
 @media (max-width: 900px) {
+  .finopsControlsGrid { grid-template-columns: 1fr }
   aside { position: fixed; inset: 0 auto 0 0; z-index: 5; width: min(300px,88vw); display: none }
   aside.open { display: flex }
   .shade { position: fixed; inset: 0; background: #09211f66; z-index: 4 }

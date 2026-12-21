@@ -1,7 +1,10 @@
 """Motor FinOps para IA (especificación FOCUS): tarificación desde catálogo versionado externo sin precios fijos en código."""
+from collections import defaultdict
+import csv
 from datetime import datetime, timezone
 from functools import lru_cache
 import base64
+import io
 import json
 import math
 import os
@@ -1029,3 +1032,287 @@ def procesar_alerta_cloud_billing_pubsub(payload_pubsub: dict) -> dict:
 def ultima_alerta_cloud_billing() -> dict:
     with _POLITICA_LOCK:
         return dict(_ULTIMA_ALERTA_BILLING)
+
+
+def _celda_csv_segura(valor) -> str:
+    texto = str("" if valor is None else valor)
+    if texto and texto[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + texto
+    return texto
+
+
+def _consultar_filas_ledger_ventana(desde_ts: float, hasta_ts: float, tenant_id: str = "") -> list[dict]:
+    asegurar_tabla_finops()
+    tenant = (tenant_id or "").strip()
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            if tenant:
+                filas = conn.execute(
+                    """SELECT * FROM orquestador.cost_ledger
+                       WHERE created >= %s AND created <= %s AND tenant_id = %s
+                       ORDER BY id DESC LIMIT 5000""",
+                    (float(desde_ts), float(hasta_ts), tenant),
+                ).fetchall()
+            else:
+                filas = conn.execute(
+                    """SELECT * FROM orquestador.cost_ledger
+                       WHERE created >= %s AND created <= %s
+                       ORDER BY id DESC LIMIT 5000""",
+                    (float(desde_ts), float(hasta_ts)),
+                ).fetchall()
+            return [dict(r) for r in filas]
+    with db.conexion() as conn:
+        if tenant:
+            filas = conn.execute(
+                """SELECT * FROM cost_ledger
+                   WHERE created >= ? AND created <= ? AND tenant_id = ?
+                   ORDER BY id DESC LIMIT 5000""",
+                (float(desde_ts), float(hasta_ts), tenant),
+            ).fetchall()
+        else:
+            filas = conn.execute(
+                """SELECT * FROM cost_ledger
+                   WHERE created >= ? AND created <= ?
+                   ORDER BY id DESC LIMIT 5000""",
+                (float(desde_ts), float(hasta_ts)),
+            ).fetchall()
+        return [dict(r) for r in filas]
+
+
+def resumen_tablero_finops(*, tenant_id: str = "", limite_tareas: int = 25, ahora_ts: float | None = None) -> dict:
+    """Agrega métricas ejecutivas FinOps: hoy, mes, presupuesto restante, ahorro Ultra 20x, por tarea, modelo y rol."""
+    cat = cargar_catalogo_precios()
+    ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
+    inicio_dia = inicio_dia_utc_ts(ts_ref)
+    inicio_mes = inicio_mes_utc_ts(ts_ref)
+    ventana_inicio = min(inicio_mes, ts_ref - (31 * 86400))
+
+    hoy = gasto_periodo_usd(desde_ts=inicio_dia, hasta_ts=ts_ref + 60, tenant_id=tenant_id or None)
+    mes = gasto_periodo_usd(desde_ts=inicio_mes, hasta_ts=ts_ref + 60, tenant_id=tenant_id or None)
+    presupuesto = evaluar_politica_presupuesto("", tenant_id=tenant_id or "personal", ahora_ts=ts_ref, catalogo=cat)
+
+    filas = _consultar_filas_ledger_ventana(ventana_inicio, ts_ref + 60, tenant_id=tenant_id)
+    mapa_tareas_meta = {t["id"]: t for t in db.listar_tareas(limit=300)}
+
+    por_modelo_acc: dict[str, dict] = defaultdict(
+        lambda: {
+            "model": "",
+            "provider": "",
+            "familia": "",
+            "operaciones": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 0,
+            "api_equivalente_usd": 0.0,
+            "gcp_bruto_usd": 0.0,
+            "desembolso_neto_usd": 0.0,
+            "ahorro_ultra_usd": 0.0,
+        }
+    )
+    por_tarea_acc: dict[str, dict] = defaultdict(
+        lambda: {
+            "task_id": "",
+            "titulo": "",
+            "status": "desconocido",
+            "veredicto": "",
+            "tenant_id": "personal",
+            "operaciones": 0,
+            "total_tokens": 0,
+            "api_equivalente_usd": 0.0,
+            "gcp_bruto_usd": 0.0,
+            "desembolso_neto_usd": 0.0,
+            "ahorro_ultra_usd": 0.0,
+            "updated": 0.0,
+        }
+    )
+    por_rol_acc: dict[str, dict] = defaultdict(
+        lambda: {"agent_role": "", "operaciones": 0, "total_tokens": 0, "api_equivalente_usd": 0.0}
+    )
+    por_tenant_acc: dict[str, dict] = defaultdict(
+        lambda: {"tenant_id": "", "operaciones": 0, "total_tokens": 0, "api_equivalente_usd": 0.0, "desembolso_neto_usd": 0.0}
+    )
+
+    for f in filas:
+        in_t = int(f["input_tokens"] or 0)
+        out_t = int(f["output_tokens"] or 0)
+        cr_t = int(f["cache_read_tokens"] or 0)
+        cw_t = int(f["cache_write_tokens"] or 0)
+        rs_t = int(f["reasoning_tokens"] or 0)
+        tot_t = in_t + out_t + cr_t + cw_t + rs_t
+        api_eq = float(f["api_equivalente_usd"] or 0.0)
+        bruto = float(f["gcp_bruto_usd"] or 0.0)
+        neto = float(f["desembolso_neto_usd"] or 0.0)
+        ahorro = float(f["ahorro_ultra_usd"] or 0.0)
+
+        clave_m = f"{f['provider']}:{f['model']}"
+        item_m = por_modelo_acc[clave_m]
+        item_m["model"] = f["model"]
+        item_m["provider"] = f["provider"]
+        item_m["familia"] = f["familia"]
+        item_m["operaciones"] += 1
+        item_m["input_tokens"] += in_t
+        item_m["output_tokens"] += out_t
+        item_m["cache_read_tokens"] += cr_t
+        item_m["reasoning_tokens"] += rs_t
+        item_m["total_tokens"] += tot_t
+        item_m["api_equivalente_usd"] = round(item_m["api_equivalente_usd"] + api_eq, 8)
+        item_m["gcp_bruto_usd"] = round(item_m["gcp_bruto_usd"] + bruto, 8)
+        item_m["desembolso_neto_usd"] = round(item_m["desembolso_neto_usd"] + neto, 8)
+        item_m["ahorro_ultra_usd"] = round(item_m["ahorro_ultra_usd"] + ahorro, 8)
+
+        tid = f["task_id"]
+        meta_t = mapa_tareas_meta.get(tid) or {}
+        item_t = por_tarea_acc[tid]
+        item_t["task_id"] = tid
+        item_t["titulo"] = (meta_t.get("title") or tid)[:90]
+        item_t["status"] = meta_t.get("status") or "registrada"
+        item_t["veredicto"] = meta_t.get("veredicto") or ""
+        item_t["tenant_id"] = f["tenant_id"] or "personal"
+        item_t["operaciones"] += 1
+        item_t["total_tokens"] += tot_t
+        item_t["api_equivalente_usd"] = round(item_t["api_equivalente_usd"] + api_eq, 8)
+        item_t["gcp_bruto_usd"] = round(item_t["gcp_bruto_usd"] + bruto, 8)
+        item_t["desembolso_neto_usd"] = round(item_t["desembolso_neto_usd"] + neto, 8)
+        item_t["ahorro_ultra_usd"] = round(item_t["ahorro_ultra_usd"] + ahorro, 8)
+        item_t["updated"] = max(item_t["updated"], float(f["created"] or 0.0))
+
+        rol = f["agent_role"] or "orquestador"
+        item_r = por_rol_acc[rol]
+        item_r["agent_role"] = rol
+        item_r["operaciones"] += 1
+        item_r["total_tokens"] += tot_t
+        item_r["api_equivalente_usd"] = round(item_r["api_equivalente_usd"] + api_eq, 8)
+
+        ten = f["tenant_id"] or "personal"
+        item_ten = por_tenant_acc[ten]
+        item_ten["tenant_id"] = ten
+        item_ten["operaciones"] += 1
+        item_ten["total_tokens"] += tot_t
+        item_ten["api_equivalente_usd"] = round(item_ten["api_equivalente_usd"] + api_eq, 8)
+        item_ten["desembolso_neto_usd"] = round(item_ten["desembolso_neto_usd"] + neto, 8)
+
+    aprobadas = [v for v in por_tarea_acc.values() if v["status"] == "completada" or v["veredicto"] == "APROBADO"]
+    no_aprobadas = [
+        v for v in por_tarea_acc.values() if v["status"] in ("rechazada", "incierta", "error", "bloqueada")
+    ]
+    costo_aprobadas = sum(v["api_equivalente_usd"] for v in aprobadas)
+    costo_no_aprobadas = round(sum(v["api_equivalente_usd"] for v in no_aprobadas), 8)
+    promedio_aprobada = round(costo_aprobadas / len(aprobadas), 8) if aprobadas else 0.0
+
+    return {
+        "generado_ts": ts_ref,
+        "catalogo": {
+            "version": cat["version_catalogo"],
+            "fecha_vigencia": cat["fecha_vigencia"],
+            "moneda": cat["moneda"],
+            "fuente_oficial_url": cat["fuente_oficial_url"],
+        },
+        "hoy": hoy,
+        "mes": mes,
+        "presupuesto": presupuesto,
+        "alerta_cloud_billing": ultima_alerta_cloud_billing(),
+        "economia_unitaria": {
+            "tareas_con_costo": len(por_tarea_acc),
+            "tareas_aprobadas": len(aprobadas),
+            "costo_promedio_tarea_aprobada_usd": promedio_aprobada,
+            "costo_tareas_no_aprobadas_usd": costo_no_aprobadas,
+        },
+        "por_modelo": sorted(por_modelo_acc.values(), key=lambda x: (-x["api_equivalente_usd"], x["model"])),
+        "por_tarea": sorted(por_tarea_acc.values(), key=lambda x: -x["updated"])[: max(1, min(200, int(limite_tareas)))],
+        "por_rol": sorted(por_rol_acc.values(), key=lambda x: -x["api_equivalente_usd"]),
+        "por_proyecto": sorted(por_tenant_acc.values(), key=lambda x: -x["api_equivalente_usd"]),
+    }
+
+
+def generar_showback_focus(
+    *,
+    dias: int = 30,
+    tenant_id: str = "",
+    formato: str = "json",
+    ahora_ts: float | None = None,
+) -> dict | str:
+    """Genera reporte Showback/Chargeback compatible con columnas FinOps FOCUS 1.1 (JSON o CSV seguro)."""
+    ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
+    ventana_s = max(1, min(365, int(dias))) * 86400
+    filas = _consultar_filas_ledger_ventana(ts_ref - ventana_s, ts_ref + 60, tenant_id=tenant_id)
+    columnas = [
+        "ChargePeriodStart",
+        "CostCenterTenant",
+        "TaskId",
+        "Turno",
+        "AgentRole",
+        "ProviderName",
+        "ResourceModel",
+        "Familia",
+        "Region",
+        "PricingVersion",
+        "TokenSource",
+        "InputTokens",
+        "OutputTokens",
+        "CacheReadTokens",
+        "ReasoningTokens",
+        "ConsumedTokensTotal",
+        "ListCostUSD",
+        "BilledCostUSD",
+        "EffectiveCostUSD",
+        "UltraSavingsUSD",
+        "CoverageMode",
+        "BillingCurrency",
+    ]
+    registros_focus = []
+    for f in reversed(filas):
+        tot_tok = (
+            int(f["input_tokens"] or 0)
+            + int(f["output_tokens"] or 0)
+            + int(f["cache_read_tokens"] or 0)
+            + int(f["cache_write_tokens"] or 0)
+            + int(f["reasoning_tokens"] or 0)
+        )
+        iso_ts = datetime.fromtimestamp(float(f["created"] or 0.0), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        registros_focus.append(
+            {
+                "ChargePeriodStart": iso_ts,
+                "CostCenterTenant": f["tenant_id"] or "personal",
+                "TaskId": f["task_id"],
+                "Turno": int(f["turno"] or 1),
+                "AgentRole": f["agent_role"],
+                "ProviderName": f["provider"],
+                "ResourceModel": f["model"],
+                "Familia": f["familia"],
+                "Region": f["region"],
+                "PricingVersion": f["pricing_version"],
+                "TokenSource": f["token_source"],
+                "InputTokens": int(f["input_tokens"] or 0),
+                "OutputTokens": int(f["output_tokens"] or 0),
+                "CacheReadTokens": int(f["cache_read_tokens"] or 0),
+                "ReasoningTokens": int(f["reasoning_tokens"] or 0),
+                "ConsumedTokensTotal": tot_tok,
+                "ListCostUSD": float(f["api_equivalente_usd"] or 0.0),
+                "BilledCostUSD": float(f["gcp_bruto_usd"] or 0.0),
+                "EffectiveCostUSD": float(f["desembolso_neto_usd"] or 0.0),
+                "UltraSavingsUSD": float(f["ahorro_ultra_usd"] or 0.0),
+                "CoverageMode": f["modalidad_cobertura"],
+                "BillingCurrency": "USD",
+            }
+        )
+
+    if formato.casefold() == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator="\n")
+        writer.writerow(columnas)
+        for item in registros_focus:
+            writer.writerow([_celda_csv_segura(item[c]) for c in columnas])
+        return buf.getvalue()
+
+    return {
+        "esquema": "FOCUS-1.1",
+        "ventana_dias": max(1, min(365, int(dias))),
+        "tenant_filtro": tenant_id or "todos",
+        "registros": len(registros_focus),
+        "columnas": columnas,
+        "filas": registros_focus,
+    }

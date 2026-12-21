@@ -44,6 +44,7 @@
     </div>
     <a id="new" href="#nueva" class="action"><svg aria-hidden="true"><use href="#i-add"/></svg>Nueva tarea</a>
     <a id="catalogLink" href="#inventario"><svg aria-hidden="true"><use href="#i-grid"/></svg>Inventario IA Ultra</a>
+    <a id="finopsLink" href="#finops"><svg aria-hidden="true"><use href="#i-sheet"/></svg>FinOps y Costos</a>
     <h2 class="eyebrow">Tareas recientes</h2>
     <nav aria-label="Historial de tareas" id="tasks"></nav>
     <div class="sidebarFoot">OR27 <span>Google Cloud · v4.1</span></div>
@@ -133,6 +134,14 @@
                     <option value="cloud_run_job">Cloud Run Jobs Políglota (UID 65534, sin IAM)</option>
                     <option value="vertex_sandbox">Vertex AI Code Execution Sandbox</option>
                     <option value="colab_mcp">Google Colab MCP (NVIDIA L4 / A100 / TPU)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Política FinOps de esta tarea</span>
+                  <select id="finopsModoTask" name="modo_finops" aria-label="Modo FinOps de la tarea">
+                    <option value="" selected>Heredar política global (Simulación paralela)</option>
+                    <option value="simulacion_paralela">Simulación paralela (no limita Ultra 20x)</option>
+                    <option value="aplicacion_activa">Enforcement activo (Demo Enterprise 80% / 100%)</option>
                   </select>
                 </label>
               </div>
@@ -390,6 +399,83 @@
           </div>
           <p id="results" role="status"></p>
           <div id="interfaces"></div>
+        </section>
+
+        <section id="finops" hidden aria-labelledby="finopsTitle">
+          <div class="sectionTop finopsHeader">
+            <div>
+              <h1 id="finopsTitle">FinOps for AI · Observabilidad de Costos y Presupuestos (FOCUS 1.1)</h1>
+              <p id="finopsCatalogMeta" class="meta">Contabilidad paralela Pay-as-You-Go sin limitar cuotas Google AI Ultra 20x ni créditos GCP.</p>
+            </div>
+            <div class="finopsActions">
+              <a class="outline smallBtn" id="finopsExportCsvLink" href="/api/finops/showback?formato=csv" download="or27-finops-showback-focus.csv"><svg aria-hidden="true"><use href="#i-download"/></svg>Showback CSV (FOCUS)</a>
+              <a class="outline smallBtn" id="finopsExportJsonLink" href="/api/finops/showback?formato=json" target="_blank" rel="noopener">JSON FOCUS</a>
+              <button type="button" class="outline smallBtn" id="finopsReconcileBtn">Conciliar BigQuery</button>
+            </div>
+          </div>
+
+          <div class="telemetryStrip" aria-label="Indicadores ejecutivos FinOps">
+            <div class="teleItem"><span class="teleLabel">Hoy (Equivalente API)</span><strong id="finopsTodayUsd">$0.0000 USD</strong></div>
+            <div class="teleItem"><span class="teleLabel">Mes acumulado (API Eq.)</span><strong id="finopsMonthUsd">$0.0000 USD</strong></div>
+            <div class="teleItem"><span class="teleLabel">Ahorro Ultra 20x + Créditos</span><strong id="finopsUltraSavings">$0.0000 USD</strong></div>
+            <div class="teleItem"><span class="teleLabel">Costo / Tarea aprobada</span><strong id="finopsUnitCost">$0.0000 USD</strong></div>
+          </div>
+
+          <section class="panel finopsPolicyPanel">
+            <div class="sectionTop">
+              <h2>Política de Presupuesto y Modo Operativo</h2>
+              <span id="finopsPolicyStatus" class="pill ok">Simulación paralela · Ultra 100% libre</span>
+            </div>
+            <div class="finopsControlsGrid">
+              <label>
+                <span>Modo global FinOps</span>
+                <select id="finopsModeSelect" aria-label="Modo global FinOps">
+                  <option value="simulacion_paralela">Simulación paralela (no limita Ultra 20x)</option>
+                  <option value="aplicacion_activa">Enforcement activo (Demo Enterprise 80% / 100%)</option>
+                </select>
+              </label>
+              <label>
+                <span>Tope por tarea (USD API Eq.)</span>
+                <input type="number" id="finopsTaskCapInput" min="0.05" max="500" step="0.05" value="2.50">
+              </label>
+              <label>
+                <span>Tope diario proyecto (USD API Eq.)</span>
+                <input type="number" id="finopsDailyCapInput" min="0.10" max="5000" step="0.50" value="15.00">
+              </label>
+              <div class="finopsControlBtns">
+                <button type="button" class="action smallBtn" id="finopsSavePolicyBtn">Aplicar política</button>
+                <button type="button" class="outline smallBtn" id="finopsResetPolicyBtn">Restablecer</button>
+              </div>
+            </div>
+
+            <div class="budgetBars">
+              <div class="budgetBarRow">
+                <div class="budgetBarTop"><strong>Presupuesto diario del proyecto</strong><span id="finopsDailyBarText" class="meta">—</span></div>
+                <div class="budgetTrack"><div id="finopsDailyBarFill" class="budgetFill"></div></div>
+              </div>
+              <div class="budgetBarRow">
+                <div class="budgetBarTop"><strong>Presupuesto mensual global</strong><span id="finopsMonthlyBarText" class="meta">—</span></div>
+                <div class="budgetTrack"><div id="finopsMonthlyBarFill" class="budgetFill"></div></div>
+              </div>
+            </div>
+
+            <pre id="finopsReconcileBox" class="inlinePreview" hidden></pre>
+          </section>
+
+          <section class="panel">
+            <div class="sectionTop"><h2>Consumo por Modelo y Familia</h2><span class="meta">Tokens exactos/estimados y tarifa equivalente API</span></div>
+            <div id="finopsByModel" class="finopsTableWrap"></div>
+          </section>
+
+          <section class="panel">
+            <div class="sectionTop"><h2>Consumo por Tarea Reciente</h2><span class="meta">Haz clic en una tarea para abrir su workspace</span></div>
+            <div id="finopsByTask" class="finopsTableWrap"></div>
+          </section>
+
+          <section class="panel">
+            <div class="sectionTop"><h2>Showback por Rol de Agente y Proyecto / Tenant</h2><span class="meta">Atribución multiagente</span></div>
+            <div id="finopsByRoleTenant" class="finopsTableWrap"></div>
+          </section>
         </section>
       </div>
     </div>

@@ -153,6 +153,16 @@ class Solicitud(BaseModel):
     modo: Literal["auto", "texto", "imagen", "audio", "ejecutar"] = "auto"
     preferencia: str = Field(default="", max_length=150)
     archivos: list[ArchivoProyecto] = Field(default_factory=list, max_length=500)
+    modo_finops: Literal["", "simulacion_paralela", "aplicacion_activa"] = ""
+    presupuesto_max_usd: float | None = Field(default=None, gt=0, le=500)
+
+
+class PoliticaFinOpsSolicitud(BaseModel):
+    modo_finops: Literal["simulacion_paralela", "aplicacion_activa"] | None = None
+    tarea_max_api_usd: float | None = Field(default=None, gt=0, le=500)
+    diario_proyecto_max_api_usd: float | None = Field(default=None, gt=0, le=5000)
+    mensual_global_max_api_usd: float | None = Field(default=None, gt=0, le=50000)
+    restablecer: bool = False
 
 
 class ResolucionGate(BaseModel):
@@ -311,6 +321,39 @@ def finops_conciliar(dias: int = 30):
     return finops_conciliacion.conciliar_costos(dias=max(1, min(365, int(dias))))
 
 
+@app.get("/api/finops/resumen")
+def finops_resumen(tenant_id: str = "", limite_tareas: int = 25):
+    return finops.resumen_tablero_finops(tenant_id=tenant_id, limite_tareas=max(1, min(200, int(limite_tareas))))
+
+
+@app.post("/api/finops/modo")
+def finops_actualizar_modo(body: PoliticaFinOpsSolicitud):
+    if body.restablecer:
+        return finops.restablecer_politica_finops()
+    return finops.configurar_politica_finops(
+        modo_finops=body.modo_finops,
+        tarea_max_api_usd=body.tarea_max_api_usd,
+        diario_proyecto_max_api_usd=body.diario_proyecto_max_api_usd,
+        mensual_global_max_api_usd=body.mensual_global_max_api_usd,
+    )
+
+
+@app.get("/api/finops/showback")
+def finops_showback(formato: Literal["json", "csv"] = "json", dias: int = 30, tenant_id: str = ""):
+    salida = finops.generar_showback_focus(
+        dias=max(1, min(365, int(dias))),
+        tenant_id=tenant_id,
+        formato=formato,
+    )
+    if formato == "csv":
+        return Response(
+            content=str(salida),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="or27-finops-showback-focus.csv"'},
+        )
+    return salida
+
+
 @app.get("/api/capacidades")
 def capacidades():
     return dict(
@@ -384,14 +427,20 @@ def crear(body: Solicitud):
         raise HTTPException(400, "Adjunta un archivo en el modo Audio.")
     if archivos and modo != "texto":
         raise HTTPException(400, "Los proyectos de archivos usan el modo Texto.")
-    return encolar(
-        db.crear(
-            mensaje,
-            modo=modo,
-            preferencia=body.preferencia if modo != "imagen" else "",
-            archivos=archivos,
-        )
+    tid = db.crear(
+        mensaje,
+        modo=modo,
+        preferencia=body.preferencia if modo != "imagen" else "",
+        archivos=archivos,
     )
+    if body.modo_finops or body.presupuesto_max_usd is not None:
+        t_creada = db.obtener(tid)
+        if body.modo_finops:
+            t_creada["flujo"]["modo_finops"] = body.modo_finops
+        if body.presupuesto_max_usd is not None:
+            t_creada["flujo"].setdefault("presupuesto", {})["tarea_max_api_usd"] = float(body.presupuesto_max_usd)
+        db.actualizar(t_creada)
+    return encolar(tid)
 
 
 @app.post("/api/audio")
@@ -432,6 +481,7 @@ def crear_universal(
     preferencia: str = Form(""),
     modo: str = Form("auto"),
     carril: str = Form("auto"),
+    modo_finops: str = Form(""),
     rutas_relativas: str = Form("[]"),
     archivos: list[UploadFile] = File(default=[]),
 ):
@@ -441,6 +491,8 @@ def crear_universal(
         raise HTTPException(400, "Modo de ejecución inválido.")
     if carril not in ("auto", "cloud_run_job", "vertex_sandbox", "colab_mcp"):
         raise HTTPException(400, "Carril Cloud inválido.")
+    if modo_finops and modo_finops not in finops.MODOS_FINOPS_VALIDOS:
+        raise HTTPException(400, "Modo FinOps inválido.")
     try:
         mapa_rutas = json.loads(rutas_relativas or "[]")
         if not isinstance(mapa_rutas, list):
@@ -518,10 +570,12 @@ def crear_universal(
         archivos=archivos_texto,
         adjuntos_binarios=adjuntos_binarios,
     )
-    if carril != "auto" or adjuntos_binarios:
+    if carril != "auto" or adjuntos_binarios or modo_finops:
         t_creada = db.obtener(tid)
         if carril != "auto":
             t_creada["flujo"]["carril_preferido"] = carril
+        if modo_finops:
+            t_creada["flujo"]["modo_finops"] = modo_finops
         db.actualizar(t_creada)
     return encolar(tid)
 

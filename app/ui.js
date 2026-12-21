@@ -540,8 +540,15 @@ function ingestOR27Event(ev) {
     renderConsole();
   } else if (type === "MODEL_CALL_FINISHED") {
     const dur = p.duration_s != null ? ` en ${Number(p.duration_s).toFixed(1)}s` : "";
-    consoleEntries.push({seq: ev.seq, category: "model", line: `[${ts} · MODELO] ■ ${p.stage} → ${p.status}${dur}`});
+    const tokTxt = p.tokens?.total ? ` · ${p.tokens.total.toLocaleString("es-MX")} tok ($${Number(p.api_equivalente_usd || 0).toFixed(4)} API eq.)` : "";
+    consoleEntries.push({seq: ev.seq, category: "model", line: `[${ts} · MODELO] ■ ${p.stage} → ${p.status}${dur}${tokTxt}`});
     renderConsole();
+  } else if (type === "COST_UPDATED") {
+    const acc = p.acumulado_tarea || {};
+    const apiUsd = Number(acc.api_equivalente_usd ?? p.api_equivalente_usd ?? 0);
+    const netoUsd = Number(acc.desembolso_neto_usd ?? p.desembolso_neto_usd ?? 0);
+    const totTok = Number(acc.total_tokens ?? p.tokens?.total ?? 0);
+    label("teleQuota", `API Eq. $${apiUsd.toFixed(4)} · ${totTok.toLocaleString("es-MX")} tok (Neto $${netoUsd.toFixed(2)})`);
   } else if (type === "DIAGNOSTIC_SIGNAL") {
     if (p.gate === "G0") {
       diagnosticSignals.push(`G0: ${p.estado}`);
@@ -1187,6 +1194,12 @@ function drawTask(data) {
   $("criteriaList").replaceChildren(...(flow.criterios || []).map(item => node("li", "", item)));
   drawFiles(data);
   drawPreviewSandbox(data);
+  if (data.finops && data.finops.operaciones > 0) {
+    label(
+      "teleQuota",
+      `API Eq. $${Number(data.finops.api_equivalente_usd || 0).toFixed(4)} · ${Number(data.finops.total_tokens || 0).toLocaleString("es-MX")} tok (Neto $${Number(data.finops.desembolso_neto_usd || 0).toFixed(2)})`
+    );
+  }
 
   const reviews = flow.dictamenes || [];
   const latest = data.review && reviews.at(-1);
@@ -1368,6 +1381,171 @@ async function loadCatalog() {
   }
 }
 
+function fmtUsd(val) {
+  return "$" + Number(val || 0).toFixed(4) + " USD";
+}
+
+function renderFinOpsTable(headers, rowsNodes, emptyText) {
+  if (!rowsNodes.length) return node("p", "meta", emptyText);
+  const table = node("table", "finopsTable");
+  const thead = node("thead");
+  const trH = node("tr");
+  for (const h of headers) trH.append(node("th", "", h));
+  thead.append(trH);
+  const tbody = node("tbody");
+  tbody.append(...rowsNodes);
+  table.append(thead, tbody);
+  return table;
+}
+
+function updateBudgetBar(fillId, textId, info) {
+  const gasto = Number(info?.gasto_usd || 0);
+  const lim = Number(info?.limite_usd || 1);
+  const rest = Number(info?.restante_usd || 0);
+  const pct = Math.min(100, Math.max(0, (gasto / Math.max(0.01, lim)) * 100));
+  label(textId, `${fmtUsd(gasto)} de $${lim.toFixed(2)} USD (${pct.toFixed(1)}% · restante $${rest.toFixed(2)} USD)`);
+  const fill = $(fillId);
+  fill.style.width = pct.toFixed(1) + "%";
+  fill.className = "budgetFill" + (pct >= 100 ? " bad" : pct >= 80 ? " warn" : "");
+}
+
+function drawFinOps(data) {
+  const cat = data.catalogo || {};
+  label("finopsCatalogMeta", `Catálogo v${cat.version || "—"} (${cat.fecha_vigencia || "—"}) · Fuente oficial Vertex AI Pricing · Esquema FOCUS 1.1`);
+  label("finopsTodayUsd", `${fmtUsd(data.hoy?.api_equivalente_usd)} (${Number(data.hoy?.total_tokens || 0).toLocaleString("es-MX")} tok)`);
+  label("finopsMonthUsd", `${fmtUsd(data.mes?.api_equivalente_usd)} (Neto $${Number(data.mes?.desembolso_neto_usd || 0).toFixed(2)})`);
+  label("finopsUltraSavings", fmtUsd(data.mes?.ahorro_ultra_usd));
+  const eu = data.economia_unitaria || {};
+  label("finopsUnitCost", `${fmtUsd(eu.costo_promedio_tarea_aprobada_usd)} (${eu.tareas_aprobadas || 0}/${eu.tareas_con_costo || 0} aprob.)`);
+
+  const pres = data.presupuesto || {};
+  const pol = pres.politica || {};
+  const activo = pres.modo_finops === "aplicacion_activa";
+  $("finopsPolicyStatus").className = "pill " + (activo ? "wait" : "ok");
+  label("finopsPolicyStatus", activo ? "Enforcement activo · Degrada 80% / Corta 100%" : "Simulación paralela · Ultra 100% libre");
+  $("finopsModeSelect").value = pres.modo_finops || "simulacion_paralela";
+  if (pol.tarea_max_api_usd) $("finopsTaskCapInput").value = Number(pol.tarea_max_api_usd).toFixed(2);
+  if (pol.diario_proyecto_max_api_usd) $("finopsDailyCapInput").value = Number(pol.diario_proyecto_max_api_usd).toFixed(2);
+
+  updateBudgetBar("finopsDailyBarFill", "finopsDailyBarText", pres.niveles?.diario_proyecto);
+  updateBudgetBar("finopsMonthlyBarFill", "finopsMonthlyBarText", pres.niveles?.mensual_global);
+
+  const modelRows = (data.por_modelo || []).map(m => {
+    const tr = node("tr");
+    tr.append(
+      node("td", "monoCell", `${m.provider}:${m.model}`),
+      node("td", "", m.familia || "—"),
+      node("td", "numCell", String(m.operaciones)),
+      node("td", "numCell", `${Number(m.input_tokens || 0).toLocaleString("es-MX")} / ${Number(m.output_tokens || 0).toLocaleString("es-MX")}`),
+      node("td", "numCell", Number(m.cache_read_tokens || 0).toLocaleString("es-MX")),
+      node("td", "numCell", fmtUsd(m.api_equivalente_usd)),
+      node("td", "numCell", "$" + Number(m.desembolso_neto_usd || 0).toFixed(4))
+    );
+    return tr;
+  });
+  $("finopsByModel").replaceChildren(
+    renderFinOpsTable(["Modelo", "Familia", "Llamadas", "Tokens In / Out", "Caché", "API Eq. (FOCUS List)", "Neto Real"], modelRows, "Aún no hay operaciones registradas en cost_ledger.")
+  );
+
+  const taskRows = (data.por_tarea || []).map(t => {
+    const tr = node("tr");
+    const tdLink = node("td");
+    const a = node("a", "origin", t.titulo || t.task_id);
+    a.href = taskHash(t.task_id);
+    tdLink.append(a);
+    tr.append(
+      tdLink,
+      node("td", "", t.tenant_id || "personal"),
+      node("td", "", t.veredicto || stateNames[t.status] || t.status),
+      node("td", "numCell", Number(t.total_tokens || 0).toLocaleString("es-MX")),
+      node("td", "numCell", fmtUsd(t.api_equivalente_usd)),
+      node("td", "numCell", fmtUsd(t.ahorro_ultra_usd))
+    );
+    return tr;
+  });
+  $("finopsByTask").replaceChildren(
+    renderFinOpsTable(["Tarea", "Proyecto / Tenant", "Estado", "Tokens", "Costo API Eq.", "Ahorro Ultra 20x"], taskRows, "Sin tareas con consumo registrado todavía.")
+  );
+
+  const roleTenantRows = [
+    ...(data.por_rol || []).map(r => {
+      const tr = node("tr");
+      tr.append(node("td", "", "Rol · " + (roleNames[r.agent_role] || r.agent_role)), node("td", "numCell", String(r.operaciones)), node("td", "numCell", Number(r.total_tokens || 0).toLocaleString("es-MX")), node("td", "numCell", fmtUsd(r.api_equivalente_usd)));
+      return tr;
+    }),
+    ...(data.por_proyecto || []).map(p => {
+      const tr = node("tr");
+      tr.append(node("td", "", "Tenant · " + p.tenant_id), node("td", "numCell", String(p.operaciones)), node("td", "numCell", Number(p.total_tokens || 0).toLocaleString("es-MX")), node("td", "numCell", fmtUsd(p.api_equivalente_usd)));
+      return tr;
+    })
+  ];
+  $("finopsByRoleTenant").replaceChildren(
+    renderFinOpsTable(["Dimensión (Rol / Centro de Costos)", "Operaciones", "Tokens", "Costo API Eq."], roleTenantRows, "Sin desglose por rol o tenant todavía.")
+  );
+}
+
+async function loadFinOps() {
+  const activeRoute = routeId;
+  try {
+    const data = await api("finops/resumen");
+    if (activeRoute !== routeId) return;
+    drawFinOps(data);
+    $("finops").hidden = false;
+  } catch (error) {
+    if (activeRoute === routeId) notice(error.message, route);
+  } finally {
+    if (activeRoute === routeId) $("loading").hidden = true;
+  }
+}
+
+$("finopsSavePolicyBtn").onclick = async () => {
+  try {
+    await api("finops/modo", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        modo_finops: $("finopsModeSelect").value,
+        tarea_max_api_usd: Number($("finopsTaskCapInput").value || 2.5),
+        diario_proyecto_max_api_usd: Number($("finopsDailyCapInput").value || 15.0)
+      })
+    });
+    await loadFinOps();
+  } catch (err) {
+    notice(err.message);
+  }
+};
+
+$("finopsResetPolicyBtn").onclick = async () => {
+  try {
+    await api("finops/modo", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({restablecer: true})
+    });
+    await loadFinOps();
+  } catch (err) {
+    notice(err.message);
+  }
+};
+
+$("finopsReconcileBtn").onclick = async () => {
+  $("finopsReconcileBtn").disabled = true;
+  try {
+    const rep = await api("finops/conciliacion?dias=30");
+    $("finopsReconcileBox").hidden = false;
+    label(
+      "finopsReconcileBox",
+      `Estado: ${rep.estado_conciliacion} · Dataset: ${rep.project_id}.${rep.dataset} (${rep.tabla_bigquery || "v_focus_1_1"})\n` +
+      `OR27 GCP Bruto: $${Number(rep.or27_ledger?.gcp_bruto_usd || 0).toFixed(4)} USD · BigQuery BilledCost: $${Number(rep.bigquery_focus?.billed_cost_usd || 0).toFixed(4)} USD · EffectiveCost: $${Number(rep.bigquery_focus?.effective_cost_usd || 0).toFixed(4)} USD · Drift: ${rep.drift_pct}%\n` +
+      `${rep.nota_arquitectura || ""}`
+    );
+  } catch (err) {
+    notice(err.message);
+  } finally {
+    $("finopsReconcileBtn").disabled = false;
+  }
+};
+
 const mobile = matchMedia("(max-width: 900px)");
 function toggleMenu(show) {
   $("sidebar").classList.toggle("open", show);
@@ -1422,13 +1600,13 @@ function route() {
     setActiveTab("timeline");
   }
   selected = nextSelected;
-  page = selected ? "detail" : location.hash === "#inventario" ? "catalog" : "welcome";
+  page = selected ? "detail" : location.hash === "#inventario" ? "catalog" : location.hash === "#finops" ? "finops" : "welcome";
   task = null;
   lastDetail = "";
   notice("");
   delete $("notice").dataset.retrying;
   $("welcome").hidden = page !== "welcome";
-  $("catalog").hidden = $("detail").hidden = true;
+  $("catalog").hidden = $("detail").hidden = $("finops").hidden = true;
   $("loading").hidden = page === "welcome";
   for (const panel of ["eventsCard", "criteria", "previous", "transcriptPanel"]) $(panel).open = false;
   $("steps").replaceChildren();
@@ -1437,12 +1615,14 @@ function route() {
   $("versions").dataset.task = "";
   $("versionFiles").replaceChildren();
   $("scroll").scrollTop = 0;
-  label("title", {welcome: "Nueva tarea", detail: "Workspace en vivo", catalog: "Inventario IA Ultra"}[page]);
+  label("title", {welcome: "Nueva tarea", detail: "Workspace en vivo", catalog: "Inventario IA Ultra", finops: "FinOps y Costos"}[page]);
   document.title = $("title").textContent + " · OR27 Cloud";
   current($("catalogLink"), page === "catalog");
+  current($("finopsLink"), page === "finops");
   current($("new"), page === "welcome");
   for (const link of $("tasks").querySelectorAll("a")) current(link, link.dataset.id === selected);
   if (page === "catalog") loadCatalog();
+  if (page === "finops") loadFinOps();
   if (page === "welcome") {
     updateAutoLaneUI();
     loadComposer();
@@ -1543,7 +1723,7 @@ async function send(path, body, seguimiento = false) {
   if (submitting) return;
   const activeRoute = routeId;
   submitting = true;
-  const controls = ["resume", "retry", "edit", "send", "message", "preferencia", "modoSelect", "carrilSelect", "chatSend", "chatMessage", "universalFiles", "projectFiles"];
+  const controls = ["resume", "retry", "edit", "send", "message", "preferencia", "modoSelect", "carrilSelect", "finopsModoTask", "chatSend", "chatMessage", "universalFiles", "projectFiles"];
   for (const id of controls) if ($(id)) $(id).disabled = true;
   $("form").setAttribute("aria-busy", "true");
   $("formError").hidden = true;
@@ -1561,6 +1741,7 @@ async function send(path, body, seguimiento = false) {
       $("message").value = "";
       $("modoSelect").value = "auto";
       $("carrilSelect").value = "auto";
+      $("finopsModoTask").value = "";
       clearAllAttachments();
     }
     if (seguimiento) $("chatMessage").value = "";
@@ -1599,6 +1780,7 @@ $("form").onsubmit = event => {
   if ($("send").disabled) return;
   const modo = $("modoSelect").value;
   const carril = $("carrilSelect").value;
+  const modoFinops = $("finopsModoTask").value;
   const preferencia = modo === "imagen" ? "" : $("preferencia").value;
 
   if (stagedFiles.length > 0 || carril !== "auto") {
@@ -1607,13 +1789,14 @@ $("form").onsubmit = event => {
     fd.append("preferencia", preferencia);
     fd.append("modo", modo);
     fd.append("carril", carril);
+    if (modoFinops) fd.append("modo_finops", modoFinops);
     fd.append("rutas_relativas", JSON.stringify(stagedFiles.map(x => x.relPath)));
     for (const item of stagedFiles) {
       fd.append("archivos", item.file, item.file.name);
     }
     send("tareas/universal", fd);
   } else {
-    send("tareas", {mensaje, modo, preferencia, archivos: []});
+    send("tareas", {mensaje, modo, preferencia, modo_finops: modoFinops, archivos: []});
   }
 };
 
