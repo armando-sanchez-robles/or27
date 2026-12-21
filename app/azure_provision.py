@@ -171,7 +171,9 @@ def aprovisionar_build_v1():
     registro = config.registry
     if not registro:
         raise ErrorAprovisionamiento("El piloto no tiene un registro ACR configurado.")
-    with tempfile.TemporaryDirectory(prefix="or27-build-context-", dir="datos") as temporal:
+    dir_datos = ruta_configuracion().parent
+    dir_datos.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="or27-build-context-", dir=dir_datos) as temporal:
         contexto = Path(temporal)
         destino_runner = contexto / "runner" / "python"
         destino_runner.mkdir(parents=True)
