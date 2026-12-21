@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from . import contratos, estado as db, eventos, finops, memoria, observabilidad, proveedores, selector
+from . import contratos, estado as db, eventos, finops, finops_conciliacion, memoria, observabilidad, proveedores, selector
 
 
 class VerificarFinOps(unittest.TestCase):
@@ -327,6 +327,90 @@ class VerificarFinOps(unittest.TestCase):
                     self.assertAlmostEqual(alerta["threshold_exceeded"], 0.5)
         finally:
             finops.restablecer_politica_finops()
+
+    def test_06_bigquery_focus_sql_particionado_y_conciliacion_creditos_y_drift(self):
+        # 1) Validar que las consultas SQL generadas exijan obligatoriamente filtro de partición temporal y rechacen inyección SQL
+        sql_focus = finops_conciliacion.construir_sql_conciliacion_focus("or27-lab-2026", "or27_finops", "v_focus_1_1")
+        self.assertIn("ChargePeriodStart >= TIMESTAMP(@desde_iso)", sql_focus)
+        self.assertIn("ChargePeriodStart < TIMESTAMP(@hasta_iso)", sql_focus)
+
+        sql_nativo = finops_conciliacion.construir_sql_conciliacion_focus(
+            "or27-lab-2026",
+            "or27_finops",
+            "gcp_billing_export_v1_0184DD",
+            es_tabla_export_nativa=True,
+        )
+        self.assertIn("usage_start_time >= TIMESTAMP(@desde_iso)", sql_nativo)
+        self.assertIn("UNNEST(credits)", sql_nativo)
+
+        with self.assertRaises(ValueError):
+            finops_conciliacion.construir_sql_conciliacion_focus("or27-lab-2026", "or27_finops; DROP TABLE x", "v_focus_1_1")
+
+        # 2) Conciliación determinista cruzando cost_ledger vs filas BigQuery FOCUS simuladas (con créditos GCP que dejan EffectiveCost = $0.00)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with (
+                patch.object(db, "DB", base / "finops_t6.sqlite"),
+                patch.object(db, "TASKS", base / "tareas"),
+                patch.dict(os.environ, {"OR27_DB_BACKEND": "sqlite"}, clear=False),
+            ):
+                db.iniciar()
+                finops.asegurar_tabla_finops()
+
+                reg = finops.registrar_uso_y_costo(
+                    task_id="t-bq-1",
+                    proveedor_cli="vertex",
+                    modelo="gemini-2.5-flash-image",
+                    region="us-central1",
+                    token_source="exact",
+                    input_tokens=10_000,
+                    output_tokens=2_000,
+                    imagenes_generadas=2,
+                    emitir_sse=False,
+                )
+                dia_hoy = finops_conciliacion._fecha_utc_iso(reg["created"])
+                bruto_esperado = reg["gcp_bruto_usd"]
+
+                def _mock_bq(*, desde_iso, hasta_iso, dataset_id):
+                    return {
+                        "disponible": True,
+                        "dataset": dataset_id,
+                        "tabla_origen": "gcp_billing_export_v1_0184DD",
+                        "tabla_export_detectada": True,
+                        "bytes_procesados": 2048,
+                        "filas": [
+                            {
+                                "fecha_utc": dia_hoy,
+                                "service_name": "Vertex AI",
+                                "currency": "USD",
+                                "billed_cost": round(bruto_esperado * 1.02, 8),
+                                "credit_amount": round(-bruto_esperado * 1.02, 8),
+                                "effective_cost": 0.0,
+                            }
+                        ],
+                    }
+
+                rep = finops_conciliacion.conciliar_costos(dias=7, bq_fetcher=_mock_bq)
+                self.assertEqual(rep["estado_conciliacion"], "conciliado")
+                self.assertLessEqual(rep["drift_pct"], 3.0)
+                self.assertEqual(rep["bigquery_focus"]["effective_cost_usd"], 0.0)
+                self.assertLess(rep["bigquery_focus"]["credit_amount_usd"], 0.0)
+                self.assertEqual(len(rep["comparativa_diaria"]), 1)
+
+                # Caso honesto: dataset BigQuery activo pero export de 24h aún sin filas
+                rep_vacio = finops_conciliacion.conciliar_costos(
+                    dias=7,
+                    bq_fetcher=lambda **k: {
+                        "disponible": True,
+                        "dataset": "or27_finops",
+                        "tabla_origen": "v_focus_1_1",
+                        "tabla_export_detectada": False,
+                        "bytes_procesados": 0,
+                        "filas": [],
+                    },
+                )
+                self.assertEqual(rep_vacio["estado_conciliacion"], "export_pendiente_sin_filas")
+                self.assertIn("24 h", rep_vacio["nota_arquitectura"])
 
 
 if __name__ == "__main__":

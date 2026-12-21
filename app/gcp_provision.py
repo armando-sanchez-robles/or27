@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import urllib.error
+import urllib.request
 
 from .seguridad_gcp import (
     PROYECTO_AUTORIZADO,
@@ -25,6 +27,7 @@ SA_CONTROL = "or27-control-broker"
 SA_RUNNER = "or27-runner-exec"
 AR_REPO = "or27-runners"
 CLOUD_RUN_JOB = "or27-polyglot-runner"
+BQ_DATASET_FINOPS = "or27_finops"
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 ROLES_PROYECTO_CONTROL = (
@@ -33,6 +36,8 @@ ROLES_PROYECTO_CONTROL = (
     "roles/aiplatform.user",
     "roles/run.admin",
     "roles/logging.viewer",
+    "roles/bigquery.jobUser",
+    "roles/bigquery.dataViewer",
 )
 
 
@@ -346,6 +351,176 @@ def controlar_sql(encender: bool) -> dict:
     return {"instance": cfg.sql_instance, "state": inst.get("state"), "activationPolicy": politica}
 
 
+def _bq_api(url: str, token: str, *, metodo: str = "GET", payload: dict | None = None) -> tuple[int, dict]:
+    cuerpo = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(
+        url,
+        data=cuerpo,
+        method=metodo,
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", "replace")
+        try:
+            return exc.code, json.loads(raw)
+        except ValueError:
+            return exc.code, {"error": {"message": _limpiar_error(raw)}}
+
+
+def aprovisionar_finops_bq() -> dict:
+    """Crea de forma idempotente el dataset BigQuery or27_finops (us-central1) y la vista FOCUS 1.1 (Always Free $0/mes)."""
+    cfg = cargar_config_gcp()
+    _gcloud("services", "enable", "bigquery.googleapis.com", f"--project={cfg.project_id}", json_out=False)
+    for rol_bq in ("roles/bigquery.jobUser", "roles/bigquery.dataViewer"):
+        _gcloud(
+            "projects",
+            "add-iam-policy-binding",
+            cfg.project_id,
+            f"--member=serviceAccount:{cfg.control_sa}",
+            f"--role={rol_bq}",
+            "--condition=None",
+        )
+
+    token = _gcloud("auth", "print-access-token", json_out=False).strip()
+    base = f"https://bigquery.googleapis.com/bigquery/v2/projects/{cfg.project_id}"
+
+    cod_ds, _ = _bq_api(f"{base}/datasets/{BQ_DATASET_FINOPS}", token)
+    if cod_ds == 404:
+        cod_mk, res_mk = _bq_api(
+            f"{base}/datasets",
+            token,
+            metodo="POST",
+            payload={
+                "datasetReference": {"projectId": cfg.project_id, "datasetId": BQ_DATASET_FINOPS},
+                "location": cfg.region,
+                "description": "OR27 FinOps FOCUS 1.1 y conciliación contra Google Cloud Billing Export",
+                "defaultPartitionExpirationMs": "31536000000",
+            },
+        )
+        if cod_mk not in (200, 201, 409):
+            raise ErrorAprovisionamientoGCP(f"No se pudo crear dataset {BQ_DATASET_FINOPS}: {res_mk}")
+
+    # Tabla particionada base compatible con el esquema estándar de Cloud Billing Usage Export
+    tabla_staging = "billing_export_staging"
+    cod_tb, _ = _bq_api(f"{base}/datasets/{BQ_DATASET_FINOPS}/tables/{tabla_staging}", token)
+    if cod_tb == 404:
+        esquema_billing = [
+            {"name": "usage_start_time", "type": "TIMESTAMP", "mode": "REQUIRED"},
+            {"name": "usage_end_time", "type": "TIMESTAMP", "mode": "NULLABLE"},
+            {
+                "name": "service",
+                "type": "RECORD",
+                "mode": "NULLABLE",
+                "fields": [
+                    {"name": "id", "type": "STRING"},
+                    {"name": "description", "type": "STRING"},
+                ],
+            },
+            {
+                "name": "sku",
+                "type": "RECORD",
+                "mode": "NULLABLE",
+                "fields": [
+                    {"name": "id", "type": "STRING"},
+                    {"name": "description", "type": "STRING"},
+                ],
+            },
+            {
+                "name": "project",
+                "type": "RECORD",
+                "mode": "NULLABLE",
+                "fields": [{"name": "id", "type": "STRING"}],
+            },
+            {"name": "cost", "type": "FLOAT64", "mode": "NULLABLE"},
+            {"name": "currency", "type": "STRING", "mode": "NULLABLE"},
+            {
+                "name": "usage",
+                "type": "RECORD",
+                "mode": "NULLABLE",
+                "fields": [
+                    {"name": "amount", "type": "FLOAT64"},
+                    {"name": "unit", "type": "STRING"},
+                ],
+            },
+            {
+                "name": "credits",
+                "type": "RECORD",
+                "mode": "REPEATED",
+                "fields": [
+                    {"name": "name", "type": "STRING"},
+                    {"name": "amount", "type": "FLOAT64"},
+                    {"name": "type", "type": "STRING"},
+                ],
+            },
+            {"name": "cost_type", "type": "STRING", "mode": "NULLABLE"},
+        ]
+        cod_mkt, res_mkt = _bq_api(
+            f"{base}/datasets/{BQ_DATASET_FINOPS}/tables",
+            token,
+            metodo="POST",
+            payload={
+                "tableReference": {
+                    "projectId": cfg.project_id,
+                    "datasetId": BQ_DATASET_FINOPS,
+                    "tableId": tabla_staging,
+                },
+                "schema": {"fields": esquema_billing},
+                "timePartitioning": {"type": "DAY", "field": "usage_start_time"},
+                "description": "Tabla particionada compatible con Cloud Billing Standard Export para conciliación FOCUS 1.1",
+            },
+        )
+        if cod_mkt not in (200, 201, 409):
+            raise ErrorAprovisionamientoGCP(f"No se pudo crear tabla {tabla_staging}: {res_mkt}")
+
+    # Vista normalizada a FinOps FOCUS 1.1
+    vista_focus = "v_focus_1_1"
+    sql_vista = (
+        "SELECT "
+        "usage_start_time AS ChargePeriodStart, "
+        "usage_end_time AS ChargePeriodEnd, "
+        "COALESCE(service.description, 'Google Cloud') AS ServiceName, "
+        "COALESCE(sku.description, '') AS SkuDescription, "
+        f"COALESCE(project.id, '{cfg.project_id}') AS SubAccountId, "
+        "COALESCE(currency, 'USD') AS BillingCurrency, "
+        "COALESCE(cost, 0.0) AS BilledCost, "
+        "COALESCE((SELECT SUM(c.amount) FROM UNNEST(credits) AS c), 0.0) AS CreditAmount, "
+        "COALESCE(cost, 0.0) + COALESCE((SELECT SUM(c.amount) FROM UNNEST(credits) AS c), 0.0) AS EffectiveCost, "
+        "COALESCE(usage.amount, 0.0) AS ConsumedQuantity, "
+        "COALESCE(usage.unit, '') AS ConsumedUnit, "
+        "COALESCE(cost_type, 'Usage') AS ChargeCategory "
+        f"FROM `{cfg.project_id}.{BQ_DATASET_FINOPS}.{tabla_staging}`"
+    )
+    payload_vista = {
+        "tableReference": {"projectId": cfg.project_id, "datasetId": BQ_DATASET_FINOPS, "tableId": vista_focus},
+        "view": {"query": sql_vista, "useLegacySql": False},
+        "description": "Vista normalizada FinOps FOCUS 1.1 sobre exportación de facturación GCP",
+    }
+    cod_vw, _ = _bq_api(f"{base}/datasets/{BQ_DATASET_FINOPS}/tables/{vista_focus}", token)
+    if cod_vw == 404:
+        cod_v, res_v = _bq_api(f"{base}/datasets/{BQ_DATASET_FINOPS}/tables", token, metodo="POST", payload=payload_vista)
+    else:
+        cod_v, res_v = _bq_api(
+            f"{base}/datasets/{BQ_DATASET_FINOPS}/tables/{vista_focus}",
+            token,
+            metodo="PATCH",
+            payload=payload_vista,
+        )
+    if cod_v not in (200, 201):
+        raise ErrorAprovisionamientoGCP(f"No se pudo configurar vista FOCUS {vista_focus}: {res_v}")
+
+    return {
+        "project_id": cfg.project_id,
+        "region": cfg.region,
+        "dataset": BQ_DATASET_FINOPS,
+        "staging_table": f"{cfg.project_id}.{BQ_DATASET_FINOPS}.{tabla_staging}",
+        "focus_view": f"{cfg.project_id}.{BQ_DATASET_FINOPS}.{vista_focus}",
+    }
+
+
 def estado_gcp() -> dict:
     cfg = cargar_config_gcp()
     inst = _gcloud("sql", "instances", "describe", cfg.sql_instance, f"--project={cfg.project_id}")
@@ -362,7 +537,10 @@ def estado_gcp() -> dict:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Aprovisionamiento Google Cloud para OR27.")
-    parser.add_argument("operacion", choices=("aprovisionar", "aprovisionar-runner", "estado", "sql-start", "sql-stop"))
+    parser.add_argument(
+        "operacion",
+        choices=("aprovisionar", "aprovisionar-runner", "aprovisionar-finops-bq", "estado", "sql-start", "sql-stop"),
+    )
     parser.add_argument("--rebuild", action="store_true", help="Fuerza recompilar la imagen del runner en Cloud Build.")
     args = parser.parse_args(argv)
     try:
@@ -370,6 +548,8 @@ def main(argv=None) -> int:
             salida = aprovisionar(incluir_sql=True)
         elif args.operacion == "aprovisionar-runner":
             salida = aprovisionar_runner(forzar_build=args.rebuild)
+        elif args.operacion == "aprovisionar-finops-bq":
+            salida = aprovisionar_finops_bq()
         elif args.operacion == "estado":
             salida = estado_gcp()
         elif args.operacion == "sql-start":

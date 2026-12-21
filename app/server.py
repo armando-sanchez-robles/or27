@@ -29,6 +29,7 @@ from . import (
     estrategias,
     eventos,
     finops,
+    finops_conciliacion,
     gcp_ejecucion,
     gcp_preview,
     gcp_storage,
@@ -303,6 +304,11 @@ def salud():
 def traza_otel(tid: str):
     tarea(tid)
     return observabilidad.exportar_otlp_json(tid)
+
+
+@app.get("/api/finops/conciliacion")
+def finops_conciliar(dias: int = 30):
+    return finops_conciliacion.conciliar_costos(dias=max(1, min(365, int(dias))))
 
 
 @app.get("/api/capacidades")
