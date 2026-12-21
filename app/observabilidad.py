@@ -6,7 +6,7 @@ import secrets
 import time
 from urllib.parse import urlparse
 
-from . import estado as db, eventos, finops, gcp_ejecucion
+from . import estado as db, eventos, finops, gcp_ejecucion, resiliencia
 from .almacen import backend_activo
 from .proveedores import RUTAS
 
@@ -332,5 +332,9 @@ def panel_salud(limite_tareas: int = 200) -> dict:
             "proyecto": "or27-lab-2026",
             "presupuesto_creditos_mxn": 1800,
             "proteccion_tarjeta_neta_mxn": 20,
+        },
+        "resiliencia": {
+            "circuit_breakers": resiliencia.CIRCUITOS.estado_todos(),
+            "rate_limiting": resiliencia.LIMITADOR_CUOTAS.resumen(),
         },
     }

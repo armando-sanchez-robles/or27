@@ -4,7 +4,7 @@ import os
 import time
 from dataclasses import replace
 
-from . import cola, estado, eventos, finops, gobierno_claves, proveedores
+from . import cola, estado, eventos, finops, gobierno_claves, proveedores, resiliencia
 from .contratos import validar
 from .proveedores import Fallo, RUTAS
 
@@ -114,7 +114,20 @@ class Selector:
             opciones = [p for p in opciones if p[1].cli not in self.inactivos]
             if not opciones:
                 break
-            indice = next((i for i, p in enumerate(opciones) if p[1].cli != ultimo), 0)
+            indice_sano = next(
+                (
+                    i
+                    for i, p in enumerate(opciones)
+                    if p[1].cli != ultimo and resiliencia.CIRCUITOS.permite_ejecucion(p[1].clave)[0]
+                ),
+                None,
+            )
+            if indice_sano is None:
+                indice_sano = next(
+                    (i for i, p in enumerate(opciones) if resiliencia.CIRCUITOS.permite_ejecucion(p[1].clave)[0]),
+                    None,
+                )
+            indice = indice_sano if indice_sano is not None else next((i for i, p in enumerate(opciones) if p[1].cli != ultimo), 0)
             _, ruta, motivo = opciones.pop(indice)
             if rol == "complejo":
                 ruta = replace(ruta, complejo=True)
@@ -229,7 +242,10 @@ class Selector:
                 parent_event_id=ev_inicio["seq"] if ev_inicio["seq"] > 0 else None,
             )
             if error is None:
+                resiliencia.CIRCUITOS.registrar_exito(ruta.clave)
                 return salida, ruta.clave, evento
+            if resiliencia.es_error_transitorio_proveedor(error.codigo, str(error)):
+                resiliencia.CIRCUITOS.registrar_fallo(ruta.clave, es_transitorio=True)
             ultimo = ruta.cli
             errores.append(f"{ruta.clave} ({error.codigo})")
             if error.codigo in ("inicio", "sesion", "cuota"):

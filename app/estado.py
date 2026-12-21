@@ -59,6 +59,13 @@ def conexion():
 
 
 def iniciar():
+    try:
+        from . import resiliencia
+
+        resiliencia.CIRCUITOS.reiniciar()
+        resiliencia.LIMITADOR_CUOTAS.reiniciar()
+    except Exception:
+        pass
     TASKS.mkdir(parents=True, exist_ok=True)
     if es_postgres():
         from .almacen import repositorio_pg

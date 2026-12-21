@@ -37,6 +37,7 @@ from . import (
     imagen,
     memoria,
     observabilidad,
+    resiliencia,
     turnos,
 )
 from .almacen import backend_activo
@@ -390,6 +391,27 @@ def _resolver_contexto_clave_virtual(request: Request, *, preferencia_modelo: st
         raise HTTPException(exc.codigo_http, str(exc)) from exc
 
 
+def _aplicar_cuota_rpm_tpm(vk: dict | None, mensaje: str) -> dict:
+    tok_est = finops.estimar_tokens_texto((mensaje or "")[:12000]) + 512
+    if vk:
+        scope = f"vk:{vk['id']}"
+        rpm_lim = int(vk["rpm_limit"])
+        tpm_lim = int(vk["tpm_limit"])
+    else:
+        scope = "tenant:personal"
+        rpm_lim = int(os.getenv("OR27_LOCAL_RPM_LIMIT") or "240")
+        tpm_lim = int(os.getenv("OR27_LOCAL_TPM_LIMIT") or "5000000")
+    ver = resiliencia.LIMITADOR_CUOTAS.verificar_y_consumir(
+        scope,
+        rpm_limit=rpm_lim,
+        tpm_limit=tpm_lim,
+        tokens_estimados=tok_est,
+    )
+    if not ver["permitido"]:
+        raise HTTPException(status_code=429, detail=ver["motivo"], headers=ver["headers"])
+    return ver
+
+
 def _vincular_clave_virtual_a_tarea(tid: str, vk: dict | None, *, modo_finops: str = "", presupuesto_max_usd: float | None = None) -> None:
     if not vk and not modo_finops and presupuesto_max_usd is None:
         return
@@ -537,6 +559,7 @@ def tareas(limit: int | None = None, offset: int = 0, status: str | None = None)
 @app.post("/api/tareas")
 def crear(request: Request, body: Solicitud):
     vk = _resolver_contexto_clave_virtual(request, preferencia_modelo=body.preferencia)
+    _aplicar_cuota_rpm_tpm(vk, body.mensaje)
     mensaje, legado = desempaquetar(body.mensaje)
     mensaje = validar_solicitud(mensaje, body.preferencia)
     if body.archivos and legado:
@@ -607,6 +630,7 @@ def crear_universal(
 ):
     """Componedor universal en streaming multipart/form-data (código, documentos, tablas, ZIP, imágenes, audio/video)."""
     vk = _resolver_contexto_clave_virtual(request, preferencia_modelo=preferencia)
+    _aplicar_cuota_rpm_tpm(vk, mensaje)
     mensaje = validar_solicitud(mensaje, preferencia)
     if modo not in ("auto", "texto", "imagen", "audio", "ejecutar"):
         raise HTTPException(400, "Modo de ejecución inválido.")
