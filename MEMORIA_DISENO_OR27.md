@@ -2,7 +2,7 @@
 
 **Última actualización:** 2026-12-21  
 **Estado operativo:** Producción personal activa en **Google Cloud (`or27-lab-2026`, `us-central1`)** + **Google AI Ultra 20x + 30 TB** + **Discovery verificado de Claude Max (`max_5x` · Claude Code `2.1.354` + \$100 USD/mes Claude API)** · **GitHub Actions CI 100 % en verde (`24/24` suites offline + Eval Gate + Caos MAST + UI)**  
-**Documentos hermanos:** [README.md](README.md) · [PLAN_MAESTRO_OR27.md](PLAN_MAESTRO_OR27.md) · [INVESTIGACION_ENTERPRISE_GENAI.md](INVESTIGACION_ENTERPRISE_GENAI.md) · [PLAN_ITERACION_6.md](PLAN_ITERACION_6.md) · [RECORDATORIO_SESION.md](RECORDATORIO_SESION.md)
+**Documentos hermanos:** [README.md](README.md) · [PLAN_MAESTRO_OR27.md](PLAN_MAESTRO_OR27.md) · [INVESTIGACION_ENTERPRISE_GENAI.md](INVESTIGACION_ENTERPRISE_GENAI.md) · [PLAN_ITERACION_6.md](PLAN_ITERACION_6.md) · [PLAN_ITERACION_7.md](PLAN_ITERACION_7.md) · [RECORDATORIO_SESION.md](RECORDATORIO_SESION.md)
 
 > **Propósito de este documento:** servir como **memoria única y permanente de diseño** de OR27. Todo lo que se revise, decida, descarte, corrija o proponga en las sesiones de trabajo debe registrarse aquí (como *Architecture Decision Record* o entrada fechada en la bitácora) para conservar el contexto completo entre conversaciones y contar con respaldo técnico inmediato para entrevistas de **AI Solutions Architect**.
 
@@ -63,7 +63,7 @@ flowchart TD
 
 ### Inventario vivo verificado de suscripción Claude Max (`max_5x`) y Claude Code `2.1.354`
 
-> **Estado de integración en OR27:** *Discovery completado y registrado en memoria; pendiente de aprobación de la propuesta arquitectónica antes de modificar `app/proveedores.py`, `inventario/claude-qwen.json` o `inventario/precios_modelos.json`.*
+> **Estado de integración en OR27:** *Discovery completado y plan detallado guardado en [PLAN_ITERACION_7.md](PLAN_ITERACION_7.md); pendiente de preguntas / aprobación del usuario antes de modificar `app/proveedores.py`, `inventario/claude-qwen.json` o `inventario/precios_modelos.json`.*
 
 #### A. Identidad de suscripción y modelos frontera activos sondeados en vivo (`firstParty`)
 - **Binario y sesión autenticada (cero PII/secretos almacenados):** paquete `@anthropic-ai/claude-code` versión **`2.1.354`**, `loggedIn: true`, `authMethod: "claude.ai"`, `apiProvider: "firstParty"`, `subscriptionType: "max"`, **`planTier: "max_5x"`** (capacidad **5x** frente a Pro en ventanas móviles de 5 horas y tope semanal compartido entre Web/Desktop y Claude Code; hasta 50 % del cupo semanal elegible para `Fable`).
@@ -228,7 +228,7 @@ flowchart TD
 1. **Activación manual única del conector Cloud Billing Export → `or27_finops` en GCP Console:** vincular en *Billing → Billing export* el Standard Usage Cost Export hacia `or27-lab-2026.or27_finops` para que `/api/finops/conciliacion` pase automáticamente de `export_pendiente_sin_filas` a conciliación contable diaria con filas reales tras la ventana inicial de 24 h.
 2. **Panel visual de Gobierno de Virtual API Keys y SLOs dentro de la UI (`#gobierno`):** los endpoints REST (`/api/gobierno/claves`, `/api/gobierno/gcp-api-keys`, `/api/gobierno/auditoria`, `/api/salud` SLOs y `/api/tareas/{id}/integridad-auditoria`) ya están operativos; si se desea para demos visuales rápidas sin usar `curl`/Postman, puede añadirse una pestaña hermana en la UI para emitir/rotar Virtual Keys y verificar la cadena hash SHA-256 con 1 clic.
 3. **Ejecución selectiva de `--vertex-eval` en vivo antes de cambios mayores de modelo frontera:** aprovechar el constructor `construir_payload_vertex_eval_service` de [eval_gate.py](evaluacion/eval_gate.py) para comparar pares de versiones de prompts sobre Vertex AI Gen AI Evaluation Service cuando salgan nuevas generaciones de Gemini o Claude.
-4. **Arquitectura Dual Google AI Ultra 20x + Claude Max (`max_5x` · Claude Code `2.1.354+`) + \$100 USD/mes Claude API en OR27 (Propuesta en revisión por el usuario):**
+4. **Arquitectura Dual Google AI Ultra 20x + Claude Max (`max_5x` · Claude Code `2.1.354+`) + \$100 USD/mes Claude API en OR27 (Plan formal guardado en [PLAN_ITERACION_7.md](PLAN_ITERACION_7.md), pendiente de preguntas/aprobación del usuario):**
    - **Capa 1 · Reactivación resiliente e independencia de doble infraestructura:** compatibilidad SemVer `>= 2.1.354` en `app/proveedores.py`, actualización a `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-fable-5-2` y `claude-haiku-5-5` en `inventario/claude-qwen.json`, streaming NDJSON en vivo + `--exclude-dynamic-system-prompt-sections` (caché 1 h), y cobertura de suscripción plana en `inventario/precios_modelos.json` con protector de ventana 5 h/semanal para `Fable 5.2`.
    - **Capa 2 · Escalera cognitiva, árbitro `Fable 5.2` y entregas de `128k` sin fragmentación:** usar `Fable 5.2` como juez de desempate en alta entropía ($H > 0.90$) y rescate de bugs complejos en ronda 2/3, y aprovechar `1M` entrada / `128k` salida de `Opus 5.6` / `Sonnet 5.6` para auditorías e informes masivos coherentes en un solo paso.
    - **Capa 3 · Perfiles confinados `P1` (Investigación Científica + `context7`) y `P2` (Productividad Ejecutiva Gmail/Calendar/Drive/Docs con HITL):** listas blancas MCP estrictas (`--strict-mcp-config`) sin `Bash`/`Write` en host, protegidas por escudo `nonce` anti-*injection*, redacción PII L1 y pausa `esperando_aprobacion`.
