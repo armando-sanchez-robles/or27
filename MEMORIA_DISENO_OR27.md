@@ -164,6 +164,19 @@ flowchart TD
 - **Ejecución de los 12 commits de Paso 3 (`013b6de` → `14a362f`):** entrega completa de Etapas `6.1` (FinOps FOCUS, `cost_ledger`, presupuestos, BigQuery, vista `#finops` UI y Showback CSV), `6.2` (Secret Manager TTL, Virtual API Keys HMAC con rotación dual, 4 Service Accounts con *impersonation* efímera y Cloud Audit Logs), `6.3` (Rate limiting RPM/TPM `429`, Full Jitter, Circuit Breakers, escudo anti-injection `nonce`, PII L1 + Cloud DLP L2 y RBAC por agente) y `6.4` (Cloud Trace/Monitoring, SLOs + *Burn Rate*, Prompt Registry + Eval Gate en CI, cadena criptográfica SHA-256 en `event_log`, residencia `us-central1`, HITL durable `esperando_aprobacion` y referencia VPC-SC). CI verificado 100 % en verde (`run 50911178596`).
 - **Consolidación de Memoria de Diseño:** por solicitud del usuario, se establece este archivo (`MEMORIA_DISENO_OR27.md`) junto con `RECORDATORIO_SESION.md` como bitácora viva permanente de todas las conversaciones, decisiones e ideas del proyecto.
 
+### 2026-12-21 (Noche) · Discovery de Suscripción Claude Max (`max_5x`) desde Claude Code `2.1.354`
+- **Verificación local en vivo (`claude auth status` / sondas JSON sin herramientas):** sesión activa de primera parte (`claude.ai`, `subscriptionType: "max"`, `planTier: "max_5x"`) sobre **Claude Code `2.1.354`**.
+- **Modelos frontera verificados en vivo (todos con `1,000,000` tokens de contexto, `128,000` tokens de salida y caché efímera de 1 hora):**
+  - `opus` → **`claude-opus-5-6`** *(generación 5.6 más reciente que el `claude-opus-5-5` expuesto hoy por `agy`)*
+  - `sonnet` → **`claude-sonnet-5-6`** *(generación 5.6)*
+  - `fable` → **`claude-fable-5-2`** *(modelo de razonamiento profundo exclusivo de planes Max/Ultra, no disponible en `agy`)*
+  - `haiku` → **`claude-haiku-5-5`** *(con pensamiento adaptativo `thinkingTokens`)*
+- **Servicios y conectores verificados en el entorno Claude Max / Claude Code `2.1.354`:**
+  - **Conectores remotos `claude.ai` ya autenticados (`Connected`):** Claude Docs (`pages/mcp`), Google Calendar, Google Drive y Gmail.
+  - **Capacidades cloud y multiagente de Claude Code `2.1.354`:** `claude ultrareview` (revisión multiagente en la nube para ramas/PRs), sesiones en la nube (`--cloud`, `--teleport`), Remote Control (`--remote-control`), agentes en segundo plano (`--bg`, `claude agents`, `RemoteTrigger`, `CronCreate`/`ScheduleWakeup`, `Workflow`), `Claude in Chrome` (`--chrome`), puente con Claude Desktop (`--desktop`), `WebSearch` nativo y **\$100 USD/mes incluidos en créditos de Claude API / Developer Platform** al vincular organización en Claude Console.
+  - **Ecosistema MCP y Plugins instalados localmente:** plugins oficiales (`superpowers 6.1.1`, `context7`, `figma 2.2.81`, `frontend-design`) + 10 servidores MCP locales (`codex-agent`, `claude-agent` y 8 MCPs científicos: `openalex`, `arxiv`, `semantic-scholar`, `crossref`, `pubmed`, `europepmc`, `google-scholar`, `core`).
+- **Brecha detectada en OR27 (registrada sin tocar código aún):** `inventario/claude-qwen.json` sigue fijado en `"2.1.332"` con canónicos `5-5`, y `app/proveedores.py` exige igualdad exacta de versión (`info["version"] != version`) y de modelo canónico (`real != ruta.canonico`), por lo que OR27 tiene actualmente desactivado el carril `claude` directo pese a contar con la suscripción `max_5x` activa.
+
 ---
 
 ## 6. Ideas y Evoluciones Futuras Registradas (Backlog Opcional Costo-Cero)
@@ -171,6 +184,7 @@ flowchart TD
 1. **Activación manual única del conector Cloud Billing Export → `or27_finops` en GCP Console:** vincular en *Billing → Billing export* el Standard Usage Cost Export hacia `or27-lab-2026.or27_finops` para que `/api/finops/conciliacion` pase automáticamente de `export_pendiente_sin_filas` a conciliación contable diaria con filas reales tras la ventana inicial de 24 h.
 2. **Panel visual de Gobierno de Virtual API Keys y SLOs dentro de la UI (`#gobierno`):** los endpoints REST (`/api/gobierno/claves`, `/api/gobierno/gcp-api-keys`, `/api/gobierno/auditoria`, `/api/salud` SLOs y `/api/tareas/{id}/integridad-auditoria`) ya están operativos; si se desea para demos visuales rápidas sin usar `curl`/Postman, puede añadirse una pestaña hermana en la UI para emitir/rotar Virtual Keys y verificar la cadena hash SHA-256 con 1 clic.
 3. **Ejecución selectiva de `--vertex-eval` en vivo antes de cambios mayores de modelo frontera:** aprovechar el constructor `construir_payload_vertex_eval_service` de [eval_gate.py](evaluacion/eval_gate.py) para comparar pares de versiones de prompts sobre Vertex AI Gen AI Evaluation Service cuando salgan nuevas generaciones de Gemini o Claude.
+4. **Reactivación de Claude Max (`max_5x` · Claude Code `2.1.354+`) en OR27 con `claude-opus-5-6`, `claude-sonnet-5-6` y `claude-fable-5-2`:** habilitar compatibilidad de versión `>= 2.1.354` en `app/proveedores.py` (igual que `agy`), actualizar `inventario/claude-qwen.json` y `inventario/precios_modelos.json` (incluyendo `claude` en `rutas_cubiertas_suscripcion_ultra` / cobertura suscripción Max para que FinOps calcule `api_equivalente_usd` sin contar desembolso neto) y sumar `claude-fable-5-2` + `claude-opus-5-6` como segunda fuente real de cuota plana junto a Google AI Ultra 20x.
 
 ---
 
