@@ -43,11 +43,11 @@
       <button class="mobile icon" id="close" aria-label="Cerrar menú"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
     <a id="new" href="#nueva" class="action"><svg aria-hidden="true"><use href="#i-add"/></svg>Nueva tarea</a>
-    <a id="catalogLink" href="#inventario"><svg aria-hidden="true"><use href="#i-grid"/></svg>Inventario IA Ultra</a>
-    <a id="finopsLink" href="#finops"><svg aria-hidden="true"><use href="#i-sheet"/></svg>FinOps y Costos</a>
+    <a id="catalogLink" href="#inventario"><svg aria-hidden="true"><use href="#i-grid"/></svg>10 Familias Frontera</a>
+    <a id="finopsLink" href="#finops"><svg aria-hidden="true"><use href="#i-sheet"/></svg>FinOps · 9 Suscripciones</a>
     <h2 class="eyebrow">Tareas recientes</h2>
     <nav aria-label="Historial de tareas" id="tasks"></nav>
-    <div class="sidebarFoot">OR27 <span>Google Cloud · v4.1</span></div>
+    <div class="sidebarFoot">OR27 <span>Google Cloud · v4.4</span></div>
   </aside>
 
   <main id="main" tabindex="-1">
@@ -68,7 +68,7 @@
         <div id="loading" role="status" hidden>Cargando espacio de trabajo…</div>
 
         <section id="welcome" aria-labelledby="intro">
-          <div class="heroBadge"><svg aria-hidden="true"><use href="#i-cloud"/></svg><span>Google AI Ultra 20x · Cloud Run Políglota · Vertex AI · Cloud SQL pgvector</span></div>
+          <div class="heroBadge"><svg aria-hidden="true"><use href="#i-cloud"/></svg><span>10 Familias Frontera · 9 Suscripciones · Cloud Run Políglota · Vertex AI · MiniMax-H3 · Mistral OCR 4.1</span></div>
           <h1 id="intro">¿Qué tarea ejecutamos hoy?</h1>
           <p>Describe cualquier objetivo o arrastra archivos (código, Excel, PDF, CSV, ZIP, imágenes o audio). OR27 selecciona automáticamente el carril aislado en Google Cloud y verifica la entrega con compuertas deterministas <code>G0 → G1 → G2</code>.</p>
 
@@ -112,16 +112,17 @@
               <summary>Opciones avanzadas de modelo y carril Cloud</summary>
               <div class="advancedGrid">
                 <label>
-                  <span>Modelo preferido (Ultra 20x / Reserva)</span>
+                  <span>Modelo preferido (10 Familias Frontera / Reserva)</span>
                   <select id="preferencia" name="preferencia" aria-label="Modelo preferido">
-                    <option value="">Selección automática multi-familia (Gemini 4 + Claude 5.5)</option>
+                    <option value="">Arbitraje automático de 10 Familias Frontera (ADR-015)</option>
                   </select>
                 </label>
                 <label>
                   <span>Tipo de flujo</span>
                   <select id="modoSelect" name="modo" aria-label="Tipo de flujo">
                     <option value="auto" selected>Automático (detección por intención y adjuntos)</option>
-                    <option value="texto">Proyecto / Código / Documentos verificados</option>
+                    <option value="texto">Proyecto / Código / 3D Web / Documentos verificados</option>
+                    <option value="multimedia">Estudio Multimedia Video 2K / Voz HD / Música (MiniMax-H3)</option>
                     <option value="ejecutar">Ejecución directa Python en Sandbox Cloud</option>
                     <option value="imagen">Imagen PNG + Revisión Visual (Vertex AI)</option>
                     <option value="audio">Audio DSP + Transcripción (FFmpeg + Gemini Audio)</option>
@@ -140,9 +141,22 @@
                   <span>Política FinOps de esta tarea</span>
                   <select id="finopsModoTask" name="modo_finops" aria-label="Modo FinOps de la tarea">
                     <option value="" selected>Heredar política global (Simulación paralela)</option>
-                    <option value="simulacion_paralela">Simulación paralela (no limita Ultra 20x)</option>
+                    <option value="simulacion_paralela">Simulación paralela (no limita suscripciones)</option>
                     <option value="aplicacion_activa">Enforcement activo (Demo Enterprise 80% / 100%)</option>
                   </select>
+                </label>
+                <label>
+                  <span>Perfil MCP Zero-Bloat</span>
+                  <select id="perfilMcpSelect" name="perfil_mcp" aria-label="Perfil MCP confinado">
+                    <option value="P0" selected>P0 · Estándar Zero-Bloat (0 MCPs, máxima velocidad)</option>
+                    <option value="P1">P1 · Investigación Verificada (Live X · Zread · AFP/AP · OCR 4.1 · Ciencia)</option>
+                    <option value="P3">P3 · Arquitectura GCP &amp; CI GitHub (mcp-toolbox solo lectura)</option>
+                    <option value="P2">P2 · Ejecutivo Personal (Gmail/Calendar/Drive · HITL obligatorio)</option>
+                  </select>
+                </label>
+                <label class="checkboxOption">
+                  <span>Compuerta G2+ Multi-Lab</span>
+                  <span class="checkInline"><input type="checkbox" id="auditoriaProfundaCheck"> Cuádruple Auditoría al cierre (Claude + Codex + Qwen + Grok)</span>
                 </label>
               </div>
             </details>
@@ -460,6 +474,11 @@
             </div>
 
             <pre id="finopsReconcileBox" class="inlinePreview" hidden></pre>
+          </section>
+
+          <section class="panel">
+            <div class="sectionTop"><h2>Federación de 9 Suscripciones Planas, Guardas y Bolsas de Créditos ($400 USD/mes)</h2><span class="meta">Desembolso neto $0.00 en rutas planas</span></div>
+            <div id="finopsSubscriptions" class="finopsTableWrap"></div>
           </section>
 
           <section class="panel">

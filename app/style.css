@@ -439,6 +439,8 @@ details[open] > summary::after { transform: rotate(225deg); margin-bottom: -3px 
 .finopsTable th { color: var(--dim); font-weight: 620; font-size: .79rem; text-transform: uppercase; letter-spacing: .04em }
 .finopsTable .numCell { text-align: right; font-variant-numeric: tabular-nums }
 .finopsTable .monoCell { font-family: ui-monospace, Consolas, monospace; font-size: .83rem }
+.checkboxOption .checkInline { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid #cbd7d0; border-radius: 10px; background: #fff; font-size: .86rem; color: var(--ink) }
+.checkboxOption input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--green) }
 
 @media (max-width: 900px) {
   .finopsControlsGrid { grid-template-columns: 1fr }

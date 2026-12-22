@@ -43,9 +43,22 @@ const roleNames = {
 const modeLabels = {
   auto: "Automático",
   texto: "Proyecto y Documentos",
+  multimedia: "Estudio MiniMax-H3",
   ejecutar: "Sandbox Python",
   imagen: "Vertex AI Imagen",
   audio: "Audio DSP + Gemini"
+};
+const familyTitles = {
+  gemini: "1 · Google Gemini 4 (AI Ultra 20x)",
+  claude: "2 · Anthropic Claude 5.6 & Fable 5.2 (Max 5x)",
+  openai: "3 · OpenAI GPT-6.3 Astra & Sol Ultrafast (Pro $200)",
+  kimi: "4 · Moonshot Kimi K3.1 (Allegro $99 · 3D Web)",
+  qwen: "5 · Alibaba Qwen 4 Max (Token Plan 1M)",
+  deepseek: "6 · DeepSeek V4 Pro & Flash (SWE-bench 96.4%)",
+  glm: "7 · Z.ai GLM 5.4 Loop Transformer Multimodal",
+  minimax: "8 · MiniMax M4 2.74T MoE & Estudio H3 (Explore $55)",
+  grok: "9 · xAI Grok 4.7 (1.34s API + Live X)",
+  mistral: "10 · Mistral Large 4 & Mistral 5 (Europa 1.05M + OCR 4.1)"
 };
 
 const EXCLUDED_PATH = /(^|\/)(?:\.git|\.venv|node_modules|__pycache__)(?:\/|$)|(?:^|\/)(?:\.env|id_rsa|id_ed25519|[^/]+\.(?:pem|key|dpapi))$/i;
@@ -193,6 +206,12 @@ function detectAutomaticLane() {
     }[carrilSel] || "Google Cloud";
   }
   const onlyImages = stagedFiles.length > 0 && stagedFiles.every(f => f.kind === "Imagen");
+  if (modoSel === "multimedia" || /\b(?:minimax[- ]h3|image[- ]to[- ]video|anima esta (?:foto|imagen)|locucion|sintesis de voz|pista musical)\b/.test(msg) || /\b(?:genera|crea|produce|haz|anima)\b[^.;\n]{0,60}\b(?:video|mp4|cortometraje)\b/.test(msg)) {
+    return "Estudio MiniMax-H3 Video 2K / Speech 2.8 HD + Cloud Run FFmpeg";
+  }
+  if (/\b(?:three\.?js|webgl|babylon\.?js|shader|escena 3d|juego 3d|simulador 3d)\b/.test(msg)) {
+    return "Kimi K3.1 Pro Highspeed (3D Web) + Cloud Run Preview";
+  }
   if (modoSel === "imagen" || ((!stagedFiles.length || onlyImages) && isImageIntent(msg, onlyImages))) {
     return onlyImages ? "Vertex AI Gemini Image Edit + Visión" : "Vertex AI Imagen + Gemini Vision";
   }
@@ -1430,6 +1449,36 @@ function drawFinOps(data) {
   updateBudgetBar("finopsDailyBarFill", "finopsDailyBarText", pres.niveles?.diario_proyecto);
   updateBudgetBar("finopsMonthlyBarFill", "finopsMonthlyBarText", pres.niveles?.mensual_global);
 
+  const fed = data.federacion_suscripciones || {};
+  const bolsas = fed.bolsas_creditos_mensuales || {};
+  const guardas = fed.guardas || {};
+  const subRows = [
+    ...(fed.suscripciones || []).map(s => {
+      const tr = node("tr");
+      tr.append(
+        node("td", "", s.nombre || s.id),
+        node("td", "", "Suscripción plana ($0 neto)"),
+        node("td", "numCell", String(s.operaciones || 0)),
+        node("td", "numCell", Number(s.total_tokens || 0).toLocaleString("es-MX")),
+        node("td", "numCell", fmtUsd(s.ahorro_usd))
+      );
+      return tr;
+    }),
+    ...[
+      ["Bolsa Créditos Google Cloud ($100/mes)", `Consumido ${fmtUsd(bolsas.gcp_100usd?.consumido_usd)} / $100.00`, "Crédito activo"],
+      ["Bolsa Créditos Anthropic API ($100/mes · Citations/Batch)", `Consumido ${fmtUsd(bolsas.anthropic_api_100usd?.consumido_usd)} / tope duro $${Number(bolsas.anthropic_api_100usd?.tope_preventivo_usd || 95).toFixed(2)}`, "Tope preventivo $95"],
+      ["Bolsa Créditos OpenAI API ($200/mes · Responses/Batch)", `Consumido ${fmtUsd(bolsas.openai_api_200usd?.consumido_usd)} / tope duro $${Number(bolsas.openai_api_200usd?.tope_preventivo_usd || 190).toFixed(2)}`, "Tope preventivo $190"],
+      ["Guarda Grok Build / Mistral Vibe", `Grok 7d: ${fmtUsd(guardas.grok_semanal?.consumido_7d_api_eq_usd)} · Vibe mes: ${fmtUsd(guardas.mistral_vibe?.consumido_mes_api_eq_usd)} (${guardas.mistral_vibe?.mechanism || "auto"})`, guardas.grok_semanal?.en_guarda_preventiva || guardas.mistral_vibe?.en_guarda_preventiva ? "Guarda activa" : "Sano"]
+    ].map(([nom, est, nota]) => {
+      const tr = node("tr");
+      tr.append(node("td", "", nom), node("td", "", est), node("td", "numCell", "—"), node("td", "numCell", "—"), node("td", "numCell", nota));
+      return tr;
+    })
+  ];
+  $("finopsSubscriptions").replaceChildren(
+    renderFinOpsTable(["Suscripción / Bolsa de Créditos", "Régimen / Estado", "Llamadas", "Tokens", "Ahorro / Guarda"], subRows, "Cargando federación de 9 suscripciones…")
+  );
+
   const modelRows = (data.por_modelo || []).map(m => {
     const tr = node("tr");
     tr.append(
@@ -1649,16 +1698,27 @@ function loadComposer() {
     if (routeId !== activeRoute) return;
     inventory = data;
     const select = $("preferencia");
-    select.replaceChildren(new Option("Selección automática multi-familia (Gemini 4 + Claude 5.5)", ""));
+    select.replaceChildren(new Option("Arbitraje automático de 10 Familias Frontera (ADR-015)", ""));
+    const byFamily = new Map();
     for (const cli of inventory.interfaces) {
-      const group = node("optgroup");
-      group.label = cli.nombre;
       for (const model of cli.modelos) {
         if (!model.activo && !model.reserva) continue;
-        const name = `${model.id} (${model.familia})${model.reserva ? " · Reserva" : ""}`;
+        const fam = model.familia || cli.id;
+        if (!byFamily.has(fam)) byFamily.set(fam, []);
+        byFamily.get(fam).push({cli, model});
+      }
+    }
+    const orderedFams = [...Object.keys(familyTitles), ...Array.from(byFamily.keys()).filter(k => !(k in familyTitles))];
+    for (const fam of orderedFams) {
+      const items = byFamily.get(fam);
+      if (!items?.length) continue;
+      const group = node("optgroup");
+      group.label = familyTitles[fam] || `Familia · ${fam}`;
+      for (const {cli, model} of items) {
+        const name = `${cli.id}:${model.id}${model.reserva ? " · Reserva Élite" : ""}`;
         group.append(new Option(name, cli.id + ":" + model.id));
       }
-      if (group.children.length) select.append(group);
+      select.append(group);
     }
     select.value = preferred;
     if (select.selectedIndex < 0) select.value = preferred = "";
@@ -1723,7 +1783,7 @@ async function send(path, body, seguimiento = false) {
   if (submitting) return;
   const activeRoute = routeId;
   submitting = true;
-  const controls = ["resume", "retry", "edit", "send", "message", "preferencia", "modoSelect", "carrilSelect", "finopsModoTask", "chatSend", "chatMessage", "universalFiles", "projectFiles"];
+  const controls = ["resume", "retry", "edit", "send", "message", "preferencia", "modoSelect", "carrilSelect", "finopsModoTask", "perfilMcpSelect", "auditoriaProfundaCheck", "chatSend", "chatMessage", "universalFiles", "projectFiles"];
   for (const id of controls) if ($(id)) $(id).disabled = true;
   $("form").setAttribute("aria-busy", "true");
   $("formError").hidden = true;
@@ -1742,6 +1802,8 @@ async function send(path, body, seguimiento = false) {
       $("modoSelect").value = "auto";
       $("carrilSelect").value = "auto";
       $("finopsModoTask").value = "";
+      $("perfilMcpSelect").value = "P0";
+      $("auditoriaProfundaCheck").checked = false;
       clearAllAttachments();
     }
     if (seguimiento) $("chatMessage").value = "";
@@ -1781,6 +1843,8 @@ $("form").onsubmit = event => {
   const modo = $("modoSelect").value;
   const carril = $("carrilSelect").value;
   const modoFinops = $("finopsModoTask").value;
+  const perfilMcp = $("perfilMcpSelect").value || "P0";
+  const auditoriaProfunda = Boolean($("auditoriaProfundaCheck").checked);
   const preferencia = modo === "imagen" ? "" : $("preferencia").value;
 
   if (stagedFiles.length > 0 || carril !== "auto") {
@@ -1789,6 +1853,8 @@ $("form").onsubmit = event => {
     fd.append("preferencia", preferencia);
     fd.append("modo", modo);
     fd.append("carril", carril);
+    fd.append("perfil_mcp", perfilMcp);
+    fd.append("auditoria_profunda", auditoriaProfunda ? "1" : "0");
     if (modoFinops) fd.append("modo_finops", modoFinops);
     fd.append("rutas_relativas", JSON.stringify(stagedFiles.map(x => x.relPath)));
     for (const item of stagedFiles) {
@@ -1796,7 +1862,7 @@ $("form").onsubmit = event => {
     }
     send("tareas/universal", fd);
   } else {
-    send("tareas", {mensaje, modo, preferencia, modo_finops: modoFinops, archivos: []});
+    send("tareas", {mensaje, modo, preferencia, modo_finops: modoFinops, perfil_mcp: perfilMcp, auditoria_profunda: auditoriaProfunda, archivos: []});
   }
 };
 

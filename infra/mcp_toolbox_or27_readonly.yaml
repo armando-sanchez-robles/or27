@@ -1,0 +1,71 @@
+# Google Cloud MCP Toolbox for Databases (googleapis/mcp-toolbox) · Configuración de Solo Lectura OR27 (Perfil P3)
+# Autenticación: 100% IAM / Application Default Credentials efímeras (cero contraseñas ni llaves estáticas en YAML).
+# Seguridad: Consultas parametrizadas estrictamente SELECT con tope duro maximumBytesBilled <= 50 MiB en BigQuery.
+
+sources:
+  or27_bigquery_finops:
+    kind: bigquery
+    project: or27-lab-2026
+    location: us-central1
+    maximumBytesBilled: 52428800 # Tope duro de 50 MiB por consulta ($0 dentro de 1 TiB/mes Always Free)
+
+  or27_cloudsql_pg:
+    kind: cloud-sql-postgres
+    project: or27-lab-2026
+    region: us-central1
+    instance: or27-pg-central
+    database: or27
+    ipType: PUBLIC
+    useIAMAuth: true
+
+tools:
+  finops_resumen_focus_mensual:
+    kind: bigquery-sql
+    source: or27_bigquery_finops
+    description: "Consulta agregada de solo lectura sobre la vista FinOps FOCUS 1.1 particionada por fecha."
+    statement: >-
+      SELECT
+        DATE(ChargePeriodStart) AS fecha_utc,
+        ServiceName AS servicio,
+        ROUND(SUM(BilledCost), 6) AS billed_cost_usd,
+        ROUND(SUM(EffectiveCost), 6) AS effective_cost_usd
+      FROM `or27-lab-2026.or27_finops.v_focus_1_1`
+      WHERE ChargePeriodStart >= TIMESTAMP(@desde_iso)
+        AND ChargePeriodStart < TIMESTAMP(@hasta_iso)
+      GROUP BY fecha_utc, servicio
+      ORDER BY fecha_utc DESC
+      LIMIT 100
+    parameters:
+      - name: desde_iso
+        type: string
+        description: "Timestamp ISO-8601 UTC de inicio de ventana"
+      - name: hasta_iso
+        type: string
+        description: "Timestamp ISO-8601 UTC de fin de ventana"
+
+  orquestador_metricas_modelos_pg:
+    kind: postgres-sql
+    source: or27_cloudsql_pg
+    description: "Diagnóstico de solo lectura de costos, tokens y familias en Cloud SQL PostgreSQL."
+    statement: >-
+      SELECT
+        provider,
+        familia,
+        COUNT(*) AS llamadas,
+        COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens), 0) AS total_tokens,
+        ROUND(COALESCE(SUM(api_equivalente_usd), 0)::numeric, 6) AS api_equivalente_usd,
+        ROUND(COALESCE(SUM(desembolso_neto_usd), 0)::numeric, 6) AS desembolso_neto_usd
+      FROM orquestador.cost_ledger
+      WHERE tenant_id = $1
+      GROUP BY provider, familia
+      ORDER BY api_equivalente_usd DESC
+      LIMIT 50
+    parameters:
+      - name: tenant_id
+        type: string
+        description: "Identificador del proyecto o centro de costos"
+
+toolsets:
+  or27_p3_arquitectura_readonly:
+    - finops_resumen_focus_mensual
+    - orquestador_metricas_modelos_pg

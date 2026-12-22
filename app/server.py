@@ -25,6 +25,7 @@ from . import (
     auditoria_cloud_codigo,
     audio,
     cola,
+    compuertas,
     cumplimiento,
     ejecucion,
     estado as db,
@@ -38,7 +39,9 @@ from . import (
     gobierno_claves,
     imagen,
     memoria,
+    mistral_ocr,
     observabilidad,
+    perfiles_mcp,
     resiliencia,
     turnos,
     verificacion_seguridad_codigo,
@@ -456,10 +459,22 @@ def _aplicar_cuota_rpm_tpm(vk: dict | None, mensaje: str) -> dict:
     return ver
 
 
-def _vincular_clave_virtual_a_tarea(tid: str, vk: dict | None, *, modo_finops: str = "", presupuesto_max_usd: float | None = None) -> None:
-    if not vk and not modo_finops and presupuesto_max_usd is None:
+def _vincular_clave_virtual_a_tarea(
+    tid: str,
+    vk: dict | None,
+    *,
+    modo_finops: str = "",
+    presupuesto_max_usd: float | None = None,
+    perfil_mcp: str = "P0",
+    auditoria_profunda: bool = False,
+) -> None:
+    if not vk and not modo_finops and presupuesto_max_usd is None and perfil_mcp == "P0" and not auditoria_profunda:
         return
     t_creada = db.obtener(tid)
+    if perfil_mcp and perfil_mcp in perfiles_mcp.PERFILES_MCP_VALIDOS:
+        t_creada["flujo"]["perfil_mcp"] = perfil_mcp
+    if auditoria_profunda:
+        t_creada["flujo"]["auditoria_profunda"] = True
     if vk:
         t_creada["flujo"]["tenant_id"] = vk["tenant_id"]
         t_creada["flujo"]["virtual_key_id"] = vk["id"]
@@ -614,6 +629,8 @@ def crear(request: Request, body: Solicitud):
         raise HTTPException(400, "Adjunta un archivo en el modo Audio.")
     if archivos and modo != "texto":
         raise HTTPException(400, "Los proyectos de archivos usan el modo Texto.")
+    if body.perfil_mcp == "P1" and compuertas.evaluar_g0(mensaje)["contiene_sensibles"]:
+        raise HTTPException(400, "El perfil P1 (búsqueda externa) se bloquea automáticamente cuando la solicitud contiene PII o datos sensibles.")
     tid = db.crear(
         mensaje,
         modo=modo,
@@ -625,6 +642,8 @@ def crear(request: Request, body: Solicitud):
         vk,
         modo_finops=body.modo_finops,
         presupuesto_max_usd=body.presupuesto_max_usd,
+        perfil_mcp=body.perfil_mcp,
+        auditoria_profunda=body.auditoria_profunda,
     )
     return encolar(tid)
 
@@ -669,6 +688,8 @@ def crear_universal(
     modo: str = Form("auto"),
     carril: str = Form("auto"),
     modo_finops: str = Form(""),
+    perfil_mcp: str = Form("P0"),
+    auditoria_profunda: str = Form("0"),
     rutas_relativas: str = Form("[]"),
     archivos: list[UploadFile] = File(default=[]),
 ):
@@ -676,8 +697,12 @@ def crear_universal(
     vk = _resolver_contexto_clave_virtual(request, preferencia_modelo=preferencia)
     _aplicar_cuota_rpm_tpm(vk, mensaje)
     mensaje = validar_solicitud(mensaje, preferencia)
-    if modo not in ("auto", "texto", "imagen", "audio", "ejecutar"):
+    if modo not in ("auto", "texto", "imagen", "audio", "ejecutar", "multimedia"):
         raise HTTPException(400, "Modo de ejecución inválido.")
+    if perfil_mcp not in perfiles_mcp.PERFILES_MCP_VALIDOS:
+        raise HTTPException(400, "Perfil MCP inválido.")
+    if perfil_mcp == "P1" and compuertas.evaluar_g0(mensaje)["contiene_sensibles"]:
+        raise HTTPException(400, "El perfil P1 está bloqueado cuando la solicitud contiene PII o datos sensibles.")
     if carril not in ("auto", "cloud_run_job", "vertex_sandbox", "colab_mcp"):
         raise HTTPException(400, "Carril Cloud inválido.")
     if modo_finops and modo_finops not in finops.MODOS_FINOPS_VALIDOS:
@@ -742,7 +767,9 @@ def crear_universal(
         solo_imagenes = bool(adjuntos_binarios) and not archivos_texto and all(
             Path(r).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} for r, _ in adjuntos_binarios
         )
-        if solo_imagenes and detectar(mensaje, todas_rutas) == "imagen":
+        if solo_imagenes and detectar(mensaje, todas_rutas) == "multimedia":
+            modo_efectivo = "multimedia"
+        elif solo_imagenes and detectar(mensaje, todas_rutas) == "imagen":
             modo_efectivo = "imagen"
         elif archivos_texto or adjuntos_binarios:
             modo_efectivo = "texto"
@@ -764,7 +791,13 @@ def crear_universal(
         if carril != "auto":
             t_creada["flujo"]["carril_preferido"] = carril
         db.actualizar(t_creada)
-    _vincular_clave_virtual_a_tarea(tid, vk, modo_finops=modo_finops)
+    _vincular_clave_virtual_a_tarea(
+        tid,
+        vk,
+        modo_finops=modo_finops,
+        perfil_mcp=perfil_mcp,
+        auditoria_profunda=auditoria_profunda.strip() in ("1", "true", "True"),
+    )
     return encolar(tid)
 
 
