@@ -21,7 +21,7 @@
         "id": "haiku",
         "canonico": "claude-haiku-5-5",
         "familia": "claude",
-        "estado": "Esquema verificado",
+        "estado": "Esquema verificado (Claude Max max_5x >= 2.1.354)",
         "esquema": true,
         "contexto": 1000000,
         "salida": 128000,
@@ -29,18 +29,18 @@
           "texto"
         ],
         "prioridad": {
-          "texto": 1,
-          "codigo": 4,
-          "plan": 3,
-          "revision": 4,
-          "complejo": 5
+          "texto": 4,
+          "codigo": 10,
+          "plan": 10,
+          "revision": 11,
+          "complejo": 12
         }
       },
       {
         "id": "sonnet",
-        "canonico": "claude-sonnet-5-5",
+        "canonico": "claude-sonnet-5-6",
         "familia": "claude",
-        "estado": "Esquema verificado",
+        "estado": "Esquema verificado en vivo (Claude Sonnet 5.6 · Claude Max max_5x)",
         "esquema": true,
         "contexto": 1000000,
         "salida": 128000,
@@ -48,18 +48,18 @@
           "texto"
         ],
         "prioridad": {
-          "plan": 1,
+          "plan": 4,
           "revision": 1,
           "complejo": 1,
-          "codigo": 3,
-          "texto": 5
+          "codigo": 6,
+          "texto": 8
         }
       },
       {
         "id": "opus",
-        "canonico": "claude-opus-5-5",
+        "canonico": "claude-opus-5-6",
         "familia": "claude",
-        "estado": "Esquema verificado",
+        "estado": "Esquema verificado en vivo (Reserva Élite · Claude Opus 5.6)",
         "esquema": true,
         "contexto": 1000000,
         "salida": 128000,
@@ -72,7 +72,7 @@
         "id": "fable",
         "canonico": "claude-fable-5-2",
         "familia": "claude",
-        "estado": "Esquema verificado",
+        "estado": "Esquema verificado en vivo (Árbitro Supremo · Claude Fable 5.2)",
         "esquema": true,
         "contexto": 1000000,
         "salida": 128000,
@@ -107,7 +107,7 @@
         "id": "qwen3.8-max",
         "perfil": 1,
         "familia": "qwen",
-        "estado": "Esquema verificado",
+        "estado": "Esquema verificado en vivo (Qwen Code >= 0.30.8 con structured_output)",
         "esquema": true,
         "contexto": 1000000,
         "modalidades": [
@@ -117,14 +117,14 @@
         ],
         "esfuerzo": "low, medium, xhigh (predeterminado)",
         "prioridad": {
-          "complejo": 4
+          "complejo": 11
         }
       },
       {
         "id": "qwen4-max",
         "perfil": 1,
         "familia": "qwen",
-        "estado": "Esquema verificado",
+        "estado": "Esquema verificado en vivo (2.4T MoE · 1M ctx · Qwen Code >= 0.30.8)",
         "esquema": true,
         "contexto": 1000000,
         "modalidades": [
@@ -134,18 +134,18 @@
         ],
         "esfuerzo": "low, high (predeterminado), xhigh",
         "prioridad": {
-          "plan": 2,
-          "codigo": 2,
-          "revision": 2,
-          "complejo": 2
+          "plan": 5,
+          "texto": 2,
+          "revision": 4,
+          "complejo": 6
         }
       },
       {
         "id": "qwen3.7-plus",
         "perfil": 1,
         "familia": "qwen",
-        "estado": "Alias ambiguo",
-        "esquema": false,
+        "estado": "Esquema verificado en perfil Token Plan Global (1M ctx)",
+        "esquema": true,
         "contexto": 1000000,
         "modalidades": [
           "texto",
@@ -159,7 +159,7 @@
         "id": "qwen3.8-flash",
         "perfil": 1,
         "familia": "qwen",
-        "estado": "Esquema verificado",
+        "estado": "Esquema verificado en vivo (1M ctx económico)",
         "esquema": true,
         "contexto": 1000000,
         "modalidades": [
@@ -169,15 +169,15 @@
         ],
         "esfuerzo": "low, medium, xhigh (predeterminado)",
         "prioridad": {
-          "texto": 2,
-          "codigo": 5
+          "texto": 9,
+          "codigo": 11
         }
       },
       {
         "id": "deepseek-v4-pro-0813",
         "perfil": 1,
         "familia": "deepseek",
-        "estado": "Esquema verificado",
+        "estado": "Esquema verificado en vivo (1.6T MoE · SWE-bench ~96.4% · 1M ctx)",
         "esquema": true,
         "contexto": 1000000,
         "modalidades": [
@@ -185,15 +185,16 @@
         ],
         "esfuerzo": "low, high (predeterminado), max",
         "prioridad": {
-          "complejo": 3,
-          "revision": 3
+          "codigo": 2,
+          "complejo": 5,
+          "revision": 6
         }
       },
       {
         "id": "deepseek-v4.1-flash",
         "perfil": 1,
         "familia": "deepseek",
-        "estado": "Esquema verificado",
+        "estado": "Esquema verificado en vivo (Titular Anillo 1 DeepSeek-Flash · 1M ctx)",
         "esquema": true,
         "contexto": 1000000,
         "modalidades": [
@@ -202,16 +203,16 @@
         ],
         "esfuerzo": "low, high (predeterminado), max",
         "prioridad": {
-          "codigo": 1,
-          "texto": 3,
-          "revision": 5
+          "codigo": 10,
+          "texto": 10,
+          "revision": 12
         }
       },
       {
         "id": "glm-5.3",
         "perfil": 1,
         "familia": "glm",
-        "estado": "Esquema verificado",
+        "estado": "Esquema verificado en vivo (Anillo 2 Failover GLM en QwenCloud · 1M ctx)",
         "esquema": true,
         "contexto": 1000000,
         "modalidades": [
@@ -219,9 +220,9 @@
         ],
         "esfuerzo": "pensamiento activado",
         "prioridad": {
-          "codigo": 6,
-          "texto": 4,
-          "revision": 6
+          "codigo": 13,
+          "texto": 11,
+          "revision": 13
         }
       },
       {

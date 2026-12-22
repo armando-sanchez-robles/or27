@@ -393,14 +393,39 @@
     "limites": "--pure quita plugins externos. Las herramientas internas y permisos requieren verificación aparte. Catálogo del proveedor sin consultar.",
     "modelos": [
       {
-        "id": "zai-coding-plan/glm-5.2",
+        "id": "zai-coding-plan/glm-5.4",
         "estado": "configurado",
-        "notas": "Principal"
+        "notas": "Loop Transformer 1M ctx / 128k out multimodal (texto+imagen+video+PDF)"
       },
       {
-        "id": "zai-coding-plan/glm-4.7",
+        "id": "zai-coding-plan/glm-5.3",
         "estado": "configurado",
-        "notas": "Modelo pequeño"
+        "notas": "1M ctx / 128k out con caché automática"
+      },
+      {
+        "id": "zai-coding-plan/glm-5.3-flash",
+        "estado": "configurado",
+        "notas": "1M ctx / 128k out multimodal rápido"
+      },
+      {
+        "id": "minimax/MiniMax-M4",
+        "estado": "configurado",
+        "notas": "2.74T MoE 1M ctx / 256k out sin límite de 5 horas (M Plan Explore)"
+      },
+      {
+        "id": "minimax/DeepSeek-Flash",
+        "estado": "configurado",
+        "notas": "DeepSeek V4.1 Flash 1M ctx / 384k out sin límite de 5 horas (Anillo 2)"
+      },
+      {
+        "id": "minimax/MiniMax-M3.1-Flash",
+        "estado": "configurado",
+        "notas": "1M ctx / 512k out continuo"
+      },
+      {
+        "id": "minimax/MiniMax-M3",
+        "estado": "configurado",
+        "notas": "Reserva verificada M Plan Explore"
       }
     ],
     "prueba": "Paquete npm opencode-ai, run --help y selección local. Sin inferencia."

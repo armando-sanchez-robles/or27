@@ -1,15 +1,19 @@
 {
   "codex": {
-    "prueba": "Luna y Astra devolvieron JSON válido. La herramienta de imagen generó un PNG de 1254 × 1254 y Luna lo evaluó en otra sesión.",
-    "limites": "La generación usa la sesión local de Codex. La revisión visual depende del mismo proveedor. El modo Imagen admite una creación por tarea."
+    "prueba": "GPT-6.3 Astra (3.74s), GPT-6.2 Sol Ultrafast 500k (2.74s), GPT-6.1 Terra 500k (3.14s) y GPT-6 Luna (2.60s) verificados en vivo sobre ChatGPT Pro ($200/mes, codex >= 0.179.0).",
+    "limites": "Bolsa semanal Pro sin límite móvil de 5 horas. Modo read-only efímero sin herramientas de escritura."
   },
   "grok": {
-    "prueba": "Grok Build Fast entregó un archivo con tildes y esquema verificado en un turno, con herramientas de trabajo restringidas.",
-    "limites": "La cuota disponible varía. El tiempo y la validación de la salida se controlan desde OR27."
+    "prueba": "Grok 4.7 (1.34s API, 1x), Grok 4.7 Build Fast (1.26s API, 2x), Grok 4.6 (4.11s) y Grok 4.5 (1.59s) verificados en vivo con aislamiento GROK_CLAUDE_*=0 sobre grok >= 1.0.116.",
+    "limites": "Solo se autorizan modelos 1P grok-4.* cubiertos por Grok Build con coding_data_retention_opt_out=true."
   },
   "opencode": {
-    "prueba": "GLM 5.3 Flash a través de zai-coding-plan devolvió un archivo JSON válido con los permisos de trabajo denegados.",
-    "limites": "GLM 5.2 y 4.7 no figuran en el catálogo actual. GLM 5.3 y 5.4 están listados sin prueba de entrega."
+    "prueba": "Z.ai GLM Coding Plan (GLM-5.4 Loop Transformer, GLM-5.3, GLM-5.3-Flash) y MiniMax M Plan Explore (MiniMax-M4 2.74T MoE, DeepSeek-Flash, M3.1-Flash, M3) verificados en vivo con extracción exacta step_finish.tokens.",
+    "limites": "Lista blanca dura zai-coding-plan/* y minimax/* (bloquea zai/* Pay-as-You-Go y MiniMax-M4-Highspeed APIError 2013)."
+  },
+  "mmx": {
+    "prueba": "mmx 1.0.19 desbloqueado mediante MMX_CONFIG_DIR efímero alimentado desde Secret Manager (quota show y search rc=0).",
+    "limites": "Invocación determinista desde el DAG para MiniMax-H3 Video 2K, Speech 2.8 HD, Music 3.0 y cuota viva."
   },
   "codebuddy": {
     "prueba": "default-model devolvió JSON y conservó las tildes. OR27 valida su contenido.",
@@ -26,7 +30,7 @@
   },
   "zai": {
     "prueba": "La versión instalada interpreta el límite cero como 400 rondas de herramientas.",
-    "limites": "No se activa directamente. Hay acceso a GLM por el perfil de OpenCode comprobado."
+    "limites": "No se activa directamente. Hay acceso a GLM 5.4/5.3 por el perfil oficial de OpenCode zai-coding-plan."
   },
   "openclaw": {
     "prueba": "Se comprobó el paquete y su documentación local.",

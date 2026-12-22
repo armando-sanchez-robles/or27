@@ -18,7 +18,10 @@
     "modelos": [
       {
         "id": "kimi-code/kimi-for-coding",
-        "estado": "Respuesta previa a HOLA",
+        "familia": "kimi",
+        "formato": "json_validado",
+        "prioridad": {},
+        "estado": "JSON verificado en vivo vía kimi acp (K2.8 Preview · 1.05M ctx)",
         "contexto": 1048576,
         "esfuerzo": [
           "low",
@@ -30,11 +33,14 @@
           "imagen de entrada",
           "video de entrada"
         ],
-        "notas": "K2.8 Preview. Por defecto max."
+        "notas": "K2.8 Preview en reserva seleccionable. Transporte ACP por stdin."
       },
       {
         "id": "kimi-code/kimi-for-coding-highspeed",
-        "estado": "Respuesta previa a HOLA",
+        "familia": "kimi",
+        "formato": "json_validado",
+        "prioridad": {},
+        "estado": "Disponible en suscripción Kimi Allegro (256k ctx)",
         "contexto": 262144,
         "esfuerzo": [],
         "modalidades": [
@@ -42,43 +48,19 @@
           "imagen de entrada",
           "video de entrada"
         ],
-        "notas": "K2.7 Code Highspeed. Esfuerzos seleccionables no especificados."
-      },
-      {
-        "id": "kimi-code/k3",
-        "estado": "Respuesta previa a HOLA",
-        "contexto": 1048576,
-        "esfuerzo": [
-          "low",
-          "high",
-          "max"
-        ],
-        "modalidades": [
-          "texto",
-          "imagen de entrada",
-          "video de entrada"
-        ],
-        "notas": "Retiro anunciado para el 18 de diciembre. Por defecto max."
-      },
-      {
-        "id": "kimi-code/k3-256k",
-        "estado": "Respuesta previa a HOLA",
-        "contexto": 262144,
-        "esfuerzo": [
-          "low",
-          "high",
-          "max"
-        ],
-        "modalidades": [
-          "texto",
-          "imagen de entrada",
-          "video de entrada"
-        ],
-        "notas": "Retiro anunciado para el 18 de diciembre. Por defecto max."
+        "notas": "K2.7 Code Highspeed en reserva seleccionable."
       },
       {
         "id": "kimi-code/k3.1-pro",
-        "estado": "JSON comprobado sin herramientas",
+        "familia": "kimi",
+        "formato": "json_validado",
+        "prioridad": {
+          "plan": 9,
+          "codigo": 9,
+          "complejo": 8,
+          "revision": 10
+        },
+        "estado": "JSON verificado en vivo vía kimi acp sin límite argv (2.8T MoE · 1.05M ctx · 1×)",
         "contexto": 1048576,
         "esfuerzo": [
           "low",
@@ -90,11 +72,14 @@
           "imagen de entrada",
           "video de entrada"
         ],
-        "notas": "Modelo seleccionado. Por defecto high en el catálogo. Configuración global max."
+        "notas": "Titular 1× de Kimi Allegro por stdin ACP."
       },
       {
         "id": "kimi-code/k3.1-pro-highspeed",
-        "estado": "Respuesta previa a HOLA",
+        "familia": "kimi",
+        "formato": "json_validado",
+        "prioridad": {},
+        "estado": "JSON verificado en vivo en 7.48 s (Titular Carril web_3d_interactiva · 1.05M ctx · 2×)",
         "contexto": 1048576,
         "esfuerzo": [
           "low",
@@ -106,7 +91,7 @@
           "imagen de entrada",
           "video de entrada"
         ],
-        "notas": "Consumo 2× según el catálogo. Por defecto high."
+        "notas": "Titular del carril 3D Web (Three.js/WebGL). Protegido de gasto ordinario 2×."
       }
     ],
     "prueba": "En perfil temporal sin herramientas, kimi-code/k3.1-pro superó 55 s en el primer intento. El segundo terminó en 61.89 s con código 0 y contenido JSON válido en el mensaje del asistente. -p requiere argumento y -p - trató el guion como texto literal."
@@ -131,7 +116,15 @@
     "modelos": [
       {
         "id": "mistral-large-4-0",
-        "estado": "Respuesta previa a HOLA",
+        "familia": "mistral",
+        "formato": "json_validado",
+        "prioridad": {
+          "texto": 1,
+          "revision": 5,
+          "plan": 6,
+          "complejo": 9
+        },
+        "estado": "JSON verificado en vivo con export.json (10ma Familia Soberana Europea · 1.05M ctx)",
         "contexto": 1048576,
         "esfuerzo": [
           "low",
@@ -142,11 +135,57 @@
           "texto",
           "visión declarada"
         ],
-        "notas": "Recomendado en el catálogo. Alias mistral-large-4."
+        "notas": "Titular multilingüe europeo ES/FR/EN (1.05M ctx). Alias mistral-large-4."
+      },
+      {
+        "id": "mistral-5-0-flash",
+        "familia": "mistral",
+        "formato": "json_validado",
+        "prioridad": {
+          "codigo": 7,
+          "texto": 12
+        },
+        "estado": "JSON verificado en vivo en ~3.2s netos con caché automática (1.05M ctx)",
+        "contexto": 1048576,
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "modalidades": [
+          "texto",
+          "visión declarada"
+        ],
+        "notas": "Mistral 5.0 Flash de 1.05M tokens con visión y caché de entrada."
+      },
+      {
+        "id": "mistral-5-0-nano",
+        "familia": "mistral",
+        "formato": "json_validado",
+        "prioridad": {},
+        "estado": "JSON verificado en vivo en ~2.6s netos (Perfil económico europeo · 1.05M ctx)",
+        "contexto": 1048576,
+        "esfuerzo": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "modalidades": [
+          "texto",
+          "visión declarada"
+        ],
+        "notas": "Perfil económico europeo de 1.05M tokens en reserva seleccionable."
       },
       {
         "id": "zai-glm-5-3",
-        "estado": "Respuesta previa a HOLA",
+        "familia": "glm",
+        "formato": "json_validado",
+        "prioridad": {
+          "codigo": 15,
+          "complejo": 14,
+          "revision": 15
+        },
+        "estado": "JSON verificado en vivo (Anillo 3 Failover Europeo GLM en Mistral · 1.05M ctx)",
         "contexto": 1048576,
         "esfuerzo": [
           "low",
@@ -156,20 +195,20 @@
         "modalidades": [
           "texto"
         ],
-        "notas": "Alias glm-5-3, zai-glm-5 y zai-glm-latest."
+        "notas": "Tercer anillo geográfico europeo para la familia GLM."
       },
       {
         "id": "zai-glm-5-3-flash",
         "familia": "glm",
         "formato": "json_validado",
         "prioridad": {
-          "plan": 4,
-          "texto": 6,
-          "codigo": 7,
-          "revision": 7,
-          "complejo": 6
+          "plan": 12,
+          "texto": 14,
+          "codigo": 16,
+          "revision": 16,
+          "complejo": 15
         },
-        "estado": "JSON con tildes comprobado sin herramientas",
+        "estado": "JSON con tildes comprobado sin herramientas (Anillo 3 Europeo GLM Flash)",
         "contexto": 1048576,
         "esfuerzo": [
           "low",
@@ -184,7 +223,14 @@
       },
       {
         "id": "deepseek-v4-1-flash-1017",
-        "estado": "Respuesta previa a HOLA",
+        "familia": "deepseek",
+        "formato": "json_validado",
+        "prioridad": {
+          "codigo": 14,
+          "texto": 13,
+          "revision": 14
+        },
+        "estado": "JSON verificado en vivo (Anillo 3 Failover Europeo DeepSeek en Mistral · 1.05M ctx)",
         "contexto": 1048576,
         "esfuerzo": [
           "none",
@@ -196,7 +242,7 @@
           "texto",
           "visión declarada"
         ],
-        "notas": "Versión 1017 alojada por Mistral."
+        "notas": "Tercer anillo geográfico europeo para la familia DeepSeek."
       },
       {
         "id": "mistral-medium-latest",

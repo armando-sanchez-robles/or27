@@ -34,7 +34,7 @@ def candidatos(
     for r in RUTAS.values():
         if not r.binario or r.clave in descartados or r.clave in autores:
             continue
-        if not permitir_cli_argv and r.cli in proveedores.CLIS_ARGV_PROMPT:
+        if not permitir_cli_argv and proveedores.ruta_usa_argv_prompt(r):
             continue
         if strict_region_residency and not cumplimiento.ruta_cumple_residencia_regional(r, strict_region_residency):
             continue
@@ -115,14 +115,15 @@ class Selector:
         for _ in range(3):
             if cola.cancelacion_solicitada(self.tarea["id"]):
                 raise cola.TrabajoCancelado("Ejecución cancelada por solicitud del usuario.")
-            opciones = [p for p in opciones if p[1].cli not in self.inactivos]
+            opciones = [p for p in opciones if proveedores.suscripcion_id_ruta(p[1]) not in self.inactivos]
             if not opciones:
                 break
             indice_sano = next(
                 (
                     i
                     for i, p in enumerate(opciones)
-                    if p[1].cli != ultimo and resiliencia.CIRCUITOS.permite_ejecucion(p[1].clave)[0]
+                    if proveedores.suscripcion_id_ruta(p[1]) != ultimo
+                    and resiliencia.CIRCUITOS.permite_ejecucion(p[1].clave)[0]
                 ),
                 None,
             )
@@ -131,7 +132,11 @@ class Selector:
                     (i for i, p in enumerate(opciones) if resiliencia.CIRCUITOS.permite_ejecucion(p[1].clave)[0]),
                     None,
                 )
-            indice = indice_sano if indice_sano is not None else next((i for i, p in enumerate(opciones) if p[1].cli != ultimo), 0)
+            indice = (
+                indice_sano
+                if indice_sano is not None
+                else next((i for i, p in enumerate(opciones) if proveedores.suscripcion_id_ruta(p[1]) != ultimo), 0)
+            )
             _, ruta, motivo = opciones.pop(indice)
             if rol == "complejo":
                 ruta = replace(ruta, complejo=True)
@@ -252,10 +257,10 @@ class Selector:
                 return salida, ruta.clave, evento
             if resiliencia.es_error_transitorio_proveedor(error.codigo, str(error)):
                 resiliencia.CIRCUITOS.registrar_fallo(ruta.clave, es_transitorio=True)
-            ultimo = ruta.cli
+            ultimo = proveedores.suscripcion_id_ruta(ruta)
             errores.append(f"{ruta.clave} ({error.codigo})")
             if error.codigo in ("inicio", "sesion", "cuota"):
-                self.inactivos.add(ruta.cli)
+                self.inactivos.add(proveedores.suscripcion_id_ruta(ruta))
             if error.codigo not in ("contrato", "formato"):
                 self.descartados.add(ruta.clave)
             if error.codigo == "contrato":

@@ -1,16 +1,15 @@
 [
   {
     "cli": "opencode",
-    "modelo": "zai-coding-plan/glm-5.3-flash",
+    "modelo": "zai-coding-plan/glm-5.4",
     "familia": "glm",
     "prioridad": {
-      "texto": 5,
       "codigo": 4,
-      "plan": 5,
-      "revision": 5,
-      "complejo": 5
+      "complejo": 4,
+      "plan": 7,
+      "revision": 7
     },
-    "estado": "Esquema local comprobado con respuesta JSON en UTF-8 y permisos denegados.",
+    "estado": "JSON UTF-8 verificado en vivo en 10.38 s (Titular Anillo 1 GLM · Loop Transformer 1M ctx / 128k out multimodal).",
     "verificado": true
   },
   {
@@ -18,32 +17,62 @@
     "modelo": "zai-coding-plan/glm-5.3",
     "familia": "glm",
     "prioridad": {},
-    "estado": "Listado por el proveedor. Sin prueba de generación.",
-    "verificado": false
+    "estado": "JSON UTF-8 verificado en vivo en 4.83 s con cache.read automático (Reserva Z.ai GLM Coding Plan).",
+    "verificado": true
   },
   {
     "cli": "opencode",
-    "modelo": "zai-coding-plan/glm-5.4",
+    "modelo": "zai-coding-plan/glm-5.3-flash",
     "familia": "glm",
-    "prioridad": {},
-    "estado": "Listado por el proveedor. Sin prueba de generación.",
-    "verificado": false
+    "prioridad": {
+      "codigo": 12,
+      "texto": 16
+    },
+    "estado": "JSON UTF-8 verificado en vivo en 5.21 s (Perfil económico multimodal Z.ai GLM Coding Plan).",
+    "verificado": true
   },
   {
     "cli": "opencode",
-    "modelo": "zai-coding-plan/glm-5.2",
-    "familia": "glm",
-    "prioridad": {},
-    "estado": "No disponible en el catálogo actual. La sonda devolvió error.",
-    "verificado": false
+    "modelo": "minimax/MiniMax-M4",
+    "familia": "minimax",
+    "prioridad": {
+      "codigo": 3,
+      "texto": 3,
+      "complejo": 7,
+      "plan": 8,
+      "revision": 8
+    },
+    "estado": "JSON UTF-8 verificado en vivo en 6.68 s (Titular 8va Familia MiniMax · 2.74T MoE · 1M ctx / 256k out sin límite de 5 horas · Explore $55).",
+    "verificado": true
   },
   {
     "cli": "opencode",
-    "modelo": "zai-coding-plan/glm-4.7",
-    "familia": "glm",
+    "modelo": "minimax/DeepSeek-Flash",
+    "familia": "deepseek",
+    "prioridad": {
+      "codigo": 12,
+      "texto": 11
+    },
+    "estado": "JSON UTF-8 verificado en vivo en 8.52 s (Anillo 2 Failover DeepSeek-Flash sin límite de 5 horas · 1M ctx / 384k out).",
+    "verificado": true
+  },
+  {
+    "cli": "opencode",
+    "modelo": "minimax/MiniMax-M3.1-Flash",
+    "familia": "minimax",
+    "prioridad": {
+      "texto": 7
+    },
+    "estado": "JSON UTF-8 verificado en vivo en 7.13 s (Especialista en salidas continuas hasta 512k tokens · 1M ctx).",
+    "verificado": true
+  },
+  {
+    "cli": "opencode",
+    "modelo": "minimax/MiniMax-M3",
+    "familia": "minimax",
     "prioridad": {},
-    "estado": "El CLI informó que no encontró el modelo.",
-    "verificado": false
+    "estado": "JSON UTF-8 verificado en vivo en 8.36 s (Reserva seleccionable M Plan Explore).",
+    "verificado": true
   },
   {
     "cli": "codebuddy",

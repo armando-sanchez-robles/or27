@@ -8,11 +8,40 @@ import tempfile
 from pathlib import Path
 
 IDS = {"opencode", "copilot", "codebuddy", "muse", "zai", "openclaw"}
+PREFIJOS_OPENCODE_PLANOS = ("zai-coding-plan/", "minimax/")
+MODELOS_OPENCODE_BLOQUEADOS = frozenset({"minimax/MiniMax-M4-Highspeed"})
+_SEMVER_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)(?:[-+][A-Za-z0-9._-]+)?")
 PAQUETES = {
     "opencode": ("opencode-ai", "bin/opencode.exe"),
     "copilot": ("@github/copilot", "node_modules/@github/copilot-win32-x64/copilot.exe"),
     "codebuddy": ("@tencent-ai/codebuddy-code", "bin/codebuddy"),
 }
+
+
+def _semver_compatible(esperada: str, actual: str) -> bool:
+    if not esperada:
+        return True
+    if esperada == actual:
+        return True
+    m_e = _SEMVER_RE.fullmatch(esperada.strip())
+    m_a = _SEMVER_RE.fullmatch((actual or "").strip())
+    if not (m_e and m_a):
+        return False
+    t_e = (int(m_e.group(1)), int(m_e.group(2)), int(m_e.group(3)))
+    t_a = (int(m_a.group(1)), int(m_a.group(2)), int(m_a.group(3)))
+    return (t_a[0] == 0 and t_a >= t_e) if t_e[0] == 0 else (t_a[0] == t_e[0] and t_a >= t_e)
+
+
+def validar_modelo_opencode_plano(modelo: str) -> None:
+    """Garantiza que OpenCode solo invoque rutas cubiertas por suscripción plana (bloquea zai/* PAYG y M4-Highspeed)."""
+    from .proveedores import Fallo
+
+    cand = (modelo or "").strip()
+    if cand in MODELOS_OPENCODE_BLOQUEADOS or not cand.startswith(PREFIJOS_OPENCODE_PLANOS):
+        raise Fallo(
+            "perfil",
+            f"Modelo {cand!r} bloqueado en OpenCode: solo se permiten suscripciones planas zai-coding-plan/* y minimax/* Explore.",
+        )
 
 
 def comando(cli, version):
@@ -26,21 +55,30 @@ def comando(cli, version):
             if maestro:
                 return (wsl, "-d", "Ubuntu", "--exec", "/usr/bin/timeout", "120", maestro[1])
         return ()
-    if cli not in PAQUETES or not os.getenv("APPDATA"):
-        return ()
-    package, rel = PAQUETES[cli]
-    base = Path(os.environ["APPDATA"]) / "npm/node_modules" / package
-    try:
-        instalado = json.loads((base / "package.json").read_text(encoding="utf-8-sig"))
-    except (ValueError, OSError):
-        return ()
-    exe = base / rel
-    if instalado.get("version") != version or not exe.is_file():
-        return ()
-    if cli == "codebuddy":
-        node = shutil.which("node")
-        return (node, str(exe)) if node else ()
-    return (str(exe),)
+    if cli in PAQUETES and os.getenv("APPDATA"):
+        package, rel = PAQUETES[cli]
+        base = Path(os.environ["APPDATA"]) / "npm/node_modules" / package
+        try:
+            instalado = json.loads((base / "package.json").read_text(encoding="utf-8-sig"))
+            exe = base / rel
+            if _semver_compatible(version, str(instalado.get("version") or "")) and exe.is_file():
+                if cli == "codebuddy":
+                    node = shutil.which("node")
+                    return (node, str(exe)) if node else ()
+                return (str(exe),)
+        except (ValueError, OSError):
+            pass
+    exe_path = shutil.which(cli + (".exe" if os.name == "nt" else "")) or shutil.which(cli)
+    if exe_path and cli in PAQUETES:
+        try:
+            chk = subprocess.run([exe_path, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+                                 timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            ver_out = (chk.stdout + chk.stderr).decode("utf-8", "replace").strip().split()
+            if not chk.returncode and any(_semver_compatible(version, tok) for tok in ver_out):
+                return (exe_path,)
+        except (OSError, subprocess.TimeoutExpired):
+            return ()
+    return ()
 
 
 def _preparar(ruta, prompt, esquema, carpeta):
@@ -54,9 +92,14 @@ def _preparar(ruta, prompt, esquema, carpeta):
     from .seguridad_azure import entorno_modelo
     env = entorno_modelo(dict(os.environ, NO_COLOR="1", CI="1"), carpeta / "azure-sin-sesion")
     if ruta.cli == "opencode":
-        env.update(OPENCODE_CONFIG_CONTENT=json.dumps({"permission": {"*": "deny"}}),
-                   OPENCODE_DISABLE_AUTOUPDATE="1", OPENCODE_DISABLE_DEFAULT_PLUGINS="1")
-        args.extend(["run", "--pure", "--format", "json", "-m", ruta.modelo])
+        validar_modelo_opencode_plano(ruta.modelo)
+        variante = "high" if ruta.complejo else "low"
+        env.update(
+            OPENCODE_CONFIG_CONTENT=json.dumps({"permission": {"*": "deny"}, "mcp": {}}),
+            OPENCODE_DISABLE_AUTOUPDATE="1",
+            OPENCODE_DISABLE_DEFAULT_PLUGINS="1",
+        )
+        args.extend(["run", "--pure", "--format", "json", "--variant", variante, "-m", ruta.modelo])
     elif ruta.cli == "codebuddy":
         env["DISABLE_AUTOUPDATER"] = "1"
         args.extend(["-p", "--tools", "", "--strict-mcp-config", "--permission-mode", "dontAsk",
@@ -112,11 +155,28 @@ def _leer(cli, stdout):
     if any(e.get("type", "").startswith(("tool", "permission")) for e in eventos):
         raise Fallo("herramientas", "Se recibió una solicitud de herramienta inesperada.")
     if cli == "opencode":
+        from .proveedores import guardar_uso_ultima_llamada
+
         partes = [e["part"] for e in eventos if e.get("type") == "text"]
         fin = [e["part"] for e in eventos if e.get("type") == "step_finish"][-1]
         if fin.get("reason") != "stop":
             raise Fallo("formato", "OpenCode no confirmó el final de la respuesta.")
-        return "".join(p["text"] for p in partes), fin.get("cost"), None
+        toks = fin.get("tokens")
+        if isinstance(toks, dict):
+            cache_d = toks.get("cache") if isinstance(toks.get("cache"), dict) else {}
+            guardar_uso_ultima_llamada(
+                {
+                    "input_tokens": toks.get("input", 0),
+                    "output_tokens": toks.get("output", 0),
+                    "reasoning_tokens": toks.get("reasoning", 0),
+                    "cache_read_input_tokens": cache_d.get("read", 0),
+                    "cache_write_tokens": cache_d.get("write", 0),
+                }
+            )
+        texto_oc = "".join(p["text"] for p in partes).strip()
+        if texto_oc.startswith("```"):
+            texto_oc = re.sub(r"^```(?:json)?\s*|\s*```$", "", texto_oc, flags=re.I | re.S).strip()
+        return texto_oc, fin.get("cost"), None
     if cli == "copilot":
         turnos = [e["data"] for e in eventos if e.get("type") == "assistant.message"]
         if any(t.get("toolRequests") for t in turnos):
@@ -127,14 +187,14 @@ def _leer(cli, stdout):
 
 def invocar(ruta, prompt, esquema):
     from .proveedores import (
-        CLIS_ARGV_PROMPT,
         Fallo,
         diagnostico,
         ejecutar_proceso_cli,
         obtener_contexto_llamada,
+        ruta_usa_argv_prompt,
     )
 
-    if ruta.cli in CLIS_ARGV_PROMPT and not obtener_contexto_llamada().get("permitir_cli_argv", True):
+    if ruta_usa_argv_prompt(ruta) and not obtener_contexto_llamada().get("permitir_cli_argv", True):
         raise Fallo("seguridad", f"El perfil {ruta.cli} pasa prompts por argv y fue bloqueado por datos sensibles.")
     plazo = {"opencode": 180, "copilot": 150, "codebuddy": 180, "muse": 140}.get(ruta.cli)
     if not plazo:

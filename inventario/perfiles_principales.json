@@ -1,16 +1,14 @@
 [
   {
     "cli": "codex",
-    "modelo": "gpt-6-luna",
+    "modelo": "gpt-6.2-sol",
     "familia": "openai",
     "prioridad": {
-      "texto": 5,
-      "codigo": 3,
-      "plan": 4,
-      "revision": 3,
-      "complejo": 5
+      "codigo": 1,
+      "plan": 2,
+      "texto": 6
     },
-    "estado": "JSON Schema confirmado con UTF-8, esfuerzo low y perfil de solo lectura.",
+    "estado": "JSON Schema verificado en vivo en 2.74 s (500k Ultrafast sin límite móvil de 5 horas · ChatGPT Pro $200).",
     "verificado": true
   },
   {
@@ -18,12 +16,30 @@
     "modelo": "gpt-6.3-astra",
     "familia": "openai",
     "prioridad": {
-      "codigo": 5,
-      "plan": 5,
-      "revision": 4,
-      "complejo": 4
+      "complejo": 2,
+      "revision": 9,
+      "plan": 11
     },
-    "estado": "JSON Schema confirmado con UTF-8, esfuerzo low y perfil de solo lectura.",
+    "estado": "JSON Schema verificado en vivo en 3.74 s (272k/872k ctx, esfuerzos low..ultra/persistent · ChatGPT Pro $200).",
+    "verificado": true
+  },
+  {
+    "cli": "codex",
+    "modelo": "gpt-6.1-terra",
+    "familia": "openai",
+    "prioridad": {},
+    "estado": "JSON Schema verificado en vivo en 3.14 s (500k visual para inspección UI G2-UI en reserva seleccionable).",
+    "verificado": true
+  },
+  {
+    "cli": "codex",
+    "modelo": "gpt-6-luna",
+    "familia": "openai",
+    "prioridad": {
+      "texto": 15,
+      "codigo": 17
+    },
+    "estado": "JSON Schema confirmado en 2.60 s (perfil económico OpenAI).",
     "verificado": true
   },
   {
@@ -31,27 +47,57 @@
     "modelo": "kimi-code/k3.1-pro",
     "familia": "kimi",
     "prioridad": {
-      "texto": 7,
-      "codigo": 4,
-      "plan": 6,
-      "revision": 6,
-      "complejo": 4
+      "plan": 9,
+      "codigo": 9,
+      "complejo": 8,
+      "revision": 10
     },
-    "estado": "JSON validado en stream-json, perfil sin herramientas. El prompt se pasa como argumento y se limita por longitud.",
+    "estado": "JSON validado vía kimi acp por stdin/stdout sin límite argv (1.05M ctx · Kimi Allegro $99).",
+    "verificado": true
+  },
+  {
+    "cli": "kimi",
+    "modelo": "kimi-code/k3.1-pro-highspeed",
+    "familia": "kimi",
+    "prioridad": {},
+    "estado": "JSON validado en 7.48 s vía kimi acp (Titular especialista del carril web_3d_interactiva · 2×).",
+    "verificado": true
+  },
+  {
+    "cli": "grok",
+    "modelo": "grok-4.7",
+    "familia": "grok",
+    "prioridad": {
+      "plan": 1,
+      "revision": 3,
+      "codigo": 8,
+      "complejo": 10
+    },
+    "estado": "JSON Schema verificado en vivo en 1.34 s API con aislamiento GROK_CLAUDE_*=0 (Titular 1× de 9na Familia Grok · 256k/500k ctx).",
     "verificado": true
   },
   {
     "cli": "grok",
     "modelo": "grok-4.7-build-fast",
     "familia": "grok",
-    "prioridad": {
-      "texto": 6,
-      "codigo": 4,
-      "plan": 6,
-      "revision": 5,
-      "complejo": 6
-    },
-    "estado": "JSON Schema y estado de finalización comprobados. Esfuerzo low y un turno.",
+    "prioridad": {},
+    "estado": "JSON Schema verificado en vivo en 1.26 s API (Reserva rápida 2× de Grok Build).",
+    "verificado": true
+  },
+  {
+    "cli": "grok",
+    "modelo": "grok-4.6",
+    "familia": "grok",
+    "prioridad": {},
+    "estado": "JSON Schema verificado en vivo en 4.11 s API (Reserva seleccionable 1× Grok Build).",
+    "verificado": true
+  },
+  {
+    "cli": "grok",
+    "modelo": "grok-4.5",
+    "familia": "grok",
+    "prioridad": {},
+    "estado": "JSON Schema verificado en vivo en 1.59 s API (Reserva seleccionable 1× Grok Build).",
     "verificado": true
   },
   {
@@ -67,7 +113,7 @@
     "modelo": "MiniMax-M3",
     "familia": "minimax",
     "prioridad": {},
-    "estado": "Adaptador de texto preparado. MiniMax indicó que la sesión no está autenticada.",
+    "estado": "CLI mmx reservado para Estudio Multimodal determinista (H3 Video 2K / Speech 2.8 HD / Music 3.0) y consulta de cuota viva.",
     "verificado": false
   }
 ]

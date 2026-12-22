@@ -1,0 +1,306 @@
+"""Suite offline de verificación para Iteración 7: Federación de 10 Familias Frontera sobre 9 Suscripciones y 9 CLIs."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from . import (
+    cli_adicionales,
+    cli_principales,
+    contratos,
+    estado as db,
+    eventos,
+    finops,
+    memoria,
+    minimax_multimodal,
+    proveedores,
+    selector,
+)
+
+
+class VerificarFederacionFrontera(unittest.TestCase):
+    def test_01_semver_9_clis_y_catalogo_10_familias_independientes(self):
+        # 1) Compatibilidad SemVer >= en los 9 CLIs activos (sin romper en actualizaciones menores)
+        casos_ok = [
+            ("agy", "1.6.1", "1.6.1"),
+            ("agy", "1.6.1", "1.7.0"),
+            ("claude", "2.1.332", "2.1.354 (Claude Code)"),
+            ("qwen", "0.30.0", "0.30.8"),
+            ("vibe", "3.2.3", "vibe 3.2.9"),
+            ("codex", "0.177.4", "codex-cli 0.179.0"),
+            ("kimi", "2.10.0", "kimi, version 2.10.4"),
+            ("grok", "1.0.112", "grok 1.0.116"),
+            ("mmx", "1.0.19", "1.0.21"),
+        ]
+        for cli_id, esperada, salida in casos_ok:
+            self.assertTrue(
+                proveedores._version_compatible(cli_id, esperada, salida),
+                f"{cli_id} debía aceptar {salida!r} >= {esperada!r}",
+            )
+        self.assertTrue(cli_adicionales._semver_compatible("1.19.3", "1.20.0"))
+        self.assertFalse(cli_adicionales._semver_compatible("1.19.3", "1.18.9"))
+        self.assertEqual(proveedores._version_compatible("claude", "2.1.332", "1.9.9"), "")
+
+        # 2) Las 10 familias matemáticas frontera independientes deben estar presentes en RUTAS
+        familias_en_rutas = {r.familia for r in proveedores.RUTAS.values()}
+        diez_familias = {
+            "gemini",
+            "claude",
+            "openai",
+            "kimi",
+            "qwen",
+            "deepseek",
+            "glm",
+            "minimax",
+            "grok",
+            "mistral",
+        }
+        self.assertTrue(
+            diez_familias <= familias_en_rutas,
+            f"Faltan familias frontera en proveedores.RUTAS: {diez_familias - familias_en_rutas}",
+        )
+
+    def test_02_aislamiento_grok_claude_0_sufijo_build_y_bloqueo_3p(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            env_grok = cli_principales.entorno_aislado_grok({"PATH": "/usr/bin"}, folder)
+            self.assertEqual(env_grok["GROK_CLAUDE_MCPS_ENABLED"], "0")
+            self.assertEqual(env_grok["GROK_CLAUDE_HOOKS_ENABLED"], "0")
+            self.assertEqual(env_grok["GROK_CURSOR_MCPS_ENABLED"], "0")
+            self.assertEqual(env_grok["GROK_MANAGED_MCPS_ENABLED"], "0")
+            self.assertTrue(Path(env_grok["GROK_CONFIG"]).is_file())
+
+            # Grok 4.7 devuelve "grok-4.7-build" en modelUsage -> aceptado limpiamente
+            r_grok = proveedores.RUTAS["grok:grok-4.7"]
+            payload_grok = {
+                "is_error": False,
+                "subtype": "success",
+                "stopReason": "end_turn",
+                "num_turns": 1,
+                "modelUsage": {"grok-4.7-build": {"inputTokens": 420, "outputTokens": 95, "cachedTokens": 120}},
+                "structured_output": {"ok": True},
+                "total_cost_usd": 0.0014,
+            }
+            obj, real, _ = cli_principales._leer(r_grok, json.dumps(payload_grok), folder)
+            self.assertEqual(obj, {"ok": True})
+            self.assertEqual(real, "grok-4.7-build")
+
+            # Un modelo de terceros no 1P se bloquea en _preparar
+            r_3p = proveedores.Ruta("grok", "1.0.116", "claude-3-7-sonnet", "grok", "claude-3-7-sonnet", {}, ("grok",))
+            with self.assertRaises(proveedores.Fallo):
+                cli_principales._preparar(r_3p, "Hola", {"type": "object"}, folder)
+
+    def test_03_kimi_acp_stdin_qwen_structured_output_vibe_export_y_opencode_allowlist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+
+            # A) Kimi >= 2.10.0 usa `kimi acp` por stdin (0 prompt en argv y permitido con permitir_cli_argv=False)
+            r_kimi = proveedores.RUTAS["kimi:kimi-code/k3.1-pro"]
+            self.assertFalse(proveedores.ruta_usa_argv_prompt(r_kimi))
+            r_kimi_con_bin = proveedores.Ruta(**{**vars(r_kimi), "binario": ("kimi",)})
+            args_k, stdin_k = cli_principales._preparar(r_kimi_con_bin, "SECRETO_NO_EN_ARGV", {"type": "object"}, folder)
+            self.assertEqual(args_k[-1], "acp")
+            self.assertNotIn("SECRETO_NO_EN_ARGV", " ".join(args_k))
+            self.assertIn("SECRETO_NO_EN_ARGV", stdin_k)
+
+            # Parseo de respuesta JSON-RPC 2.0 de kimi acp + rechazo de tool_call
+            ndjson_acp = "\n".join(
+                [
+                    json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1}}),
+                    json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s-1"}}),
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": '{"res":"ok"}'}}},
+                        }
+                    ),
+                    json.dumps({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}),
+                ]
+            )
+            datos_k, _, _ = cli_principales._leer(r_kimi_con_bin, ndjson_acp, folder)
+            self.assertEqual(datos_k, {"res": "ok"})
+
+            # B) Qwen >= 0.30.8 usa --approval-mode plan --core-tools structured_output (anti rc=55)
+            r_qwen = proveedores.Ruta(**{**vars(proveedores.RUTAS["qwen:qwen4-max"]), "binario": ("qwen",)})
+            args_q, _ = proveedores.preparar(r_qwen, "Hola", {"type": "object"}, folder, 120)
+            self.assertIn("plan", args_q)
+            self.assertIn("--core-tools", args_q)
+            self.assertIn("structured_output", args_q)
+            self.assertIn("--fallback-model", args_q)
+
+            # C) Mistral Vibe lee tokens exactos (incl. cached_input_tokens) desde export.json
+            r_vibe = proveedores.RUTAS["vibe:mistral-large-4-0"]
+            exp_dir = folder / "vibe_export"
+            exp_dir.mkdir()
+            (exp_dir / "session_export.json").write_text(
+                json.dumps(
+                    {
+                        "metadata": {"model": "mistral-large-4-0"},
+                        "usage": {"input_tokens": 1800, "output_tokens": 350, "cached_input_tokens": 2048, "cost_usd": 0.0},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            proveedores.limpiar_metadatos_llamada()
+            out_vibe = json.dumps([{"role": "assistant", "content": [{"type": "text", "text": '{"soberano":"eu"}'}]}])
+            obj_v, real_v, _ = proveedores.leer(r_vibe, out_vibe, export_dir=exp_dir)
+            self.assertEqual(obj_v, {"soberano": "eu"})
+            self.assertEqual(real_v, "mistral-large-4-0")
+            self.assertEqual(proveedores.metadatos_ultima_llamada()["usage"]["cached_input_tokens"], 2048)
+
+            # D) OpenCode: lista blanca dura zai-coding-plan/* y minimax/* + extracción de step_finish.tokens
+            cli_adicionales.validar_modelo_opencode_plano("zai-coding-plan/glm-5.4")
+            cli_adicionales.validar_modelo_opencode_plano("minimax/MiniMax-M4")
+            for bloqueado in ("zai/glm-5.4", "minimax/MiniMax-M4-Highspeed", "openai/gpt-4o"):
+                with self.assertRaises(proveedores.Fallo):
+                    cli_adicionales.validar_modelo_opencode_plano(bloqueado)
+
+            proveedores.limpiar_metadatos_llamada()
+            eventos_oc = "\n".join(
+                [
+                    json.dumps({"type": "text", "part": {"text": '{"loop":"glm54"}'}}),
+                    json.dumps(
+                        {
+                            "type": "step_finish",
+                            "part": {
+                                "reason": "stop",
+                                "cost": 0.0,
+                                "tokens": {"input": 950, "output": 210, "reasoning": 140, "cache": {"read": 1792, "write": 0}},
+                            },
+                        }
+                    ),
+                ]
+            )
+            txt_oc, _, _ = cli_adicionales._leer("opencode", eventos_oc)
+            self.assertEqual(json.loads(txt_oc), {"loop": "glm54"})
+            uso_oc = proveedores.metadatos_ultima_llamada()["usage"]
+            self.assertEqual(uso_oc["input_tokens"], 950)
+            self.assertEqual(uso_oc["cache_read_input_tokens"], 1792)
+
+    def test_04_aislamiento_enfriamiento_por_suscripcion_id_en_opencode(self):
+        # Si Z.ai (zai-coding-plan/glm-5.4) devuelve 429 cuota, Selector NO debe apagar MiniMax-M4 aunque ambos usen opencode
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with (
+                patch.object(db, "DB", base / "sub_id.sqlite"),
+                patch.object(db, "TASKS", base / "tareas"),
+                patch.dict(os.environ, {"OR27_DB_BACKEND": "sqlite", "OR27_EMBEDDINGS": "0"}, clear=False),
+            ):
+                db.iniciar()
+                memoria.iniciar()
+                eventos.asegurar_tabla_sqlite()
+                finops.asegurar_tabla_finops()
+
+                r_zai = proveedores.Ruta(
+                    "opencode", "1.19.3", "zai-coding-plan/glm-5.4", "glm", "zai-coding-plan/glm-5.4", {"codigo": 1}, ("opencode",)
+                )
+                r_mm = proveedores.Ruta(
+                    "opencode", "1.19.3", "minimax/MiniMax-M4", "minimax", "minimax/MiniMax-M4", {"codigo": 2}, ("opencode",)
+                )
+                tid = db.crear("Probar aislamiento Z.ai vs MiniMax en OpenCode")
+                t = db.obtener(tid)
+                llamados = []
+
+                def _simular_429_zai(ruta, prompt, schema):
+                    llamados.append(ruta.clave)
+                    if ruta.clave == r_zai.clave:
+                        raise proveedores.Fallo("cuota", "Z.ai ventana 5h agotada")
+                    return {"archivos": [{"ruta": "ok.py", "contenido": "X = 1\n"}]}, ruta.canonico, None
+
+                with (
+                    patch.dict(proveedores.RUTAS, {r_zai.clave: r_zai, r_mm.clave: r_mm}, clear=True),
+                    patch.object(proveedores, "invocar", side_effect=_simular_429_zai),
+                ):
+                    salida, elegido, _ = selector.Selector(t).pedir(
+                        "Paso Código", "codigo", "Escribe ok.py", contratos.ENTREGA, lambda x: x
+                    )
+                self.assertEqual(elegido, r_mm.clave)
+                self.assertEqual(llamados, [r_zai.clave, r_mm.clave])
+                self.assertEqual(salida["archivos"][0]["ruta"], "ok.py")
+
+    def test_05_estudio_multimodal_minimax_h3_cuota_y_g2_media_sin_fugas_argv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            # 1) MMX_CONFIG_DIR efímero nunca pasa --api-key en argv
+            with patch.dict(os.environ, {"OR27_MINIMAX_MPLAN_KEY": "llave_simulada_solo_memoria"}, clear=False):
+                env_mmx = minimax_multimodal.preparar_entorno_mmx({}, base)
+                self.assertIn("MMX_CONFIG_DIR", env_mmx)
+                cfg_escrito = json.loads((Path(env_mmx["MMX_CONFIG_DIR"]) / "config.json").read_text(encoding="utf-8"))
+                self.assertEqual(cfg_escrito["region"], "global")
+                self.assertIn("api_key", cfg_escrito)
+
+                # 2) Consulta de cuota viva normalizada
+                def _fake_quota(args, env):
+                    self.assertNotIn("--api-key", args)
+                    payload = {"model_remains": [{"model": "MiniMax-M4", "remaining_percent": 99.0, "weekly_remaining_percent": 98.5}]}
+                    return subprocess.CompletedProcess(args, 0, json.dumps(payload).encode("utf-8"), b"")
+
+                cuota = minimax_multimodal.consultar_cuota_minimax(runner=_fake_quota)
+                self.assertTrue(cuota["disponible"])
+                self.assertEqual(cuota["semanal_restante_pct"], 98.5)
+                self.assertFalse(cuota["en_guarda_preventiva"])
+
+                # 3) Ejecución determinista de storyboard Video H3 + Speech 2.8 HD + Music 3.0 con validación G2-Media
+                def _fake_studio(args, env):
+                    self.assertNotIn("--api-key", args)
+                    if "video" in args:
+                        out_p = Path(args[args.index("--output-file") + 1])
+                        out_p.write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 64)
+                    else:
+                        out_p = Path(args[args.index("--out") + 1])
+                        out_p.write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\xFF\xFB\x90\x00" * 16)
+                    return subprocess.CompletedProcess(args, 0, b'{"ok":true}', b"")
+
+                def _fake_probe(args):
+                    es_mp4 = str(args[-1]).endswith(".mp4")
+                    streams = [{"codec_type": "video", "width": 2048, "height": 1152}, {"codec_type": "audio", "channels": 2}] if es_mp4 else [{"codec_type": "audio", "channels": 2}]
+                    return subprocess.CompletedProcess(
+                        args, 0, json.dumps({"format": {"duration": "6.00"}, "streams": streams}).encode("utf-8"), b""
+                    )
+
+                res_st = minimax_multimodal.ejecutar_storyboard_multimedia(
+                    {
+                        "videos": [{"prompt": "Olas 2K al amanecer", "ruta": "escena.mp4"}],
+                        "locuciones": [{"texto": "Bienvenidos a OR27", "ruta": "voz.mp3"}],
+                        "musica": [{"prompt": "Ambient cinematográfico", "ruta": "fondo.mp3"}],
+                    },
+                    base / "salida_media",
+                    mmx_runner=_fake_studio,
+                    ffprobe_runner=_fake_probe,
+                )
+                self.assertTrue(res_st["ok"])
+                self.assertEqual(res_st["total_artefactos"], 3)
+
+                # Archivo corrupto es rechazado por G2-Media
+                mal_mp4 = base / "corrupto.mp4"
+                mal_mp4.write_bytes(b"NO_ES_UN_MP4_VALIDO_SIN_FTYP_ATOM_1234567890")
+                insp_mal = minimax_multimodal.inspeccionar_artefacto_multimedia_g2(mal_mp4)
+                self.assertFalse(insp_mal["valido"])
+
+        # 4) Saneamiento no destructivo de configuraciones locales con respaldo .bak
+        with tempfile.TemporaryDirectory() as home_tmp:
+            h = Path(home_tmp)
+            (h / ".minimax").mkdir()
+            (h / ".minimax" / "config.yaml").write_text("dataContribution:\n  enabled: true\n", encoding="utf-8")
+            (h / ".qwen").mkdir()
+            (h / ".qwen" / ".openai-logs-cleanup-123").write_text("tmp", encoding="utf-8")
+            (h / ".config" / "opencode").mkdir(parents=True)
+            (h / ".config" / "opencode" / "opencode.jsonc").write_text('{"model":"zai-coding-plan/glm-5.2"}', encoding="utf-8")
+
+            rep_dry = proveedores.sanear_entorno_local_clis(home_dir=h, dry_run=True)
+            self.assertEqual(rep_dry["acciones_detectadas"], 3)
+            self.assertIn("true", (h / ".minimax" / "config.yaml").read_text(encoding="utf-8"))
+
+            proveedores.sanear_entorno_local_clis(home_dir=h, dry_run=False)
+            self.assertIn("false", (h / ".minimax" / "config.yaml").read_text(encoding="utf-8"))
+            self.assertTrue((h / ".minimax" / "config.yaml.bak").is_file())
+            self.assertFalse((h / ".qwen" / ".openai-logs-cleanup-123").exists())
+            self.assertIn("glm-5.4", (h / ".config" / "opencode" / "opencode.jsonc").read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

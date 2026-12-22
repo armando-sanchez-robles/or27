@@ -8,6 +8,7 @@ import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import time
 
 from inventario.comprobar import catalogo
@@ -16,8 +17,47 @@ from .seguridad_azure import entorno_modelo
 
 PUENTES = {k: modulo for modulo in (cli_principales, cli_adicionales) for k in modulo.IDS}
 CLIS_ARGV_PROMPT = frozenset({"kimi", "copilot"})
+_SEMVER_TOKEN_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)(?:[-+][A-Za-z0-9._-]+)?")
+_FALLBACK_QWEN = {
+    "qwen4-max": "qwen3.8-max",
+    "qwen3.8-max": "qwen3.8-flash",
+    "deepseek-v4-pro-0813": "deepseek-v4.1-flash",
+}
 _ULTIMA_LLAMADA = threading.local()
 _CONTEXTO_LLAMADA = threading.local()
+
+
+def parsear_semver(texto: str) -> tuple[int, int, int] | None:
+    for tok in (texto or "").split():
+        limpio = tok.strip().strip(",;()[]")
+        m = _SEMVER_TOKEN_RE.fullmatch(limpio)
+        if m:
+            return int(m.group(1)), int(m.group(2)), int(m.group(3))
+    return None
+
+
+def ruta_usa_argv_prompt(ruta) -> bool:
+    cli = getattr(ruta, "cli", "")
+    if cli == "copilot":
+        return True
+    if cli == "kimi":
+        ver = parsear_semver(str(getattr(ruta, "version", "") or ""))
+        if ver is not None and ver >= (2, 10, 0):
+            return False
+        return True
+    return cli in CLIS_ARGV_PROMPT
+
+
+def suscripcion_id_ruta(ruta) -> str:
+    """Identifica la suscripción comercial real incluso cuando un binario (ej. opencode) multiplexa dos planes."""
+    cli = str(getattr(ruta, "cli", "") or "").strip().casefold()
+    modelo = str(getattr(ruta, "modelo", "") or "").strip().casefold()
+    if cli == "opencode":
+        if modelo.startswith("zai-coding-plan/"):
+            return "opencode:zai-coding-plan"
+        if modelo.startswith("minimax/"):
+            return "opencode:minimax"
+    return cli
 
 
 @contextmanager
@@ -85,6 +125,24 @@ def _extraer_fragmento_stream(cli_name: str, linea_texto: str) -> str:
     elif cli_name == "opencode":
         if ev.get("type") == "text" and isinstance(ev.get("part"), dict):
             return str(ev["part"].get("text") or "")[:240]
+    elif cli_name in ("claude", "qwen", "grok"):
+        if ev.get("type") in ("content_block_delta", "assistant_delta", "delta"):
+            delta = ev.get("delta")
+            if isinstance(delta, dict):
+                return str(delta.get("text") or delta.get("thinking") or "")[:240]
+            if isinstance(delta, str):
+                return delta[:240]
+        if ev.get("type") == "assistant" and isinstance(ev.get("message"), dict):
+            bloques = ev["message"].get("content")
+            if isinstance(bloques, list):
+                txt = "".join(str(b.get("text") or "") for b in bloques if isinstance(b, dict))
+                return txt[:240]
+    elif cli_name == "kimi":
+        params = ev.get("params") if isinstance(ev.get("params"), dict) else {}
+        upd = params.get("update") if isinstance(params.get("update"), dict) else {}
+        if upd.get("sessionUpdate") in ("agent_message_chunk", "agent_thought_chunk"):
+            cont = upd.get("content") if isinstance(upd.get("content"), dict) else {}
+            return str(cont.get("text") or "")[:240]
     return ""
 
 
@@ -300,19 +358,51 @@ class Ruta:
 
 
 def _version_compatible(cli: str, esperada: str, salida_stdout: str) -> str:
-    tokens = salida_stdout.split()
-    if esperada in tokens:
+    tokens = (salida_stdout or "").split()
+    if esperada and esperada in tokens:
         return esperada
-    if cli == "agy":
-        import re as _re
-        m_esp = _re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", esperada.strip())
-        for tok in tokens:
-            m_act = _re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", tok.strip())
-            if m_esp and m_act:
-                t_esp = tuple(int(x) for x in m_esp.groups())
-                t_act = tuple(int(x) for x in m_act.groups())
-                if t_act[0] == t_esp[0] and t_act >= t_esp:
-                    return tok.strip()
+    t_esp = parsear_semver(esperada or "")
+    if t_esp is None:
+        return ""
+    for tok in tokens:
+        limpio = tok.strip().strip(",;()[]")
+        m_act = _SEMVER_TOKEN_RE.fullmatch(limpio)
+        if not m_act:
+            continue
+        t_act = (int(m_act.group(1)), int(m_act.group(2)), int(m_act.group(3)))
+        if t_esp[0] == 0:
+            if t_act[0] == 0 and t_act >= t_esp:
+                return f"{t_act[0]}.{t_act[1]}.{t_act[2]}"
+        elif t_act[0] == t_esp[0] and t_act >= t_esp:
+            return f"{t_act[0]}.{t_act[1]}.{t_act[2]}"
+    return ""
+
+
+def _canonico_claude_compatible(resuelto: str, esperado: str) -> bool:
+    real_base = (resuelto or "").strip().split("[", 1)[0].casefold()
+    esp_base = (esperado or "").strip().split("[", 1)[0].casefold()
+    if not real_base or not esp_base:
+        return False
+    if real_base == esp_base or real_base.startswith(esp_base + "-"):
+        return True
+    # Permitir evolución menor gobernada dentro del mismo tier (ej. claude-sonnet-5-5 -> claude-sonnet-5-6)
+    for tier in ("claude-opus-5-", "claude-sonnet-5-", "claude-haiku-5-", "claude-fable-5-"):
+        if real_base.startswith(tier) and esp_base.startswith(tier):
+            return True
+    return False
+
+
+def _obtener_secreto_opcional_en_cache(secret_id: str) -> str:
+    """Obtiene un secreto de Secret Manager solo si ya está en caché o si OR27_USAR_SECRET_MANAGER_CLIS=1 (0 ms offline)."""
+    try:
+        from . import secretos_gcp
+
+        gestor = secretos_gcp.GESTOR_SECRETOS
+        en_cache = any(k[0] == secret_id for k in getattr(gestor, "_cache", {}))
+        if en_cache or (os.getenv("OR27_USAR_SECRET_MANAGER_CLIS") or "").strip() == "1":
+            return gestor.obtener_texto(secret_id)
+    except Exception:
+        return ""
     return ""
 
 
@@ -320,32 +410,38 @@ def comando(cli, version):
     if cli in PUENTES:
         return PUENTES[cli].comando(cli, version)
     # Evita el intérprete de .cmd y conserva --tools "" y el JSON literal.
-    if cli in ("qwen", "claude"):
+    if cli in ("qwen", "claude") and os.name == "nt":
         base = Path(os.getenv("APPDATA", "")) / "npm/node_modules"
         pkg = base / ("@qwen-code/qwen-code" if cli == "qwen" else "@anthropic-ai/claude-code")
-        if os.name == "nt":
-            try:
-                info = json.loads((pkg / "package.json").read_text(encoding="utf-8"))
-                if info["version"] != version:
-                    return ()
-            except (OSError, ValueError, KeyError):
-                return ()
-            if cli == "claude":
-                exe = pkg / "bin/claude.exe"
-                return (str(exe),) if exe.is_file() else ()
-            script = pkg / "cli-entry.js"
-            node = shutil.which("node")
-            return (node, str(script)) if node and script.is_file() else ()
-    exe = shutil.which(cli + (".exe" if os.name == "nt" else ""))
+        try:
+            info = json.loads((pkg / "package.json").read_text(encoding="utf-8"))
+            if _version_compatible(cli, version, str(info.get("version") or "")):
+                if cli == "claude":
+                    exe = pkg / "bin/claude.exe"
+                    if exe.is_file():
+                        return (str(exe),)
+                else:
+                    script = pkg / "cli-entry.js"
+                    node = shutil.which("node")
+                    if node and script.is_file():
+                        return (node, str(script))
+        except (OSError, ValueError, KeyError):
+            pass
+    exe = shutil.which(cli + (".exe" if os.name == "nt" else "")) or shutil.which(cli)
     if not exe and cli == "agy":
         local = Path(os.getenv("LOCALAPPDATA", "")) / "agy/bin/agy.exe"
         if local.is_file():
             exe = str(local)
-    if exe and cli in ("agy", "vibe"):
+    if not exe and cli == "vibe":
+        candidato = Path.home() / ".local/bin" / ("vibe.exe" if os.name == "nt" else "vibe")
+        if candidato.is_file():
+            exe = str(candidato)
+    if exe and cli in ("agy", "vibe", "claude", "qwen"):
         try:
             check = subprocess.run([exe, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
                                    timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            if check.returncode or not _version_compatible(cli, version, check.stdout.decode("utf-8", "replace")):
+            salida_ver = (check.stdout + check.stderr).decode("utf-8", "replace")
+            if check.returncode or not _version_compatible(cli, version, salida_ver):
                 return ()
         except (OSError, subprocess.TimeoutExpired):
             return ()
@@ -371,17 +467,24 @@ def preparar(ruta, prompt, schema, tmp, timeout):
     args = list(ruta.binario)
     formato = json.dumps(schema, separators=(",", ":"))
     if ruta.cli == "claude":
-        args += ["-p", "--model", ruta.modelo, "--safe-mode", "--tools", "",
-                 "--strict-mcp-config", "--no-session-persistence", "--output-format", "json",
+        esfuerzo_claude = "high" if ruta.complejo else "low"
+        args += ["-p", "--model", ruta.modelo, "--effort", esfuerzo_claude, "--safe-mode", "--tools", "",
+                 "--strict-mcp-config", "--no-session-persistence",
+                 "--exclude-dynamic-system-prompt-sections", "--output-format", "json",
                  "--json-schema", formato, "--permission-prompts", "none"]
     elif ruta.cli == "qwen":
         path = tmp / "schema.json"
         path.write_text(formato, encoding="utf-8")
-        args += ["-m", ruta.modelo, "--safe-mode", "--approval-mode", "default",
+        # --approval-mode plan + --core-tools structured_output evita el error rc=55 (FatalBudgetExceededError) en qwen4-max / qwen3.8-max
+        args += ["-m", ruta.modelo, "--safe-mode", "--approval-mode", "plan",
+                 "--core-tools", "structured_output",
                  "--chat-recording=false", "--max-tool-calls", "0", "--max-session-turns", "2",
                  "--max-wall-time", str(timeout), "--output-format", "json",
                  "--json-schema", "@" + str(path), "--system-prompt",
                  "Return structured data using structured_output only. You do not perform any external actions."]
+        respaldo_qwen = _FALLBACK_QWEN.get(ruta.modelo)
+        if respaldo_qwen:
+            args += ["--fallback-model", respaldo_qwen]
     elif ruta.cli == "agy":
         path = tmp / "settings.json"
         deny = ["read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "command(*)", "mcp(*)"]
@@ -392,9 +495,12 @@ def preparar(ruta, prompt, schema, tmp, timeout):
                  "--json-schema", formato]
         prompt = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
     elif ruta.cli == "vibe":
-        args += ["--model", ruta.modelo, "--thinking", "low", "--disabled-tools", "*",
+        export_dir = tmp / "vibe_export"
+        export_dir.mkdir(parents=True, exist_ok=True)
+        pensamiento_vibe = "high" if ruta.complejo else "low"
+        args += ["--model", ruta.modelo, "--thinking", pensamiento_vibe, "--disabled-tools", "*",
                  "--approval-policy", "ask", "--max-turns", "1", "--time-limit", str(timeout),
-                 "--output", "json", "-p"]
+                 "--output", "json", "--output-dir", str(export_dir), "-p"]
         prompt += "\nDevuelve solo un objeto JSON válido, sin bloques Markdown. Esquema JSON obligatorio:\n" + formato
     else:
         raise Fallo("perfil", "No hay adaptador para este perfil.")
@@ -420,7 +526,7 @@ def diagnostico(mensaje):
     return Fallo("proveedor", "El CLI no devolvió un resultado satisfactorio.")
 
 
-def leer(ruta, stdout):
+def leer(ruta, stdout, *, export_dir: Path | None = None):
     """Devuelve solo la salida terminal. Nunca recuperar un objeto anidado de una respuesta rota."""
     try:
         if ruta.cli == "agy":
@@ -439,25 +545,57 @@ def leer(ruta, stdout):
             texto = [m["content"] for m in mensajes if m.get("role") == "assistant"][-1]
             if isinstance(texto, list):
                 texto = "".join(x["text"] for x in texto if x.get("type") == "text")
-            contenido = json.loads(texto)
+            texto_limpio = str(texto).strip()
+            if texto_limpio.startswith("```"):
+                texto_limpio = re.sub(r"^```(?:json)?\s*|\s*```$", "", texto_limpio, flags=re.I | re.S).strip()
+            contenido = json.loads(texto_limpio)
             real, costo = ruta.modelo, None
+            if export_dir is not None:
+                candidatos_exp = sorted(Path(export_dir).rglob("*.json")) if Path(export_dir).is_dir() else []
+                for arch_exp in reversed(candidatos_exp):
+                    try:
+                        exp_obj = json.loads(arch_exp.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        continue
+                    uso_vibe = exp_obj.get("usage") if isinstance(exp_obj, dict) else None
+                    if isinstance(uso_vibe, dict):
+                        guardar_uso_ultima_llamada(uso_vibe)
+                        meta = exp_obj.get("metadata") if isinstance(exp_obj.get("metadata"), dict) else {}
+                        if isinstance(meta.get("model"), str) and meta["model"].strip():
+                            real = meta["model"].strip()
+                        break
         else:
-            obj = json.loads(stdout)
+            try:
+                obj = json.loads(stdout)
+            except ValueError:
+                lineas_json = [json.loads(ln) for ln in stdout.splitlines() if ln.strip().startswith("{")]
+                if not lineas_json:
+                    raise
+                obj = lineas_json if ruta.cli == "qwen" else lineas_json[-1]
             if ruta.cli == "qwen":
-                final = obj[-1]
-                real = obj[0].get("model", ruta.modelo)
+                final = obj[-1] if isinstance(obj, list) else obj
+                primero = obj[0] if isinstance(obj, list) and obj else final
+                real = primero.get("model", ruta.modelo)
                 campo = "structured_result"
                 guardar_uso_ultima_llamada(final.get("usage") or final.get("stats"))
+                if final.get("type") != "result" or final.get("is_error") or final.get("subtype") != "success":
+                    raise diagnostico(str(final))
+                permitidos_qwen = {ruta.canonico, ruta.modelo}
+                fb_qwen = _FALLBACK_QWEN.get(ruta.modelo)
+                if fb_qwen:
+                    permitidos_qwen.add(fb_qwen)
+                if real not in permitidos_qwen:
+                    raise Fallo("perfil", "El modelo resuelto cambió respecto al inventario.")
             else:
-                final = obj
+                final = obj[-1] if isinstance(obj, list) else obj
                 real = next(iter(final.get("modelUsage", {})), ruta.canonico)
                 campo = "structured_output"
                 uso_claude = (final.get("modelUsage") or {}).get(real) or final.get("usage")
                 guardar_uso_ultima_llamada(uso_claude)
-            if final.get("type") != "result" or final.get("is_error") or final.get("subtype") != "success":
-                raise diagnostico(str(final))
-            if real != ruta.canonico:
-                raise Fallo("perfil", "El modelo resuelto cambió respecto al inventario.")
+                if final.get("type") != "result" or final.get("is_error") or final.get("subtype") != "success":
+                    raise diagnostico(str(final))
+                if not _canonico_claude_compatible(real, ruta.canonico):
+                    raise Fallo("perfil", "El modelo resuelto cambió respecto al inventario.")
             contenido = final[campo]
             costo = final.get("total_cost_usd")
         if not isinstance(contenido, dict):
@@ -469,7 +607,7 @@ def leer(ruta, stdout):
 
 def invocar(ruta, prompt, esquema):
     ctx = obtener_contexto_llamada()
-    if ruta.cli in CLIS_ARGV_PROMPT and not ctx.get("permitir_cli_argv", True):
+    if ruta_usa_argv_prompt(ruta) and not ctx.get("permitir_cli_argv", True):
         raise Fallo("seguridad", f"El perfil {ruta.cli} pasa prompts por argv y fue bloqueado por datos sensibles.")
     _ULTIMA_LLAMADA.meta = {"accepted_params": {"cli": ruta.cli, "complejo": ruta.complejo}, "degraded_params": []}
     if ruta.cli in PUENTES:
@@ -477,8 +615,18 @@ def invocar(ruta, prompt, esquema):
     tiempos = {"claude": 180, "qwen": 160, "agy": 130, "vibe": 210}
     limite = ruta.plazo(tiempos[ruta.cli])
     with tempfile.TemporaryDirectory(prefix="or27-", ignore_cleanup_errors=True) as tmp:
-        args, datos = preparar(ruta, prompt, esquema, Path(tmp), limite)
-        env = entorno_modelo(config_dir=Path(tmp) / "azure-sin-sesion")
+        tmp_path = Path(tmp)
+        args, datos = preparar(ruta, prompt, esquema, tmp_path, limite)
+        env = entorno_modelo(config_dir=tmp_path / "azure-sin-sesion")
+        if ruta.cli == "vibe":
+            # Elimina la lectura lenta (~4.5s) del Windows Keyring cuando la llave está en Secret Manager en memoria
+            llave_vibe = _obtener_secreto_opcional_en_cache("or27-mistral-vibe-key")
+            if llave_vibe:
+                env["MISTRAL_API_KEY"] = llave_vibe
+                vibe_home = tmp_path / "vibe_home"
+                vibe_home.mkdir(parents=True, exist_ok=True)
+                (vibe_home / "config.toml").write_text('enabled_tools = []\nauto_approve = false\n', encoding="utf-8")
+                env["VIBE_HOME"] = str(vibe_home)
         try:
             result = ejecutar_proceso_cli(
                 subprocess,
@@ -512,6 +660,47 @@ def invocar(ruta, prompt, esquema):
         if result.returncode:
             raise diagnostico((result.stderr + result.stdout).decode("utf-8", "replace"))
         try:
-            return leer(ruta, result.stdout.decode("utf-8-sig"))
+            return leer(ruta, result.stdout.decode("utf-8-sig"), export_dir=tmp_path / "vibe_export")
         except UnicodeError as exc:
             raise Fallo("formato", "El resultado no es UTF-8 válido.") from exc
+
+
+def sanear_entorno_local_clis(*, home_dir: Path | None = None, dry_run: bool = True) -> dict:
+    """Utilidad opt-in no destructiva (con respaldo .bak) para higiene de ~/.qwen, ~/.config/opencode y ~/.minimax."""
+    base_home = Path(home_dir) if home_dir is not None else Path.home()
+    acciones: list[dict] = []
+
+    # 1) ~/.minimax/config.yaml: asegurar dataContribution.enabled: false (Zero-Trust)
+    cfg_minimax = base_home / ".minimax" / "config.yaml"
+    if cfg_minimax.is_file():
+        texto_mm = cfg_minimax.read_text(encoding="utf-8", errors="replace")
+        if re.search(r"enabled\s*:\s*true", texto_mm, flags=re.I):
+            acciones.append({"archivo": str(cfg_minimax), "accion": "desactivar_dataContribution"})
+            if not dry_run:
+                shutil.copy2(cfg_minimax, cfg_minimax.with_suffix(".yaml.bak"))
+                nuevo_mm = re.sub(r"(enabled\s*:\s*)true", r"\1false", texto_mm, flags=re.I)
+                cfg_minimax.write_text(nuevo_mm, encoding="utf-8")
+
+    # 2) ~/.qwen: limpiar archivos temporales huérfanos .openai-logs-cleanup-*
+    dir_qwen = base_home / ".qwen"
+    if dir_qwen.is_dir():
+        for basura in sorted(dir_qwen.glob(".openai-logs-cleanup-*")):
+            acciones.append({"archivo": str(basura), "accion": "eliminar_temp_log_cleanup"})
+            if not dry_run and basura.is_file():
+                basura.unlink(missing_ok=True)
+
+    # 3) ~/.config/opencode/opencode.jsonc: migrar referencias legadas glm-5.2/4.7 -> glm-5.4/5.3-flash
+    cfg_oc = base_home / ".config" / "opencode" / "opencode.jsonc"
+    if cfg_oc.is_file():
+        texto_oc = cfg_oc.read_text(encoding="utf-8", errors="replace")
+        nuevo_oc = (
+            texto_oc.replace("zai-coding-plan/glm-5.2", "zai-coding-plan/glm-5.4")
+            .replace("zai-coding-plan/glm-4.7", "zai-coding-plan/glm-5.3-flash")
+        )
+        if nuevo_oc != texto_oc:
+            acciones.append({"archivo": str(cfg_oc), "accion": "actualizar_modelos_opencode_glm_5_4"})
+            if not dry_run:
+                shutil.copy2(cfg_oc, cfg_oc.with_suffix(".jsonc.bak"))
+                cfg_oc.write_text(nuevo_oc, encoding="utf-8")
+
+    return {"dry_run": bool(dry_run), "acciones_detectadas": len(acciones), "acciones": acciones}
