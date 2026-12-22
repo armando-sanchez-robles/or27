@@ -313,6 +313,38 @@ def emitir_clave_virtual(
     }
 
 
+MODELOS_PERMITIDOS_KIMI_CLAW_TRIGGER = (
+    "grok:grok-4.7",
+    "codex:gpt-6.2-sol",
+    "opencode:minimax/MiniMax-M4",
+    "vibe:mistral-5-0-flash",
+)
+
+
+def emitir_clave_virtual_kimi_claw(
+    *,
+    tenant_id: str = "kimi-claw-external",
+    actor: str = "admin_local",
+    ttl_dias: float = 30.0,
+    ahora_ts: float | None = None,
+    gestor_secretos: secretos_gcp.GestorSecretosGCP | None = None,
+) -> dict:
+    """Emite una Virtual API Key (`external_claw_trigger`) de privilegio mínimo para disparadores remotos Kimi Claw (0 llaves GCP)."""
+    return emitir_clave_virtual(
+        nombre="external_claw_trigger · Kimi Claw Zero-Trust Bridge",
+        tenant_id=tenant_id,
+        allowed_models=list(MODELOS_PERMITIDOS_KIMI_CLAW_TRIGGER),
+        rpm_limit=12,
+        tpm_limit=120_000,
+        max_daily_usd=3.0,
+        modo_finops="simulacion_paralela",
+        ttl_dias=ttl_dias,
+        actor=actor,
+        ahora_ts=ahora_ts,
+        gestor_secretos=gestor_secretos,
+    )
+
+
 def listar_claves_virtuales(*, tenant_id: str = "") -> list[dict]:
     """Lista metadatos de llaves virtuales jamás exponiendo hashes ni valores secretos."""
     asegurar_tablas_gobierno()
