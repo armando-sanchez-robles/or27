@@ -22,6 +22,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import (
     artefactos,
+    auditoria_cloud_codigo,
     audio,
     cola,
     cumplimiento,
@@ -40,6 +41,8 @@ from . import (
     observabilidad,
     resiliencia,
     turnos,
+    verificacion_seguridad_codigo,
+    verificacion_ui_preview,
 )
 from .almacen import backend_activo
 from .contratos import destino, ruta_valida
@@ -161,6 +164,8 @@ class Solicitud(BaseModel):
     archivos: list[ArchivoProyecto] = Field(default_factory=list, max_length=500)
     modo_finops: Literal["", "simulacion_paralela", "aplicacion_activa"] = ""
     presupuesto_max_usd: float | None = Field(default=None, gt=0, le=500)
+    perfil_mcp: Literal["P0", "P1", "P2", "P3"] = "P0"
+    auditoria_profunda: bool = False
 
 
 class PoliticaFinOpsSolicitud(BaseModel):
@@ -351,6 +356,29 @@ def exportar_otel_gcp(tid: str):
 def integridad_auditoria(tid: str):
     tarea(tid)
     return cumplimiento.verificar_integridad_event_log(tid)
+
+
+@app.post("/api/tareas/{tid}/auditoria-profunda")
+def ejecutar_g2_plus_tarea(tid: str):
+    t = tarea(tid)
+    archivos_act = turnos.proyecto_actual(t)
+    rep_sec = verificacion_seguridad_codigo.escanear_seguridad_entregables(archivos_act)
+    rep_quad = auditoria_cloud_codigo.ejecutar_auditoria_cuadruple(archivos_act)
+    t["flujo"]["g2_sec"] = rep_sec
+    t["flujo"]["g2_plus_quadruple"] = rep_quad
+    db.actualizar(t)
+    return {"task_id": tid, "g2_sec": rep_sec, "g2_plus_quadruple": rep_quad}
+
+
+@app.post("/api/tareas/{tid}/verificar-ui")
+def verificar_g2_ui_tarea(tid: str):
+    t = tarea(tid)
+    es_3d = t.get("flujo", {}).get("estrategia") == "web_3d_interactiva"
+    url_local = f"http://127.0.0.1:8765/preview/{tid}/"
+    rep_ui = verificacion_ui_preview.verificar_preview_ui(url_local, exigir_webgl_3d=es_3d)
+    t["flujo"]["g2_ui"] = rep_ui
+    db.actualizar(t)
+    return rep_ui
 
 
 @app.get("/api/finops/conciliacion")

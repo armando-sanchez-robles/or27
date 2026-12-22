@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from . import (
+    auditoria_cloud_codigo,
     cli_adicionales,
     cli_principales,
     contratos,
@@ -17,9 +18,12 @@ from . import (
     finops,
     memoria,
     minimax_multimodal,
+    motor,
     proveedores,
     selector,
     server,
+    verificacion_seguridad_codigo,
+    verificacion_ui_preview,
 )
 
 
@@ -434,6 +438,154 @@ class VerificarFederacionFrontera(unittest.TestCase):
                 self.assertFalse(cap_anth["permitido"])
                 tab = finops.resumen_tablero_finops()
                 self.assertEqual(tab["federacion_suscripciones"]["total_suscripciones_registradas"], 9)
+
+    def test_08_compuerta_g2_sec_sast_owasp_y_openapi_42crunch_fail_fast(self):
+        # 1) Detección determinista de SQLi, pickle, shell=True, JWT none, DOM XSS y OpenAPI inseguro
+        payloads_vulnerables = [
+            {
+                "ruta": "api.py",
+                "contenido": (
+                    "import pickle, subprocess, jwt\n"
+                    "def buscar(conn, usuario, blob, tok):\n"
+                    "    conn.execute(f'SELECT * FROM users WHERE name = {usuario}')\n"
+                    "    subprocess.run('ls ' + usuario, shell=True)\n"
+                    "    jwt.decode(tok, options={'verify_signature': False})\n"
+                    "    return pickle.loads(blob)\n"
+                ),
+            },
+            {
+                "ruta": "ui.js",
+                "contenido": "function render(x) { document.body.innerHTML = `<div>${x}</div>`; }\n",
+            },
+            {
+                "ruta": "openapi.json",
+                "contenido": json.dumps(
+                    {
+                        "openapi": "3.0.3",
+                        "servers": [{"url": "http://api-produccion.ejemplo.com"}],
+                        "paths": {"/admin/users": {"delete": {"security": [], "responses": {"200": {"description": "ok"}}}}},
+                    }
+                ),
+            },
+        ]
+        rep = verificacion_seguridad_codigo.escanear_seguridad_entregables(payloads_vulnerables, usar_semgrep_cli=False)
+        self.assertFalse(rep["aprobado"])
+        reglas = {h["regla"] for h in rep["bloqueantes"]}
+        self.assertIn("SEC-PY-SQL-INJECTION-FSTRING", reglas)
+        self.assertIn("SEC-PY-UNSAFE-DESERIALIZATION", reglas)
+        self.assertIn("SEC-PY-SUBPROCESS-SHELL-TRUE", reglas)
+        self.assertIn("SEC-PY-JWT-NO-VERIFY", reglas)
+        self.assertIn("SEC-WEB-XSS-INNERHTML", reglas)
+        self.assertIn("SEC-OPENAPI-CLEARTEXT-HTTP", reglas)
+        self.assertIn("SEC-OPENAPI-UNPROTECTED-MUTATION", reglas)
+
+        # Código limpio parametrizado pasa al 100%
+        limpio = [
+            {
+                "ruta": "seguro.py",
+                "contenido": "def buscar(conn, uid):\n    return conn.execute('SELECT id FROM users WHERE id = ?', (uid,)).fetchall()\n",
+            }
+        ]
+        self.assertTrue(verificacion_seguridad_codigo.escanear_seguridad_entregables(limpio, usar_semgrep_cli=False)["aprobado"])
+
+    def test_09_compuerta_g2_ui_anti_ssrf_dom_y_webgl_3d(self):
+        # 1) Bloqueo estricto anti-SSRF fuera de http://127.0.0.1:8765/preview/{id}/
+        for url_prohibida in (
+            "http://169.254.169.254/latest/meta-data/",
+            "https://evil.attacker.invalid/preview/t1/",
+            "file:///etc/passwd",
+            "http://127.0.0.1:8765/api/gobierno/claves",
+            "http://127.0.0.1:9999/preview/t1/",
+            "http://admin:secret@127.0.0.1:8765/preview/t1/",
+            "http://127.0.0.1:8765/preview/t1/../../api/sesion",
+        ):
+            with self.assertRaises(verificacion_ui_preview.ErrorSeguridadPreviewUI, msg=url_prohibida):
+                verificacion_ui_preview.validar_url_preview_segura(url_prohibida)
+
+        self.assertEqual(
+            verificacion_ui_preview.validar_url_preview_segura("http://127.0.0.1:8765/preview/task-123/"),
+            "http://127.0.0.1:8765/preview/task-123/",
+        )
+
+        # 2) Servidor local efímero probando G2-UI con escena 3D WebGL válida vs error JS/500
+        import http.server
+        import socketserver
+        import threading
+
+        html_3d_ok = (
+            "<!doctype html><html><head><title>Simulador 3D</title></head>"
+            "<body><main><h1>Escena WebGL</h1><canvas id='scene'></canvas></main>"
+            "<script>const r = new THREE.WebGLRenderer({preserveDrawingBuffer: true}); window.__OR27_3D_READY__ = true;</script>"
+            "</body></html>"
+        )
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith("/preview/ok3d/"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(html_3d_ok.encode("utf-8"))
+                else:
+                    self.send_response(500)
+                    self.end_headers()
+
+            def log_message(self, *args):
+                return
+
+        with socketserver.TCPServer(("127.0.0.1", 0), _Handler) as httpd:
+            port = httpd.server_address[1]
+            th = threading.Thread(target=httpd.serve_forever, daemon=True)
+            th.start()
+            try:
+                rep_ok = verificacion_ui_preview.verificar_preview_ui(
+                    f"http://127.0.0.1:{port}/preview/ok3d/",
+                    exigir_webgl_3d=True,
+                    allow_ephemeral_loopback_port=True,
+                )
+                self.assertTrue(rep_ok["aprobado"], rep_ok)
+                self.assertTrue(rep_ok["dom"]["tiene_canvas"])
+                self.assertTrue(rep_ok["dom"]["inicializa_webgl"])
+
+                rep_500 = verificacion_ui_preview.verificar_preview_ui(
+                    f"http://127.0.0.1:{port}/preview/fail500/",
+                    exigir_webgl_3d=True,
+                    allow_ephemeral_loopback_port=True,
+                )
+                self.assertFalse(rep_500["aprobado"])
+                self.assertEqual(rep_500["status_http"], 500)
+            finally:
+                httpd.shutdown()
+
+    def test_10_compuerta_g2_plus_quadruple_review_deduplicacion_y_redaccion_l1(self):
+        # Secreto/PII en código debe ser redactado ANTES de que cualquiera de los 4 motores lea el worktree
+        email_prueba = "cliente.real@empresa-privada.mx"
+        archivos = [{"ruta": "servicio.py", "contenido": f"# Contacto: {email_prueba}\ndef procesar(x):\n    return x / 0\n"}]
+        vistos_en_disco = []
+
+        def _mk_runner(payload_json, ok=True):
+            def _run(worktree: Path):
+                vistos_en_disco.append((worktree / "servicio.py").read_text(encoding="utf-8"))
+                return ok, json.dumps(payload_json)
+
+            return _run
+
+        runners = {
+            "claude_ultrareview": _mk_runner({"bugs": [{"file": "servicio.py", "line": 3, "severity": "HIGH", "title": "Division by zero", "description": "Falla al dividir por 0"}]}),
+            "codex_review": _mk_runner({"findings": [{"path": "servicio.py", "line": 4, "severity": "P1", "title": "Division by zero", "message": "ZeroDivisionError seguro"}]}),
+            "qwen_review": _mk_runner({"issues": [{"file": "servicio.py", "line": 2, "severity": "LOW", "title": "Missing type hints", "detail": "Añadir tipos"}]}),
+            "grok_security_auditor": lambda _wt: (False, "timeout_parcial_simulado"),
+        }
+        rep = auditoria_cloud_codigo.ejecutar_auditoria_cuadruple(archivos, runners=runners, quorum_minimo=2)
+        self.assertTrue(rep["quorum_alcanzado"])
+        self.assertEqual(rep["motores_exitosos"], 3)
+        self.assertFalse(rep["aprobado"])
+        # Ningún motor vio el correo real gracias a la redacción previa L1
+        self.assertTrue(all(email_prueba not in txt and "[REDACTED:EMAIL]" in txt for txt in vistos_en_disco))
+        # El bug reportado por Claude y Codex en líneas 3-4 se fusionó como confirmado_multilab (x2)
+        principal = rep["hallazgos"][0]
+        self.assertEqual(principal["coincidencias_multilab"], 2)
+        self.assertEqual(principal["confianza"], "confirmado_multilab")
 
 
 if __name__ == "__main__":
