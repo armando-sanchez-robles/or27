@@ -1,7 +1,7 @@
 # Memoria Viva de Diseño, Decisiones (ADRs) y Bitácora de Solución · OR27
 
 **Última actualización:** 2026-12-21  
-**Estado operativo:** Producción personal activa en **Google Cloud (`or27-lab-2026`, `us-central1`)** + **Google AI Ultra 20x + 30 TB** · **GitHub Actions CI 100 % en verde (`24/24` suites offline + Eval Gate + Caos MAST + UI)**  
+**Estado operativo:** Producción personal activa en **Google Cloud (`or27-lab-2026`, `us-central1`)** + **Google AI Ultra 20x + 30 TB** + **Discovery verificado de Claude Max (`max_5x` · Claude Code `2.1.354` + \$100 USD/mes Claude API)** · **GitHub Actions CI 100 % en verde (`24/24` suites offline + Eval Gate + Caos MAST + UI)**  
 **Documentos hermanos:** [README.md](README.md) · [PLAN_MAESTRO_OR27.md](PLAN_MAESTRO_OR27.md) · [INVESTIGACION_ENTERPRISE_GENAI.md](INVESTIGACION_ENTERPRISE_GENAI.md) · [PLAN_ITERACION_6.md](PLAN_ITERACION_6.md) · [RECORDATORIO_SESION.md](RECORDATORIO_SESION.md)
 
 > **Propósito de este documento:** servir como **memoria única y permanente de diseño** de OR27. Todo lo que se revise, decida, descarte, corrija o proponga en las sesiones de trabajo debe registrarse aquí (como *Architecture Decision Record* o entrada fechada en la bitácora) para conservar el contexto completo entre conversaciones y contar con respaldo técnico inmediato para entrevistas de **AI Solutions Architect**.
@@ -60,6 +60,49 @@ flowchart TD
 | **Secretos** | Secret Manager `or27-vk-hmac-pepper` | Versión `1` activa ($\le 6$ versiones en capa *Always Free* \$0/mes), IAM por recurso individual, caché en memoria con TTL 15 min. |
 | **Identidades IAM** | `or27-sa-orchestrator`, `or27-sa-ai-caller`, `or27-sa-sandbox-admin`, `or27-runner-exec` | Segregación por componente; emisión de tokens efímeros ($\text{TTL} \le 3600\text{ s}$) vía `iamcredentials.googleapis.com` sin llaves JSON nuevas. |
 | **FinOps Data Warehouse** | BigQuery `or27-lab-2026.or27_finops` (`us-central1`) | Tabla particionada `billing_export_staging` y vista `v_focus_1_1` (**FOCUS 1.1**); consultas acotadas por `maximumBytesBilled = 50 MiB` (\$0/mes *Always Free*). |
+
+### Inventario vivo verificado de suscripción Claude Max (`max_5x`) y Claude Code `2.1.354`
+
+> **Estado de integración en OR27:** *Discovery completado y registrado en memoria; pendiente de aprobación de la propuesta arquitectónica antes de modificar `app/proveedores.py`, `inventario/claude-qwen.json` o `inventario/precios_modelos.json`.*
+
+#### A. Identidad de suscripción y modelos frontera activos sondeados en vivo (`firstParty`)
+- **Binario y sesión autenticada (cero PII/secretos almacenados):** paquete `@anthropic-ai/claude-code` versión **`2.1.354`**, `loggedIn: true`, `authMethod: "claude.ai"`, `apiProvider: "firstParty"`, `subscriptionType: "max"`, **`planTier: "max_5x"`** (capacidad **5x** frente a Pro en ventanas móviles de 5 horas y tope semanal compartido entre Web/Desktop y Claude Code; hasta 50 % del cupo semanal elegible para `Fable`).
+- **Controles deterministas por llamada verificados en el CLI:** `--effort low|medium|high|xhigh|max`, `--fallback-model`, `--json-schema`, `--output-format json|stream-json`, `--include-partial-messages`, `--max-budget-usd`, `--system-prompt-snapshot on|off`, `--exclude-dynamic-system-prompt-sections` (maximiza aciertos de caché efímera de 1 hora), `--strict-mcp-config`, `--tools` / `--allowedTools` / `--disallowedTools` y `--permission-prompts none`.
+
+| Alias CLI | Modelo canónico resuelto (`modelUsage`) | Generación vs. `agy` actual | Ventana entrada / salida | Caché y razonamiento verificados | Peso relativo lista (sonda mínima) | Rol estratégico óptimo |
+|---|---|---|---|---|---:|---|
+| `opus` | **`claude-opus-5-6`** | **Gen 5.6** *(más reciente que `claude-opus-5-5` en `agy`)* | `1,000,000` / `128,000` | Caché efímera **1 h** (`cacheCreationEphemeral1hInputTokens`) + `--effort` hasta `max` | `\$0.01529` | Planificación compleja, refactorización de repositorios completos (1M), revisión adversarial profunda |
+| `sonnet` | **`claude-sonnet-5-6`** | **Gen 5.6** *(más reciente que `claude-sonnet-5-5` en `agy`)* | `1,000,000` / `128,000` | Caché efímera **1 h** + salida estructurada rápida `128k` | `\$0.00903` | Caballo de batalla diario en código, documentos extensos, revisión cruzada contra Gemini 4 |
+| `fable` | **`claude-fable-5-2`** | **Exclusivo Claude Max/Ultra** *(no existe en `agy` ni Vertex estándar)* | `1,000,000` / `128,000` | Caché efímera **1 h** + razonamiento profundo ultra-frontera | `\$0.04872` | **Árbitro supremo** en alta entropía ($H > 0.90$), algoritmos formales, rescate de bugs raíz en ronda 2/3 |
+| `haiku` | **`claude-haiku-5-5`** | Gen 5.5 con `thinkingTokens` adaptativos | `1,000,000` / `128,000` | Caché efímera **1 h** + baja latencia | `\$0.00077` | Clasificación, validación rápida, extracción ligera y nivel `economico` independiente |
+
+#### B. Servicios cloud alojados en Anthropic, subcomandos multiagente y herramientas del CLI `2.1.354`
+
+| Servicio / Capacidad en `claude 2.1.354` | Mecanismo técnico verificado | Valor directo para OR27 |
+|---|---|---|
+| **`claude ultrareview`** | `claude ultrareview [target] --json --no-post --trust-workspace` | Ejecuta en la nube de Anthropic una flota multiagente de auditoría de bugs, condiciones de carrera y seguridad sobre una rama o entrega, devolviendo `bugs.json` estructurado (`Compuerta G2+`). |
+| **Sesiones Cloud y Teleport** | `--cloud`, `--teleport`, `--environment` | Descarga ejecuciones largas a cómputo remoto en `claude.ai/code` y recupera el estado localmente. |
+| **Agentes en segundo plano y Worktrees** | `claude agents --json`, `--bg`, `--worktree`, `attach`, `logs`, `stop`, `respawn` | Aislamiento por árbol Git (`EnterWorktree`/`ExitWorktree`) y monitoreo no bloqueante JSON de subagentes (`Explore`, `Plan`, `general-purpose`, `web-fetch`). |
+| **28 herramientas nativas + 54 skills** | `Task`, `Workflow`, `WebSearch`, `CronCreate`, `ScheduleWakeup`, `RemoteTrigger`, `Monitor`, `ReportFindings`, `/deep-research`, `/security-review`, `/advisor`, `/eval-builder`, `/dataviz`, `/batch` | Capacidades de búsqueda web viva, investigación profunda y revisión de seguridad activables selectivamente bajo listas blancas estrictas. |
+| **Puentes de navegador, remoto y token headless** | `--chrome`, `--remote-control`, `--desktop`, `claude setup-token`, `claude auto-mode`, `claude gateway` | Token de suscripción de larga duración para ejecución desatendida (`setup-token`) e inspección de reglas `auto-mode` (`allow` / `soft_deny` / `hard_deny`). |
+
+#### C. Ecosistema MCP conectado (4 conectores cloud `claude.ai` + plugins oficiales + 10 MCPs locales)
+
+| Categoría | Conectores / Servidores detectados | Estado verificado | Frontera de seguridad requerida en OR27 |
+|---|---|---|---|
+| **Conectores remotos `claude.ai` (OAuth 1P)** | **Claude Docs** (`pages/mcp`), **Google Calendar**, **Google Drive**, **Gmail** | `4/4 √ Connected` | Solo bajo perfil explícito *opt-in*, redacción PII L1 y compuerta HITL durable `esperando_aprobacion` antes de cualquier escritura externa. |
+| **Suite local de Literatura Científica (8 MCPs)** | `openalex`, `arxiv`, `semantic-scholar`, `crossref`, `pubmed`, `europepmc`, `google-scholar`, `core` | Registrados en perfil local | Habilitables en perfil de **solo lectura** (`--strict-mcp-config`) envolviendo resultados con escudo `nonce` anti-*prompt injection*. |
+| **Plugins oficiales de ingeniería y diseño** | `context7` (docs vivos de SDKs), `superpowers 6.1.1`, `figma 2.2.81`, `frontend-design` | `context7` y `superpowers` habilitados (`figma` requiere OAuth) | `context7` ideal en modo solo lectura para evitar APIs deprecadas al generar código con frameworks recientes. |
+| **Puentes locales multiagente** | `codex-agent`, `claude-agent` (`.NET` MCP locales) | Registrados en perfil local | Mantener **deshabilitados** desde OR27 (`--strict-mcp-config`) para evitar recursión de orquestadores fuera de las compuertas `G0–G2`. |
+
+#### D. Beneficios adicionales del plan Claude Max fuera del CLI y diagnóstico de brecha actual en OR27
+1. **\$100 USD/mes incluidos en créditos de Claude Developer Platform (Anthropic API, no acumulables mes a mes):**
+   - Permiten consumir directamente por HTTPS capacidades exclusivas de la API que no gastan la ventana interactiva de 5 horas de Claude Code: **Message Batches API (-50 % de costo)** para evaluaciones masivas asíncronas, **Citations API** para anclar afirmaciones a carácter/página exacta sobre PDFs, **Files API**, **Prompt Caching de 1 hora** y **Claude Agent SDK**.
+2. **Claude Web y Desktop (`claude.ai`):** Deep Research multi-paso, Claude Cowork, Projects persistentes y Artifacts/Pages compartibles.
+3. **Causa técnica exacta por la que `claude` figura hoy desactivado en OR27 (sin modificar código todavía):**
+   - `app/proveedores.py:329` exige igualdad estricta `info["version"] == "2.1.332"` frente a la versión instalada **`2.1.354`** (a diferencia de `agy`, que ya usa `_version_compatible` `>=`).
+   - `app/proveedores.py:459` exige igualdad estricta `real == ruta.canonico`, pero `inventario/claude-qwen.json` sigue declarando `claude-opus-5-5` y `claude-sonnet-5-5` mientras la suscripción Max resuelve **`claude-opus-5-6`** y **`claude-sonnet-5-6`**.
+   - `inventario/precios_modelos.json` aún no incluye `"claude"` dentro de las rutas cubiertas por suscripción plana ni las entradas explícitas de tarifas de referencia para `claude-opus-5-6`, `claude-sonnet-5-6` y `claude-fable-5-2`.
 
 ---
 
@@ -176,6 +219,7 @@ flowchart TD
   - **Capacidades cloud y multiagente de Claude Code `2.1.354`:** `claude ultrareview` (revisión multiagente en la nube para ramas/PRs), sesiones en la nube (`--cloud`, `--teleport`), Remote Control (`--remote-control`), agentes en segundo plano (`--bg`, `claude agents`, `RemoteTrigger`, `CronCreate`/`ScheduleWakeup`, `Workflow`), `Claude in Chrome` (`--chrome`), puente con Claude Desktop (`--desktop`), `WebSearch` nativo y **\$100 USD/mes incluidos en créditos de Claude API / Developer Platform** al vincular organización en Claude Console.
   - **Ecosistema MCP y Plugins instalados localmente:** plugins oficiales (`superpowers 6.1.1`, `context7`, `figma 2.2.81`, `frontend-design`) + 10 servidores MCP locales (`codex-agent`, `claude-agent` y 8 MCPs científicos: `openalex`, `arxiv`, `semantic-scholar`, `crossref`, `pubmed`, `europepmc`, `google-scholar`, `core`).
 - **Brecha detectada en OR27 (registrada sin tocar código aún):** `inventario/claude-qwen.json` sigue fijado en `"2.1.332"` con canónicos `5-5`, y `app/proveedores.py` exige igualdad exacta de versión (`info["version"] != version`) y de modelo canónico (`real != ruta.canonico`), por lo que OR27 tiene actualmente desactivado el carril `claude` directo pese a contar con la suscripción `max_5x` activa.
+- **Propuesta arquitectónica integral formulada para validación del usuario (antes de tocar código):** diseño de aprovechamiento dual **Google AI Ultra 20x + Claude Max (`max_5x`) + \$100/mes Claude API** estructurado en 3 ejes — **Tareas** (razonamiento extremo con `Fable 5.2`, síntesis de 1M tokens / `128k` salida sin fragmentación, investigación científica verificada con 8 MCPs + `context7` + Citations API, productividad ejecutiva personal Gmail/Calendar/Drive/Docs con HITL y auditoría `ultrareview`), **Flujos** (independencia real de doble infraestructura Google ↔ Anthropic first-party, escalera cognitiva consciente de ventana 5 h/semanal, 3 perfiles confinados de herramientas `P0/P1/P2` y compuerta `G2+ UltraReview`) y **Procesos** (tolerancia a auto-updates `>= 2.1.354`, caché efímera de 1 h, FinOps paralelo dual `Ultra + Max` con reserva protectora de cuota y uso mensual de los \$100 USD de créditos API en Message Batches `-50 %` y Citations API con llave en Secret Manager).
 
 ---
 
@@ -184,7 +228,11 @@ flowchart TD
 1. **Activación manual única del conector Cloud Billing Export → `or27_finops` en GCP Console:** vincular en *Billing → Billing export* el Standard Usage Cost Export hacia `or27-lab-2026.or27_finops` para que `/api/finops/conciliacion` pase automáticamente de `export_pendiente_sin_filas` a conciliación contable diaria con filas reales tras la ventana inicial de 24 h.
 2. **Panel visual de Gobierno de Virtual API Keys y SLOs dentro de la UI (`#gobierno`):** los endpoints REST (`/api/gobierno/claves`, `/api/gobierno/gcp-api-keys`, `/api/gobierno/auditoria`, `/api/salud` SLOs y `/api/tareas/{id}/integridad-auditoria`) ya están operativos; si se desea para demos visuales rápidas sin usar `curl`/Postman, puede añadirse una pestaña hermana en la UI para emitir/rotar Virtual Keys y verificar la cadena hash SHA-256 con 1 clic.
 3. **Ejecución selectiva de `--vertex-eval` en vivo antes de cambios mayores de modelo frontera:** aprovechar el constructor `construir_payload_vertex_eval_service` de [eval_gate.py](evaluacion/eval_gate.py) para comparar pares de versiones de prompts sobre Vertex AI Gen AI Evaluation Service cuando salgan nuevas generaciones de Gemini o Claude.
-4. **Reactivación de Claude Max (`max_5x` · Claude Code `2.1.354+`) en OR27 con `claude-opus-5-6`, `claude-sonnet-5-6` y `claude-fable-5-2`:** habilitar compatibilidad de versión `>= 2.1.354` en `app/proveedores.py` (igual que `agy`), actualizar `inventario/claude-qwen.json` y `inventario/precios_modelos.json` (incluyendo `claude` en `rutas_cubiertas_suscripcion_ultra` / cobertura suscripción Max para que FinOps calcule `api_equivalente_usd` sin contar desembolso neto) y sumar `claude-fable-5-2` + `claude-opus-5-6` como segunda fuente real de cuota plana junto a Google AI Ultra 20x.
+4. **Arquitectura Dual Google AI Ultra 20x + Claude Max (`max_5x` · Claude Code `2.1.354+`) + \$100 USD/mes Claude API en OR27 (Propuesta en revisión por el usuario):**
+   - **Capa 1 · Reactivación resiliente e independencia de doble infraestructura:** compatibilidad SemVer `>= 2.1.354` en `app/proveedores.py`, actualización a `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-fable-5-2` y `claude-haiku-5-5` en `inventario/claude-qwen.json`, streaming NDJSON en vivo + `--exclude-dynamic-system-prompt-sections` (caché 1 h), y cobertura de suscripción plana en `inventario/precios_modelos.json` con protector de ventana 5 h/semanal para `Fable 5.2`.
+   - **Capa 2 · Escalera cognitiva, árbitro `Fable 5.2` y entregas de `128k` sin fragmentación:** usar `Fable 5.2` como juez de desempate en alta entropía ($H > 0.90$) y rescate de bugs complejos en ronda 2/3, y aprovechar `1M` entrada / `128k` salida de `Opus 5.6` / `Sonnet 5.6` para auditorías e informes masivos coherentes en un solo paso.
+   - **Capa 3 · Perfiles confinados `P1` (Investigación Científica + `context7`) y `P2` (Productividad Ejecutiva Gmail/Calendar/Drive/Docs con HITL):** listas blancas MCP estrictas (`--strict-mcp-config`) sin `Bash`/`Write` en host, protegidas por escudo `nonce` anti-*injection*, redacción PII L1 y pausa `esperando_aprobacion`.
+   - **Capa 4 · Compuerta `G2+ UltraReview` y aprovechamiento de los \$100 USD/mes de créditos Claude API:** auditoría multiagente cloud `claude ultrareview --json --no-post` sobre entregables críticos, y consumo mensual de los \$100 USD de créditos API (con llave custodiada en Secret Manager) para **Citations API** sobre PDFs y **Message Batches API (-50 %)** en baterías nocturnas `evaluacion/` / `pass^k` sin gastar cuota interactiva de Claude Max.
 
 ---
 

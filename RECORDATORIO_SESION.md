@@ -620,3 +620,9 @@ Validaciones del arnés durante el ciclo: 20 contratos, 18 runner, 30 arnés, 14
 
 Para retomar en cualquier sesión futura basta con consultar **[MEMORIA_DISENO_OR27.md](MEMORIA_DISENO_OR27.md)** y ejecutar `.\iniciar_or27_cloud.ps1`.
 
+### Discovery de Suscripción Claude Max (`max_5x` · Claude Code `2.1.354`) y Propuesta de Integración · 21 de diciembre de 2026 (Noche)
+
+- Se inventariaron en vivo todos los recursos accesibles desde **Claude Code `2.1.354`** bajo la suscripción **Claude Max (`planTier: "max_5x"`)**: modelos `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-fable-5-2` (exclusivo Max/Ultra) y `claude-haiku-5-5` (todos con `1M` contexto, `128k` salida y caché efímera de `1 h`), auditoría cloud `claude ultrareview --json`, sesiones `--cloud`/`--bg`/`--worktree`, los 4 conectores remotos `claude.ai` conectados (`Claude Docs`, `Google Calendar`, `Google Drive`, `Gmail`), plugins oficiales (`context7`, `superpowers`, `figma`, `frontend-design`), la suite local de 8 MCPs científicos y los **\$100 USD/mes en créditos de Claude Developer Platform (API)**.
+- El inventario completo y la propuesta arquitectónica de aprovechamiento dual (**Google AI Ultra 20x + Claude Max 5x**) quedaron guardados en **[MEMORIA_DISENO_OR27.md](MEMORIA_DISENO_OR27.md)** (Secciones 2, 5 y 6), a la espera de aprobación del usuario antes de modificar `app/proveedores.py` o `inventario/`.
+
+
