@@ -25,6 +25,58 @@ PLANES = {
         ("Ejecutar el programa en aislamiento", "ejecucion", ["salida.txt"]),
         ("Verificar el programa y su salida real", "revision", []),
     ],
+    "multimedia": [
+        ("Diseñar guion estructurado storyboard.json", "texto", ["storyboard.json"]),
+        ("Producir medios MiniMax-H3 Video 2K / Speech 2.8 HD / Music 3.0", "multimedia", []),
+        ("Verificar artefactos binarios G2-Media (ffprobe + SHA-256)", "revision", []),
+    ],
+}
+
+ESQUEMA_STORYBOARD = {
+    "type": "object",
+    "properties": {
+        "videos": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "ruta": {"type": "string"},
+                    "modelo": {"type": "string"},
+                    "prompt": {"type": "string"},
+                },
+                "required": ["ruta", "modelo", "prompt"],
+                "additionalProperties": False,
+            },
+        },
+        "locuciones": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "ruta": {"type": "string"},
+                    "modelo": {"type": "string"},
+                    "texto": {"type": "string"},
+                },
+                "required": ["ruta", "modelo", "texto"],
+                "additionalProperties": False,
+            },
+        },
+        "musica": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "ruta": {"type": "string"},
+                    "modelo": {"type": "string"},
+                    "prompt": {"type": "string"},
+                },
+                "required": ["ruta", "modelo", "prompt"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["videos", "locuciones", "musica"],
+    "additionalProperties": False,
 }
 
 
@@ -237,6 +289,70 @@ def preparar_correccion(t, indice, datos):
     db.actualizar(t, review="", veredicto="")
 
 
+def generar_multimedia(t, selector, root):
+    import json as _json
+    from . import minimax_multimodal
+
+    flow = t["flujo"]
+    refs = _referencias_imagen(t, root)
+    paso_guion = t["plan"][0]
+    if paso_guion["estado"] != "completado":
+        prompt_sb = instruccion(
+            "Diseña un storyboard.json válido para producción audiovisual determinista con MiniMax-H3 (Video 2K con audio), "
+            "speech-2.8-hd (locución) y music-3.0 (música). Incluye solo las listas solicitadas por el usuario (al menos un elemento en total).",
+            solicitud=solicitud(t),
+            imagen_referencia=refs[0].name if refs else "",
+        )
+        sb, modelo_sb, ev_sb = selector.pedir(
+            paso_guion["titulo"],
+            "texto",
+            prompt_sb,
+            ESQUEMA_STORYBOARD,
+            lambda d: d if (d.get("videos") or d.get("locuciones") or d.get("musica")) else (_ for _ in ()).throw(Fallo("contrato", "El storyboard debe incluir al menos un activo multimedia.")),
+            step=paso_guion,
+        )
+        if refs and sb.get("videos"):
+            sb["videos"][0]["first_frame"] = str(refs[0])
+        sb_txt = _json.dumps(sb, ensure_ascii=False, indent=2)
+        conservar(t, [archivo("storyboard.json", sb_txt)], modelo_sb, ev_sb)
+        flow["storyboard"] = sb
+        paso_guion["estado"] = "completado"
+        db.actualizar(t)
+    sb = flow.get("storyboard") or _json.loads(next(a["contenido"] for a in leer_version(t) if a["ruta"] == "storyboard.json"))
+    carpeta_media = root / "registros" / f"turno-{turno(t)}" / "multimedia"
+    try:
+        res_mm, ev_mm = operacion(
+            t,
+            1,
+            "mmx:MiniMax-H3",
+            "1.0.19",
+            lambda: minimax_multimodal.ejecutar_storyboard_multimedia(sb, carpeta_media),
+        )
+    except minimax_multimodal.ErrorMiniMaxMultimodal as exc:
+        raise Fallo("bloqueada", str(exc)) from exc
+    for art in res_mm["artefactos"]:
+        nombre_art = art["ruta"]
+        datos_bin = (carpeta_media / nombre_art).read_bytes()
+        ruta_reg = root / "registros" / f"turno-{turno(t)}" / "version-1" / str(ev_mm) / nombre_art
+        db.guardar(ruta_reg, datos_bin)
+        db.guardar(root / "resultado" / nombre_art, datos_bin)
+        flow["entregas"][nombre_art] = {
+            "modelo": f"mmx:{art['modelo']}",
+            "evento": ev_mm,
+            "turno": turno(t),
+            "version": 1,
+            "sha256": art["sha256"],
+        }
+    leer_version(t, publicar=True)
+    resumen_g2 = ", ".join(f"{a['ruta']} ({a['bytes']} B, sha256={a['sha256'][:12]})" for a in res_mm["artefactos"])
+    t["plan"][2].update(estado="completado", modelo="G2-Media")
+    guardar_juicio(
+        t,
+        {"veredicto": "APROBADO", "evidencia": f"Artefactos multimedia verificados por G2-Media: {resumen_g2}", "cambios": ""},
+        "G2-Media",
+    )
+
+
 def procesar(t, selector):
     flow = t["flujo"]
     modo = flow["modo"]
@@ -248,6 +364,8 @@ def procesar(t, selector):
         db.actualizar(t, plan=pasos)
     if modo == "imagen":
         generar_imagen(t, root)
+    elif modo == "multimedia":
+        generar_multimedia(t, selector, root)
     else:
         indice = 1 if modo == "audio" else 0
         if modo == "audio":

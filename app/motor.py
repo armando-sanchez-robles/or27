@@ -107,19 +107,39 @@ def producir(t, selector):
             salida, modelo, evento = producir_informe_partes(t, selector, step, previos, espacio)
         else:
             contrato = ejecucion.contrato_web(t["plan"], archivos_trabajo(t))
-            prompt = instruccion("""Redacta el contenido íntegro, directamente utilizable, de cada ruta del paso.
+            guia_3d = ""
+            if flow.get("estrategia") == "web_3d_interactiva":
+                guia_3d = (
+                    "\nConvenciones 3D Web obligatorias (or27-3d-web): usa eje +Y arriba, +Z al observador, "
+                    "WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }), manejo responsive de resize "
+                    "y asigna window.__OR27_3D_READY__ = true tras el primer frame sin console.error."
+                )
+            pref_previa = flow.get("preferencia", "")
+            usar_kimi_3d = (
+                flow.get("estrategia") == "web_3d_interactiva"
+                and not pref_previa
+                and "kimi:kimi-code/k3.1-pro-highspeed" in proveedores.RUTAS
+                and bool(proveedores.RUTAS["kimi:kimi-code/k3.1-pro-highspeed"].binario)
+            )
+            if usar_kimi_3d:
+                flow["preferencia"] = "kimi:kimi-code/k3.1-pro-highspeed"
+            try:
+                prompt = instruccion("""Redacta el contenido íntegro, directamente utilizable, de cada ruta del paso.
 Devuelve solo las rutas indicadas con contenido final completo. No entregues anexos aislados,
 instrucciones para completar el trabajo ni descripciones de lo que harías. No incluyas cercos Markdown
 alrededor del contenido. Mantén coherencia con los archivos anteriores, que ya están terminados.
 Para un TXT usa texto plano y títulos legibles. No afirmes haber ejecutado pruebas.""" + (
-                "\nImplementa y conserva este contrato de ejecución cuando trabajes en app.py:\n" + contrato if contrato else ""),
-                solicitud=solicitud(t), criterios=flow["criterios"], tarea=step["instruccion"],
-                rutas=step["rutas"], anteriores=previos, entrega_actual=archivos_trabajo(t),
-                contrato_arranque=contrato)
-            salida, modelo, evento = selector.pedir(f"Turno {turno(t)} · Paso {n} · {step['titulo']}", step["tipo"],
-                prompt, ENTREGA, lambda x: revisar_archivos(
-                    x, step["rutas"], espacio, solicitud=solicitud(t),
-                    fuentes={a["ruta"] for a in archivos_trabajo(t)}), step=step)
+                    "\nImplementa y conserva este contrato de ejecución cuando trabajes en app.py:\n" + contrato if contrato else "") + guia_3d,
+                    solicitud=solicitud(t), criterios=flow["criterios"], tarea=step["instruccion"],
+                    rutas=step["rutas"], anteriores=previos, entrega_actual=archivos_trabajo(t),
+                    contrato_arranque=contrato)
+                salida, modelo, evento = selector.pedir(f"Turno {turno(t)} · Paso {n} · {step['titulo']}", step["tipo"],
+                    prompt, ENTREGA, lambda x: revisar_archivos(
+                        x, step["rutas"], espacio, solicitud=solicitud(t),
+                        fuentes={a["ruta"] for a in archivos_trabajo(t)}), step=step)
+            finally:
+                if usar_kimi_3d:
+                    flow["preferencia"] = pref_previa
         conservar(t, salida, modelo, evento)
         step["estado"] = "completado"
         db.actualizar(t)
@@ -400,6 +420,8 @@ def ejecutar(tid):
             req_actual, rutas_base, contiene_sensibles=g0["contiene_sensibles"]
         )
         estrategia = estrategias.REGISTRO.seleccionar(req_actual, rutas_base, modo_forzado=t["flujo"].get("modo", "auto"))
+        if t["flujo"].get("modo") in (None, "", "auto") and estrategia.modo_flujo in ("multimedia", "imagen", "audio", "ejecutar"):
+            t["flujo"]["modo"] = estrategia.modo_flujo
         politica_cap = observabilidad.PoliticaCapacidadesTarea.para_solicitud(privilegios, t["flujo"])
         t["flujo"]["estrategia"] = estrategia.id
         t["flujo"]["politica_capacidades"] = {

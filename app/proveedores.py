@@ -704,3 +704,41 @@ def sanear_entorno_local_clis(*, home_dir: Path | None = None, dry_run: bool = T
                 cfg_oc.write_text(nuevo_oc, encoding="utf-8")
 
     return {"dry_run": bool(dry_run), "acciones_detectadas": len(acciones), "acciones": acciones}
+
+
+SKILLS_CROSS_AGENT_ESPERADOS = ("or27-contracts", "sec-review", "or27-3d-web", "or27-media-studio")
+CLIS_CODIGO_CROSS_SKILL = ("claude", "codex", "kimi", "qwen", "opencode", "grok", "vibe")
+
+
+def validar_repositorio_skills_unificado(raiz: Path | None = None) -> dict:
+    """Valida que `.agents/skills/*/SKILL.md` cumpla frontmatter YAML, presupuesto de contexto y cero secretos."""
+    base = (Path(raiz) if raiz is not None else Path(__file__).resolve().parent.parent) / ".agents" / "skills"
+    validados: list[dict] = []
+    errores: list[str] = []
+    patron_secreto = re.compile(r"(?:sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|xai-[A-Za-z0-9_-]{20,})")
+
+    for slug in SKILLS_CROSS_AGENT_ESPERADOS:
+        archivo = base / slug / "SKILL.md"
+        if not archivo.is_file():
+            errores.append(f"Falta SKILL.md obligatorio: {slug}")
+            continue
+        texto = archivo.read_text(encoding="utf-8")
+        if not texto.startswith("---\n") or "\n---\n" not in texto[4:]:
+            errores.append(f"Frontmatter YAML inválido en {slug}/SKILL.md")
+            continue
+        cabecera = texto[4:].split("\n---\n", 1)[0]
+        if "name:" not in cabecera or "description:" not in cabecera:
+            errores.append(f"Frontmatter sin name/description en {slug}/SKILL.md")
+        if len(texto.encode("utf-8")) > 8192:
+            errores.append(f"Skill {slug} excede el presupuesto Zero-Bloat de 8 KiB.")
+        if patron_secreto.search(texto):
+            errores.append(f"Posible secreto detectado en {slug}/SKILL.md")
+        validados.append({"skill": slug, "bytes": len(texto.encode("utf-8")), "clis_compatibles": list(CLIS_CODIGO_CROSS_SKILL)})
+
+    return {
+        "valido": len(errores) == 0,
+        "directorio": str(base),
+        "clis_compatibles": list(CLIS_CODIGO_CROSS_SKILL),
+        "skills": validados,
+        "errores": errores,
+    }

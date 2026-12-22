@@ -150,7 +150,12 @@ def _inferir_familia(identificador: str) -> str:
         ("glm", "glm"),
         ("zai", "glm"),
         ("kimi", "kimi"),
+        ("minimax", "minimax"),
+        ("hailuo", "minimax"),
+        ("speech-", "minimax"),
+        ("music-", "minimax"),
         ("grok", "grok"),
+        ("mistral", "mistral"),
     ):
         if pref in limpio:
             return fam
@@ -180,8 +185,8 @@ def resolver_tarifa_modelo(
         if clave in modelos:
             return clave, modelos[clave]
 
-    # Variantes con sufijos de esfuerzo (-low, -medium, -high, -xhigh) comparten precio por millón de tokens con su base
-    sin_esfuerzo = re.sub(r"-(?:low|medium|high|xhigh|max|ultra)$", "", candidato_corto)
+    # Variantes con sufijos de esfuerzo (-low, -medium, -high, -xhigh, -build) comparten precio por millón de tokens con su base
+    sin_esfuerzo = re.sub(r"-(?:low|medium|high|xhigh|max|ultra|build)$", "", candidato_corto)
     for suf in ("", "-low"):
         if (sin_esfuerzo + suf) in modelos:
             return sin_esfuerzo + suf, modelos[sin_esfuerzo + suf]
@@ -203,6 +208,25 @@ def estimar_tokens_texto(texto: str, *, catalogo: dict | None = None) -> int:
     return max(1, int(math.ceil(total_bytes / ratio)))
 
 
+def resolver_suscripcion_plana(proveedor_cli: str, modelo: str, *, catalogo: dict | None = None) -> str:
+    """Resuelve la modalidad de cobertura de las 9 suscripciones planas según (proveedor_cli, prefijo_modelo)."""
+    cat = catalogo or cargar_catalogo_precios()
+    cli_norm = (proveedor_cli or "").strip().casefold()
+    mod_norm = (modelo or "").strip().casefold()
+    for item in cat.get("suscripciones_planas") or ():
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("cli") or "").strip().casefold() != cli_norm:
+            continue
+        pref = str(item.get("prefijo_modelo") or "").strip().casefold()
+        if not pref or mod_norm.startswith(pref):
+            return str(item.get("id") or "")
+    rutas_ultra = {x.casefold() for x in cat.get("rutas_cubiertas_suscripcion_ultra", ())}
+    if cli_norm in rutas_ultra:
+        return "google_ai_ultra_20x"
+    return ""
+
+
 def calcular_costo_operacion(
     *,
     proveedor_cli: str,
@@ -221,6 +245,7 @@ def calcular_costo_operacion(
     colab_ccu: float = 0.0,
     costo_reportado_proveedor_usd: float | None = None,
     cubierto_por_creditos_gcp: bool = True,
+    es_batch: bool = False,
     catalogo: dict | None = None,
 ) -> dict:
     """Calcula la triple contabilidad paralela FOCUS (ListCost API equivalente vs. BilledCost GCP vs. EffectiveCost neto)."""
@@ -244,12 +269,14 @@ def calcular_costo_operacion(
 
     mult_map = cat["multiplicadores_region"]
     mult_reg = float(mult_map.get(region, mult_map.get("global", 1.0)))
+    bolsas = cat.get("bolsas_creditos_api") if isinstance(cat.get("bolsas_creditos_api"), dict) else {}
+    factor_batch = float(bolsas.get("descuento_batch_api_ratio", 1.0)) if es_batch else 1.0
 
-    costo_in = (in_tok / ESCALA_MILLON) * tasa_in * mult_reg
-    costo_out = (out_tok / ESCALA_MILLON) * tasa_out * mult_reg
-    costo_cr = (cr_tok / ESCALA_MILLON) * tasa_cr * mult_reg
-    costo_cw = (cw_tok / ESCALA_MILLON) * tasa_cw * mult_reg
-    costo_rs = (rs_tok / ESCALA_MILLON) * tasa_rs * mult_reg
+    costo_in = (in_tok / ESCALA_MILLON) * tasa_in * mult_reg * factor_batch
+    costo_out = (out_tok / ESCALA_MILLON) * tasa_out * mult_reg * factor_batch
+    costo_cr = (cr_tok / ESCALA_MILLON) * tasa_cr * mult_reg * factor_batch
+    costo_cw = (cw_tok / ESCALA_MILLON) * tasa_cw * mult_reg * factor_batch
+    costo_rs = (rs_tok / ESCALA_MILLON) * tasa_rs * mult_reg * factor_batch
     costo_img = imgs * tasa_img
 
     inf = cat["infraestructura"]
@@ -267,17 +294,26 @@ def calcular_costo_operacion(
         api_equivalente = calculado_lista
 
     cli_norm = (proveedor_cli or "").strip().casefold()
-    rutas_ultra = {x.casefold() for x in cat.get("rutas_cubiertas_suscripcion_ultra", ())}
     rutas_gcp = {x.casefold() for x in cat.get("rutas_facturadas_gcp_creditos", ())}
+    suscripcion_plana = resolver_suscripcion_plana(proveedor_cli, modelo, catalogo=cat)
 
-    if cli_norm in rutas_ultra:
+    if suscripcion_plana:
+        # ADR-015 Regla 6: Las 9 suscripciones planas jamás suman total_cost_usd de lista a desembolso_neto_usd ($0.00 real)
         gcp_bruto = costo_compute
         desembolso_neto = 0.0
-        modalidad_cobertura = "google_ai_ultra_20x"
+        modalidad_cobertura = suscripcion_plana
     elif cli_norm in rutas_gcp:
         gcp_bruto = api_equivalente
         desembolso_neto = 0.0 if cubierto_por_creditos_gcp else gcp_bruto
         modalidad_cobertura = "gcp_creditos_100usd" if cubierto_por_creditos_gcp else "gcp_payg"
+    elif cli_norm == "anthropic-api":
+        gcp_bruto = costo_compute
+        desembolso_neto = 0.0
+        modalidad_cobertura = "anthropic_api_creditos_100usd_batch" if es_batch else "anthropic_api_creditos_100usd"
+    elif cli_norm == "openai-api":
+        gcp_bruto = costo_compute
+        desembolso_neto = 0.0
+        modalidad_cobertura = "openai_api_creditos_200usd_batch" if es_batch else "openai_api_creditos_200usd"
     else:
         gcp_bruto = costo_compute
         desembolso_neto = float(costo_reportado_proveedor_usd) if costo_reportado_proveedor_usd is not None else 0.0
@@ -336,12 +372,14 @@ def extraer_tokens_dict_uso(uso: dict | None) -> dict:
     if not isinstance(uso, dict):
         return {"exacto": False, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0}
 
+    cache_sub = uso.get("cache") if isinstance(uso.get("cache"), dict) else {}
     in_tok = _entero_no_negativo(
         uso.get("input_tokens")
         or uso.get("inputTokens")
         or uso.get("prompt_tokens")
         or uso.get("promptTokenCount")
         or uso.get("prompt")
+        or uso.get("input")
     )
     out_tok = _entero_no_negativo(
         uso.get("output_tokens")
@@ -349,22 +387,28 @@ def extraer_tokens_dict_uso(uso: dict | None) -> dict:
         or uso.get("completion_tokens")
         or uso.get("candidatesTokenCount")
         or uso.get("candidates")
+        or uso.get("output")
     )
     cr_tok = _entero_no_negativo(
         uso.get("cache_read_input_tokens")
         or uso.get("cacheReadInputTokens")
+        or uso.get("cached_input_tokens")
+        or uso.get("cachedTokens")
         or uso.get("cached_tokens")
         or uso.get("cachedContentTokenCount")
+        or cache_sub.get("read")
     )
     cw_tok = _entero_no_negativo(
         uso.get("cache_creation_input_tokens")
         or uso.get("cacheCreationInputTokens")
         or uso.get("cache_write_tokens")
+        or cache_sub.get("write")
     )
     rs_tok = _entero_no_negativo(
         uso.get("reasoning_tokens")
         or uso.get("reasoningTokens")
         or uso.get("thoughtsTokenCount")
+        or uso.get("reasoning")
         or (uso.get("output_tokens_details") or {}).get("reasoning_tokens")
     )
     exacto = (in_tok + out_tok + cr_tok + cw_tok + rs_tok) > 0
@@ -550,6 +594,7 @@ def registrar_uso_y_costo(
     gpu_l4_segundos: float = 0.0,
     colab_ccu: float = 0.0,
     costo_reportado_proveedor_usd: float | None = None,
+    es_batch: bool = False,
     emitir_sse: bool = True,
 ) -> dict:
     """Calcula el costo FOCUS, lo persiste en cost_ledger (append-only) y emite COST_UPDATED en tiempo real."""
@@ -570,6 +615,7 @@ def registrar_uso_y_costo(
         gpu_l4_segundos=gpu_l4_segundos,
         colab_ccu=colab_ccu,
         costo_reportado_proveedor_usd=costo_reportado_proveedor_usd,
+        es_batch=es_batch,
     )
     ahora = time.time()
     tenant_limpio = (tenant_id or "personal").strip()[:80] or "personal"
@@ -1215,6 +1261,7 @@ def resumen_tablero_finops(*, tenant_id: str = "", limite_tareas: int = 25, ahor
         "mes": mes,
         "presupuesto": presupuesto,
         "alerta_cloud_billing": ultima_alerta_cloud_billing(),
+        "federacion_suscripciones": estado_suscripciones_y_guardas(filas_mes=filas, catalogo=cat, ahora_ts=ts_ref),
         "economia_unitaria": {
             "tareas_con_costo": len(por_tarea_acc),
             "tareas_aprobadas": len(aprobadas),
@@ -1225,6 +1272,178 @@ def resumen_tablero_finops(*, tenant_id: str = "", limite_tareas: int = 25, ahor
         "por_tarea": sorted(por_tarea_acc.values(), key=lambda x: -x["updated"])[: max(1, min(200, int(limite_tareas)))],
         "por_rol": sorted(por_rol_acc.values(), key=lambda x: -x["api_equivalente_usd"]),
         "por_proyecto": sorted(por_tenant_acc.values(), key=lambda x: -x["api_equivalente_usd"]),
+    }
+
+
+def inspeccionar_modo_autenticacion_vibe(*, home_dir: Path | None = None) -> dict:
+    """Inspecciona whoami_cache.json de Mistral Vibe sin leer ni exponer llaves API ni correos."""
+    base = Path(home_dir) if home_dir is not None else Path.home()
+    ruta = base / ".vibe" / "whoami_cache.json"
+    if not ruta.is_file():
+        return {"detectado": False, "mechanism": "desconocido", "has_paid_vibe_entitlement": False}
+    try:
+        raw = json.loads(ruta.read_text(encoding="utf-8"))
+        info = raw.get("data") if isinstance(raw.get("data"), dict) else raw
+        mec = str(info.get("auth_mechanism") or info.get("mechanism") or "api_key")
+        ent = bool(info.get("has_paid_vibe_entitlement", False))
+        return {"detectado": True, "mechanism": mec, "has_paid_vibe_entitlement": ent}
+    except (OSError, ValueError):
+        return {"detectado": False, "mechanism": "desconocido", "has_paid_vibe_entitlement": False}
+
+
+def verificar_tope_bolsa_creditos_api(
+    proveedor_api: str,
+    *,
+    costo_estimado_llamada_usd: float = 0.0,
+    ahora_ts: float | None = None,
+    catalogo: dict | None = None,
+) -> dict:
+    """Verifica topes preventivos duros ($95 Claude API / $190 OpenAI API desde catálogo) para garantizar $0 tarjeta."""
+    cat = catalogo or cargar_catalogo_precios()
+    bolsas = cat.get("bolsas_creditos_api") if isinstance(cat.get("bolsas_creditos_api"), dict) else {}
+    ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
+    filas = _consultar_filas_ledger_ventana(inicio_mes_utc_ts(ts_ref), ts_ref + 60)
+
+    prov_norm = (proveedor_api or "").strip().casefold()
+    if prov_norm == "anthropic-api":
+        tope = float(bolsas["anthropic_api_tope_preventivo_usd"])
+        credito_total = float(bolsas["anthropic_api_creditos_mensuales_usd"])
+    elif prov_norm == "openai-api":
+        tope = float(bolsas["openai_api_tope_preventivo_usd"])
+        credito_total = float(bolsas["openai_api_creditos_mensuales_usd"])
+    else:
+        raise ValueError(f"Bolsa de créditos API desconocida: {proveedor_api!r}")
+
+    gastado = round(
+        sum(float(f["api_equivalente_usd"] or 0.0) for f in filas if str(f["provider"] or "").casefold() == prov_norm),
+        8,
+    )
+    proyectado = round(gastado + max(0.0, float(costo_estimado_llamada_usd)), 8)
+    permitido = proyectado <= tope
+    return {
+        "proveedor_api": prov_norm,
+        "creditos_mensuales_usd": credito_total,
+        "tope_preventivo_usd": tope,
+        "consumido_mes_usd": gastado,
+        "proyectado_usd": proyectado,
+        "restante_preventivo_usd": round(max(0.0, tope - gastado), 8),
+        "permitido": permitido,
+    }
+
+
+def estado_suscripciones_y_guardas(
+    *,
+    filas_mes: list[dict] | None = None,
+    catalogo: dict | None = None,
+    ahora_ts: float | None = None,
+    incluir_cuota_viva_mmx: bool = False,
+) -> dict:
+    """Consolida ahorro por cada una de las 9 suscripciones, las 3 bolsas de créditos ($400/mes) y guardas activas."""
+    cat = catalogo or cargar_catalogo_precios()
+    ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
+    inicio_mes = inicio_mes_utc_ts(ts_ref)
+    filas = (
+        [f for f in filas_mes if float(f.get("created") or 0.0) >= inicio_mes]
+        if filas_mes is not None
+        else _consultar_filas_ledger_ventana(inicio_mes, ts_ref + 60)
+    )
+
+    catalogo_subs: dict[str, dict] = {}
+    for s in cat.get("suscripciones_planas") or ():
+        if isinstance(s, dict) and s.get("id") and s["id"] not in catalogo_subs:
+            catalogo_subs[s["id"]] = {
+                "id": s["id"],
+                "nombre": s.get("nombre") or s["id"],
+                "operaciones": 0,
+                "total_tokens": 0,
+                "ahorro_usd": 0.0,
+                "api_equivalente_usd": 0.0,
+            }
+
+    gasto_grok_7d = 0.0
+    gasto_vibe_mes = 0.0
+    corte_7d = ts_ref - (7 * 86400)
+    for f in filas:
+        cob = str(f.get("modalidad_cobertura") or "")
+        toks = (
+            int(f.get("input_tokens") or 0)
+            + int(f.get("output_tokens") or 0)
+            + int(f.get("cache_read_tokens") or 0)
+            + int(f.get("cache_write_tokens") or 0)
+            + int(f.get("reasoning_tokens") or 0)
+        )
+        api_eq = float(f.get("api_equivalente_usd") or 0.0)
+        ah = float(f.get("ahorro_ultra_usd") or 0.0)
+        if cob in catalogo_subs:
+            entry = catalogo_subs[cob]
+            entry["operaciones"] += 1
+            entry["total_tokens"] += toks
+            entry["ahorro_usd"] = round(entry["ahorro_usd"] + ah, 8)
+            entry["api_equivalente_usd"] = round(entry["api_equivalente_usd"] + api_eq, 8)
+        if cob == "xai_grok_build" and float(f.get("created") or 0.0) >= corte_7d:
+            gasto_grok_7d = round(gasto_grok_7d + api_eq, 8)
+        if cob == "mistral_vibe":
+            gasto_vibe_mes = round(gasto_vibe_mes + api_eq, 8)
+
+    guardas_cfg = cat.get("guardas_cuota") if isinstance(cat.get("guardas_cuota"), dict) else {}
+    bolsas_cfg = cat.get("bolsas_creditos_api") if isinstance(cat.get("bolsas_creditos_api"), dict) else {}
+    vibe_auth = inspeccionar_modo_autenticacion_vibe()
+    tope_grok = float(guardas_cfg.get("grok_semanal_max_api_eq_usd", 1.0))
+    tope_vibe_api = float(guardas_cfg.get("vibe_api_key_mensual_max_api_eq_usd", 1.0))
+
+    cuota_mmx = {"disponible": False, "consultada": False}
+    if incluir_cuota_viva_mmx:
+        from . import minimax_multimodal
+
+        umbral_mm = int(guardas_cfg.get("minimax_semanal_min_pct", 1))
+        cuota_mmx = {"consultada": True, **minimax_multimodal.consultar_cuota_minimax(umbral_alerta_semanal_pct=umbral_mm)}
+
+    gasto_gcp_mes = round(
+        sum(float(f.get("gcp_bruto_usd") or 0.0) for f in filas if str(f.get("modalidad_cobertura") or "").startswith("gcp_")),
+        8,
+    )
+    gasto_claude_api = round(
+        sum(float(f.get("api_equivalente_usd") or 0.0) for f in filas if str(f.get("provider") or "").casefold() == "anthropic-api"),
+        8,
+    )
+    gasto_openai_api = round(
+        sum(float(f.get("api_equivalente_usd") or 0.0) for f in filas if str(f.get("provider") or "").casefold() == "openai-api"),
+        8,
+    )
+
+    return {
+        "total_suscripciones_registradas": len(catalogo_subs),
+        "suscripciones": list(catalogo_subs.values()),
+        "bolsas_creditos_mensuales": {
+            "gcp_100usd": {
+                "credito_usd": float(bolsas_cfg.get("gcp_creditos_mensuales_usd", 1.0)),
+                "consumido_usd": gasto_gcp_mes,
+            },
+            "anthropic_api_100usd": {
+                "credito_usd": float(bolsas_cfg.get("anthropic_api_creditos_mensuales_usd", 1.0)),
+                "tope_preventivo_usd": float(bolsas_cfg.get("anthropic_api_tope_preventivo_usd", 1.0)),
+                "consumido_usd": gasto_claude_api,
+            },
+            "openai_api_200usd": {
+                "credito_usd": float(bolsas_cfg.get("openai_api_creditos_mensuales_usd", 1.0)),
+                "tope_preventivo_usd": float(bolsas_cfg.get("openai_api_tope_preventivo_usd", 1.0)),
+                "consumido_usd": gasto_openai_api,
+            },
+        },
+        "guardas": {
+            "grok_semanal": {
+                "consumido_7d_api_eq_usd": gasto_grok_7d,
+                "limite_7d_api_eq_usd": tope_grok,
+                "en_guarda_preventiva": gasto_grok_7d >= tope_grok,
+            },
+            "mistral_vibe": {
+                **vibe_auth,
+                "consumido_mes_api_eq_usd": gasto_vibe_mes,
+                "limite_modo_api_key_usd": tope_vibe_api,
+                "en_guarda_preventiva": (not vibe_auth.get("has_paid_vibe_entitlement")) and (gasto_vibe_mes >= tope_vibe_api),
+            },
+            "minimax_explore": cuota_mmx,
+        },
     }
 
 

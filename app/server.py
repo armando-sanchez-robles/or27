@@ -156,7 +156,7 @@ class ArchivoProyecto(BaseModel):
 
 class Solicitud(BaseModel):
     mensaje: str = Field(min_length=3, max_length=6000000)
-    modo: Literal["auto", "texto", "imagen", "audio", "ejecutar"] = "auto"
+    modo: Literal["auto", "texto", "imagen", "audio", "ejecutar", "multimedia"] = "auto"
     preferencia: str = Field(default="", max_length=150)
     archivos: list[ArchivoProyecto] = Field(default_factory=list, max_length=500)
     modo_finops: Literal["", "simulacion_paralela", "aplicacion_activa"] = ""
@@ -284,7 +284,10 @@ def detectar(mensaje, rutas_adjuntas: list[str] | None = None):
     texto = "".join(c for c in unicodedata.normalize("NFD", mensaje.lower().strip()) if not unicodedata.combining(c))
     if re.search(r"\b(?:no|sin)\s+(?:(?:lo|la|quiero|que|llegar|a|debes|vayas)\s+)*(?:ejecut|corr)", texto):
         return "texto"
-    if estrategias._es_imagen(mensaje, [r.casefold() for r in (rutas_adjuntas or [])]):
+    rutas_low = [r.casefold() for r in (rutas_adjuntas or [])]
+    if estrategias._es_multimedia_h3(mensaje, rutas_low):
+        return "multimedia"
+    if estrategias._es_imagen(mensaje, rutas_low):
         return "imagen"
     if not rutas_adjuntas and re.search(r"\b(?:ejecuta|ejecutalo|ejecutame|corre)\b", texto) and re.search(
         r"\b(?:python|script|programa|codigo)\b", texto

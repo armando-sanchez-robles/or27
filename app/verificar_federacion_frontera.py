@@ -12,12 +12,14 @@ from . import (
     cli_principales,
     contratos,
     estado as db,
+    estrategias,
     eventos,
     finops,
     memoria,
     minimax_multimodal,
     proveedores,
     selector,
+    server,
 )
 
 
@@ -300,6 +302,138 @@ class VerificarFederacionFrontera(unittest.TestCase):
             self.assertTrue((h / ".minimax" / "config.yaml.bak").is_file())
             self.assertFalse((h / ".qwen" / ".openai-logs-cleanup-123").exists())
             self.assertIn("glm-5.4", (h / ".config" / "opencode" / "opencode.jsonc").read_text(encoding="utf-8"))
+
+    def test_06_triple_redundancia_intercontinental_precedencia_multimodal_y_skills_unificados(self):
+        # 1) Escalera sin colisión ADR-015 y triple failover intercontinental (compatible con Linux CI sin binarios locales)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            rutas_simuladas = {
+                k: proveedores.Ruta(**{**vars(r), "binario": ("simulado",)}) for k, r in proveedores.RUTAS.items()
+            }
+            with (
+                patch.object(db, "DB", base / "ladder.sqlite"),
+                patch.dict(os.environ, {"OR27_DB_BACKEND": "sqlite"}, clear=False),
+                patch.dict(proveedores.RUTAS, rutas_simuladas, clear=True),
+            ):
+                db.iniciar()
+                cands_glm = [
+                    r.clave
+                    for _, r, _ in selector.candidatos("codigo", (), set())
+                    if r.familia == "glm"
+                ]
+                self.assertGreaterEqual(len(cands_glm), 3)
+                self.assertEqual(cands_glm[0], "opencode:zai-coding-plan/glm-5.4", "Anillo 1 GLM debe ser Z.ai GLM-5.4")
+                self.assertIn("qwen:glm-5.3", cands_glm, "Anillo 2 GLM debe incluir QwenCloud")
+                self.assertIn("vibe:zai-glm-5-3", cands_glm, "Anillo 3 GLM debe incluir Mistral Europa")
+                self.assertLess(cands_glm.index("opencode:zai-coding-plan/glm-5.4"), cands_glm.index("qwen:glm-5.3"))
+                self.assertLess(cands_glm.index("qwen:glm-5.3"), cands_glm.index("vibe:zai-glm-5-3"))
+
+                cands_ds = [
+                    r.clave
+                    for _, r, _ in selector.candidatos("codigo", (), set())
+                    if r.familia == "deepseek"
+                ]
+                self.assertLess(cands_ds.index("qwen:deepseek-v4.1-flash"), cands_ds.index("opencode:minimax/DeepSeek-Flash"))
+                self.assertLess(cands_ds.index("opencode:minimax/DeepSeek-Flash"), cands_ds.index("vibe:deepseek-v4-1-flash-1017"))
+
+        # 2) Precedencia multimodal sin secuestros (estudio_multimedia_h3 antes de imagen_multimodal; web_3d_interactiva antes de web_poliglota)
+        self.assertEqual(
+            estrategias.REGISTRO.seleccionar("Anima esta foto en un video 2K con sonido de mar", ["playa.jpg"]).id,
+            "estudio_multimedia_h3",
+        )
+        self.assertEqual(
+            estrategias.REGISTRO.seleccionar("Genera una locución en audio MP3 explicando la arquitectura").id,
+            "estudio_multimedia_h3",
+        )
+        self.assertEqual(
+            estrategias.REGISTRO.seleccionar("Crea una imagen artística a partir de esta foto", ["retrato.jpg"]).id,
+            "imagen_multimodal",
+        )
+        self.assertEqual(
+            estrategias.REGISTRO.seleccionar("Transcribe la grabación adjunta", ["reunion.wav"]).id,
+            "audio_dsp",
+        )
+        self.assertEqual(
+            estrategias.REGISTRO.seleccionar("Crea una aplicación web interactiva con escena 3D en Three.js y WebGL").id,
+            "web_3d_interactiva",
+        )
+        self.assertEqual(server.detectar("Genera un video MP4 cinematográfico de un tren en las nubes"), "multimedia")
+
+        # 3) Repositorio unificado .agents/skills/ válido para los 7 CLIs de código
+        rep_skills = proveedores.validar_repositorio_skills_unificado()
+        self.assertTrue(rep_skills["valido"], rep_skills["errores"])
+        self.assertEqual(len(rep_skills["clis_compatibles"]), 7)
+        self.assertEqual(len(rep_skills["skills"]), 4)
+
+    def test_07_finops_9_suscripciones_planas_cero_desembolso_neto_y_topes_api(self):
+        # Incluso si un CLI cubierto por suscripción plana (grok, claude, opencode) devuelve total_cost_usd > 0,
+        # desembolso_neto_usd DEBE ser 0.0 y ahorro_ultra_usd == api_equivalente_usd
+        muestras_9_subs = [
+            ("agy", "gemini-4-carbon-low", "gemini", "google_ai_ultra_20x", None),
+            ("claude", "claude-sonnet-5-6", "claude", "claude_max_5x", 0.09),
+            ("codex", "gpt-6.2-sol", "openai", "chatgpt_pro_200", None),
+            ("kimi", "kimi-code/k3.1-pro", "kimi", "kimi_allegro_99", None),
+            ("qwen", "qwen4-max", "qwen", "qwencloud_token_plan", None),
+            ("opencode", "zai-coding-plan/glm-5.4", "glm", "zai_glm_coding_plan", 0.03),
+            ("opencode", "minimax/MiniMax-M4", "minimax", "minimax_mplan_explore", 0.04),
+            ("grok", "grok-4.7-build", "grok", "xai_grok_build", 0.05),
+            ("vibe", "mistral-large-4-0", "mistral", "mistral_vibe", 0.0),
+        ]
+        for cli_id, mod, fam, esp_cob, rep_cost in muestras_9_subs:
+            calc = finops.calcular_costo_operacion(
+                proveedor_cli=cli_id,
+                modelo=mod,
+                familia=fam,
+                input_tokens=50_000,
+                output_tokens=10_000,
+                cache_read_tokens=20_000,
+                costo_reportado_proveedor_usd=rep_cost,
+            )
+            self.assertEqual(calc["modalidad_cobertura"], esp_cob, (cli_id, mod))
+            self.assertEqual(calc["desembolso_neto_usd"], 0.0, (cli_id, mod))
+            self.assertGreater(calc["api_equivalente_usd"], 0.0, (cli_id, mod))
+            self.assertAlmostEqual(calc["ahorro_ultra_usd"], calc["api_equivalente_usd"], places=6)
+
+        # Normalización exacta de cached_input_tokens (Mistral Vibe) y cache.read (OpenCode)
+        toks_vibe = finops.extraer_tokens_dict_uso({"input_tokens": 500, "output_tokens": 120, "cached_input_tokens": 2048})
+        self.assertTrue(toks_vibe["exacto"])
+        self.assertEqual(toks_vibe["cache_read"], 2048)
+
+        toks_oc = finops.extraer_tokens_dict_uso({"input": 800, "output": 150, "reasoning": 90, "cache": {"read": 1792, "write": 64}})
+        self.assertTrue(toks_oc["exacto"])
+        self.assertEqual(toks_oc["input"], 800)
+        self.assertEqual(toks_oc["cache_read"], 1792)
+        self.assertEqual(toks_oc["cache_write"], 64)
+
+        # Descuento Batch API (-50%) y topes preventivos ($95 Anthropic / $190 OpenAI)
+        c_normal = finops.calcular_costo_operacion(proveedor_cli="openai-api", modelo="gpt-6.3-astra", input_tokens=100_000, output_tokens=20_000, es_batch=False)
+        c_batch = finops.calcular_costo_operacion(proveedor_cli="openai-api", modelo="gpt-6.3-astra", input_tokens=100_000, output_tokens=20_000, es_batch=True)
+        self.assertAlmostEqual(c_batch["api_equivalente_usd"], c_normal["api_equivalente_usd"] * 0.5, places=6)
+        self.assertEqual(c_batch["desembolso_neto_usd"], 0.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with (
+                patch.object(db, "DB", base / "finops_9subs.sqlite"),
+                patch.object(db, "TASKS", base / "tareas"),
+                patch.dict(os.environ, {"OR27_DB_BACKEND": "sqlite"}, clear=False),
+            ):
+                db.iniciar()
+                finops.asegurar_tabla_finops()
+                finops.registrar_uso_y_costo(
+                    task_id="t-api-cap",
+                    proveedor_cli="anthropic-api",
+                    modelo="claude-opus-5-6",
+                    familia="claude",
+                    token_source="exact",
+                    input_tokens=1_000_000,
+                    output_tokens=3_000_000,  # $10 + $112.50 = $122.50 > $95.00 tope preventivo
+                    emitir_sse=False,
+                )
+                cap_anth = finops.verificar_tope_bolsa_creditos_api("anthropic-api")
+                self.assertFalse(cap_anth["permitido"])
+                tab = finops.resumen_tablero_finops()
+                self.assertEqual(tab["federacion_suscripciones"]["total_suscripciones_registradas"], 9)
 
 
 if __name__ == "__main__":
