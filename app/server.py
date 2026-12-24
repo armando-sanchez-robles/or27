@@ -38,11 +38,13 @@ from . import (
     gcp_storage,
     gobierno_claves,
     imagen,
+    kaggle_integracion,
     memoria,
     mistral_ocr,
     observabilidad,
     perfiles_mcp,
     resiliencia,
+    seguridad_llm,
     turnos,
     verificacion_seguridad_codigo,
     verificacion_ui_preview,
@@ -204,6 +206,12 @@ class SolicitudDrive(BaseModel):
     ruta: str = Field(default="", max_length=180)
     carpeta_id: str = Field(default="", max_length=128)
     convertir_workspace: bool = False
+
+
+class KaggleStagingDatasetSolicitud(BaseModel):
+    dataset_ref: str = Field(min_length=3, max_length=220)
+    task_id: str = Field(default="", max_length=80)
+    subir_a_gcs: bool = True
 
 
 def validar_solicitud(mensaje, preferencia):
@@ -554,12 +562,34 @@ def gobierno_auditoria_forense(
     )
 
 
+@app.get("/api/kaggle/estado")
+def kaggle_estado_endpoint():
+    return kaggle_integracion.estado_kaggle()
+
+
+@app.post("/api/kaggle/datasets/staging")
+def kaggle_staging_dataset_endpoint(body: KaggleStagingDatasetSolicitud):
+    if compuertas.evaluar_g0(body.dataset_ref)["contiene_sensibles"] or seguridad_llm.redactar_pii_y_secretos_l1(body.dataset_ref)["total_redacciones"] > 0:
+        raise HTTPException(400, "Referencia bloqueada por compuerta G0 / DLP L1 (PII o secreto detectado).")
+    try:
+        return kaggle_integracion.ingestar_dataset_a_gcs_staging(
+            body.dataset_ref,
+            task_id=body.task_id,
+            subir_a_gcs=body.subir_a_gcs,
+        )
+    except kaggle_integracion.ErrorSeguridadKaggle as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except kaggle_integracion.ErrorKaggleOR27 as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.get("/api/capacidades")
 def capacidades():
     return dict(
         imagen=imagen.disponible(),
         audio=audio.disponible(),
         ejecutar=ejecucion.disponible(),
+        kaggle=kaggle_integracion.estado_kaggle(),
         csrf_token=_SESSION_CSRF,
         cloud=_resumen_cloud_y_telemetria(),
     )
@@ -703,8 +733,16 @@ def crear_universal(
         raise HTTPException(400, "Perfil MCP inválido.")
     if perfil_mcp == "P1" and compuertas.evaluar_g0(mensaje)["contiene_sensibles"]:
         raise HTTPException(400, "El perfil P1 está bloqueado cuando la solicitud contiene PII o datos sensibles.")
-    if carril not in ("auto", "cloud_run_job", "vertex_sandbox", "colab_mcp"):
+    if carril not in ("auto", "cloud_run_job", "vertex_sandbox", "colab_mcp", "kaggle_gpu", "kaggle_tpu"):
         raise HTTPException(400, "Carril Cloud inválido.")
+    if carril in ("kaggle_gpu", "kaggle_tpu") and (
+        compuertas.evaluar_g0(mensaje)["contiene_sensibles"]
+        or seguridad_llm.redactar_pii_y_secretos_l1(mensaje)["total_redacciones"] > 0
+    ):
+        raise HTTPException(
+            400,
+            "Los carriles Kaggle están bloqueados cuando G0 o DLP L1 detectan PII o datos sensibles (ejecución confinada a GCP Enterprise).",
+        )
     if modo_finops and modo_finops not in finops.MODOS_FINOPS_VALIDOS:
         raise HTTPException(400, "Modo FinOps inválido.")
     try:

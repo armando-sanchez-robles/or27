@@ -122,7 +122,7 @@ def _es_imagen(req: str, rutas: list[str]) -> bool:
 
 
 def _es_gpu_datos(req: str, rutas: list[str]) -> bool:
-    return bool(re.search(r"\b(?:gpu|cuda|pytorch|entrenar modelo|fine-?tuning|a100|l4|colab|tensor)\b", req, re.I))
+    return bool(re.search(r"\b(?:gpu|cuda|pytorch|entrenar modelo|fine-?tuning|a100|l4|t4x2|tpu\s*v5e|kaggle\s*(?:gpu|tpu|kernel)|colab|tensor)\b", req, re.I))
 
 
 def _es_informe_json(req: str, rutas: list[str]) -> bool:

@@ -12,6 +12,8 @@ RUNTIMES_VALIDOS = frozenset({
     "vertex_sandbox",
     "cloud_run_l4",
     "colab_gpu",
+    "kaggle_gpu",
+    "kaggle_tpu",
 })
 
 # Catálogo cerrado de comandos: el modelo elige un comando_id, jamás inyecta shell arbitrario libre
@@ -32,6 +34,7 @@ PATRONES_SECRETOS = (
     ("github_pat", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b")),
     ("openai_key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{24,}\b")),
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("kaggle_token", re.compile(r"\bKGAT_[0-9a-fA-F]{24,64}\b")),
 )
 
 PATRONES_PII = (
@@ -189,7 +192,7 @@ def asignar_privilegios_minimos(solicitud: str, rutas_adjuntas: list[str] | None
     texto = (solicitud or "").casefold()
     extensiones = {("." + r.rsplit(".", 1)[-1].casefold()) for r in (rutas_adjuntas or []) if "." in r}
 
-    pide_gpu = bool(re.search(r"\b(?:gpu|cuda|pytorch|entrenar modelo|fine-?tuning|l4|a100|colab|tensor)\b", texto))
+    pide_gpu = bool(re.search(r"\b(?:gpu|cuda|pytorch|entrenar modelo|fine-?tuning|l4|a100|t4x2|tpu\s*v5e|kaggle\s*(?:gpu|tpu|kernel)|colab|tensor)\b", texto))
     pide_node = bool(re.search(r"\b(?:node\.?js|typescript|javascript|npm|tsx|react|vite)\b", texto)) or bool(
         extensiones & {".js", ".mjs", ".ts", ".tsx", ".jsx"}
     )
@@ -207,6 +210,8 @@ def asignar_privilegios_minimos(solicitud: str, rutas_adjuntas: list[str] | None
         runtimes.append("shell")
     if pide_gpu:
         runtimes.extend(["cloud_run_l4", "colab_gpu"])
+        if not contiene_sensibles:
+            runtimes.extend(["kaggle_gpu", "kaggle_tpu"])
 
     comandos = [cid for cid, meta in CATALOGO_COMANDOS.items() if meta["runtime"] in runtimes or (pide_gpu and meta["runtime"] == "python")]
     return PoliticaPrivilegios(

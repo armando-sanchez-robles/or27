@@ -1,6 +1,6 @@
 {
-  "version_catalogo": "2026.12.2",
-  "fecha_vigencia": "2026-12-22",
+  "version_catalogo": "2026.12.3",
+  "fecha_vigencia": "2026-12-23",
   "moneda": "USD",
   "tipo_cambio_referencial_mxn": 19.65,
   "fuente_oficial_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
@@ -15,7 +15,8 @@
     "https://docs.z.ai/guides/overview/pricing",
     "https://platform.minimax.io/docs/pricing",
     "https://docs.x.ai/docs/models",
-    "https://mistral.ai/pricing"
+    "https://mistral.ai/pricing",
+    "https://www.kaggle.com/docs/api"
   ],
   "multiplicadores_region": {
     "global": 1.0,
@@ -61,7 +62,22 @@
     "anthropic_api_tope_preventivo_usd": 95.0,
     "openai_api_creditos_mensuales_usd": 200.0,
     "openai_api_tope_preventivo_usd": 190.0,
+    "kaggle_ai_models_diario_usd": 10.0,
+    "kaggle_ai_models_diario_tope_preventivo_usd": 9.5,
+    "kaggle_ai_models_mensual_usd": 100.0,
+    "kaggle_ai_models_mensual_tope_preventivo_usd": 95.0,
     "descuento_batch_api_ratio": 0.5
+  },
+  "cuotas_kaggle": {
+    "gpu_t4x2_horas_semana": 30.0,
+    "gpu_t4x2_tope_preventivo_horas": 28.0,
+    "tpu_v5e8_horas_semana": 20.0,
+    "tpu_v5e8_tope_preventivo_horas": 18.0,
+    "private_datasets_gb": 214.75,
+    "private_models_gb": 214.75,
+    "dataset_staging_max_mib": 200,
+    "gpu_equivalente_hora_usd": 0.70,
+    "tpu_equivalente_hora_usd": 1.20
   },
   "guardas_cuota": {
     "minimax_semanal_min_pct": 20,

@@ -28,6 +28,7 @@ SUITES = (
     ("app.verificar_seguridad_llm", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_seguridad_llm"]),
     ("app.verificar_sre_compliance", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_sre_compliance"]),
     ("app.verificar_federacion_frontera", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_federacion_frontera"]),
+    ("app.verificar_kaggle", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_kaggle"]),
     ("evaluacion.verificar_azure", [sys.executable, "-X", "utf8", "-B", "-m", "evaluacion.verificar_azure"]),
 )
 

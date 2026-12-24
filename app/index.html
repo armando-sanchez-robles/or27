@@ -131,10 +131,12 @@
                 <label>
                   <span>Carril de cómputo aislado</span>
                   <select id="carrilSelect" name="carril" aria-label="Carril Cloud">
-                    <option value="auto" selected>Automático (Vertex / Cloud Run / Colab GPU)</option>
+                    <option value="auto" selected>Automático (Vertex / Cloud Run / Colab / Kaggle GPU)</option>
                     <option value="cloud_run_job">Cloud Run Jobs Políglota (UID 65534, sin IAM)</option>
                     <option value="vertex_sandbox">Vertex AI Code Execution Sandbox</option>
                     <option value="colab_mcp">Google Colab MCP (NVIDIA L4 / A100 / TPU)</option>
+                    <option value="kaggle_gpu">Kaggle Batch GPU Headless (2× NVIDIA T4 32 GB · 30 h/sem, 0 IAM)</option>
+                    <option value="kaggle_tpu">Kaggle Batch TPU Headless (TPU v5e-8 · 20 h/sem, 0 IAM)</option>
                   </select>
                 </label>
                 <label>
@@ -149,7 +151,7 @@
                   <span>Perfil MCP Zero-Bloat</span>
                   <select id="perfilMcpSelect" name="perfil_mcp" aria-label="Perfil MCP confinado">
                     <option value="P0" selected>P0 · Estándar Zero-Bloat (0 MCPs, máxima velocidad)</option>
-                    <option value="P1">P1 · Investigación Verificada (Live X · Zread · AFP/AP · OCR 4.1 · Ciencia)</option>
+                    <option value="P1">P1 · Investigación Verificada (Live X · Zread · Kaggle MCP · AFP/AP · OCR 4.1 · Ciencia)</option>
                     <option value="P3">P3 · Arquitectura GCP &amp; CI GitHub (mcp-toolbox solo lectura)</option>
                     <option value="P2">P2 · Ejecutivo Personal (Gmail/Calendar/Drive · HITL obligatorio)</option>
                   </select>
@@ -477,7 +479,7 @@
           </section>
 
           <section class="panel">
-            <div class="sectionTop"><h2>Federación de 9 Suscripciones Planas, Guardas y Bolsas de Créditos ($400 USD/mes)</h2><span class="meta">Desembolso neto $0.00 en rutas planas</span></div>
+            <div class="sectionTop"><h2>Federación de 9 Suscripciones Planas, Guardas y Bolsas de Créditos ($500 USD/mes)</h2><span class="meta">Desembolso neto $0.00 en rutas planas y cuotas gratuitas</span></div>
             <div id="finopsSubscriptions" class="finopsTableWrap"></div>
           </section>
 

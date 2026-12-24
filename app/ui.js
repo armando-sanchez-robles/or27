@@ -202,7 +202,9 @@ function detectAutomaticLane() {
     return {
       cloud_run_job: "Cloud Run Jobs Políglota (forzado)",
       vertex_sandbox: "Vertex AI Sandbox (forzado)",
-      colab_mcp: "Google Colab MCP GPU (forzado)"
+      colab_mcp: "Google Colab MCP GPU (forzado)",
+      kaggle_gpu: "Kaggle Batch 2× NVIDIA T4 32 GB (forzado, 0 IAM)",
+      kaggle_tpu: "Kaggle Batch TPU v5e-8 (forzado, 0 IAM)"
     }[carrilSel] || "Google Cloud";
   }
   const onlyImages = stagedFiles.length > 0 && stagedFiles.every(f => f.kind === "Imagen");
@@ -218,8 +220,8 @@ function detectAutomaticLane() {
   if (modoSel === "audio" || (stagedFiles.length === 1 && stagedFiles[0].kind === "Audio")) {
     return "FFmpeg DSP + Vertex AI Gemini Audio";
   }
-  if (/\b(?:gpu|cuda|pytorch|entrenar|l4|a100|colab|tensor)\b/.test(msg)) {
-    return "Google Colab GPU / Cloud Run L4";
+  if (/\b(?:gpu|cuda|pytorch|entrenar|l4|a100|t4x2|tpu\s*v5e|kaggle\s*(?:gpu|tpu|kernel)|colab|tensor)\b/.test(msg)) {
+    return "Google Colab GPU / Kaggle Batch 2× T4 / Cloud Run";
   }
   if (modoSel === "ejecutar") {
     return "Cloud Run / Vertex Sandbox Python";
@@ -1468,6 +1470,7 @@ function drawFinOps(data) {
       ["Bolsa Créditos Google Cloud ($100/mes)", `Consumido ${fmtUsd(bolsas.gcp_100usd?.consumido_usd)} / $100.00`, "Crédito activo"],
       ["Bolsa Créditos Anthropic API ($100/mes · Citations/Batch)", `Consumido ${fmtUsd(bolsas.anthropic_api_100usd?.consumido_usd)} / tope duro $${Number(bolsas.anthropic_api_100usd?.tope_preventivo_usd || 95).toFixed(2)}`, "Tope preventivo $95"],
       ["Bolsa Créditos OpenAI API ($200/mes · Responses/Batch)", `Consumido ${fmtUsd(bolsas.openai_api_200usd?.consumido_usd)} / tope duro $${Number(bolsas.openai_api_200usd?.tope_preventivo_usd || 190).toFixed(2)}`, "Tope preventivo $190"],
+      ["Bolsa Kaggle AI Models ($100/mes · $10/día) + GPU/TPU", `Hoy ${fmtUsd(bolsas.kaggle_ai_models_100usd?.consumido_hoy_usd)}/$10 · Mes ${fmtUsd(bolsas.kaggle_ai_models_100usd?.consumido_usd)}/$${Number(bolsas.kaggle_ai_models_100usd?.tope_preventivo_usd || 95).toFixed(0)} · GPU ${Number(guardas.kaggle_computo?.gpu_t4x2?.usadas_7d_horas || 0).toFixed(1)}/30h · TPU ${Number(guardas.kaggle_computo?.tpu_v5e8?.usadas_7d_horas || 0).toFixed(1)}/20h`, (guardas.kaggle_computo?.gpu_t4x2?.en_guarda_preventiva || guardas.kaggle_computo?.tpu_v5e8?.en_guarda_preventiva) ? "Guarda activa" : "NO-LINK · 429.5 GB Priv."],
       ["Guarda Grok Build / Mistral Vibe", `Grok 7d: ${fmtUsd(guardas.grok_semanal?.consumido_7d_api_eq_usd)} · Vibe mes: ${fmtUsd(guardas.mistral_vibe?.consumido_mes_api_eq_usd)} (${guardas.mistral_vibe?.mechanism || "auto"})`, guardas.grok_semanal?.en_guarda_preventiva || guardas.mistral_vibe?.en_guarda_preventiva ? "Guarda activa" : "Sano"]
     ].map(([nom, est, nota]) => {
       const tr = node("tr");

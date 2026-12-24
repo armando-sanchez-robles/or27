@@ -41,6 +41,7 @@ _PATRONES_SECRETOS_Y_TOKENS = (
     ("PRIVATE_KEY", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
     ("PRIVATE_KEY", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
     ("API_KEY", re.compile(r"\bor27_vk_[0-9a-f]{8}_[A-Za-z0-9_-]{12,}\b")),
+    ("API_KEY", re.compile(r"\bKGAT_[0-9a-fA-F]{24,64}\b")),
     ("API_KEY", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("API_KEY", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b")),
     ("API_KEY", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{24,}\b")),

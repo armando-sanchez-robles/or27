@@ -27,13 +27,14 @@ MCPS_CIENTIFICOS_8 = (
     "core",
 )
 URL_ZREAD_MCP = "https://api.z.ai/api/mcp/zread/mcp"
+URL_KAGGLE_MCP = "https://www.kaggle.com/mcp"
 URL_GOOGLE_DEV_KNOWLEDGE_MCP = "https://developerknowledge.googleapis.com/mcp"
 _SQL_MUTACION_PROHIBIDA_RE = re.compile(
     r"\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|GRANT|REVOKE|CREATE|COPY|CALL|EXECUTE)\b",
     re.I,
 )
 _SECRETO_FIJO_YAML_RE = re.compile(
-    r"(?:password\s*:\s*['\"]?[A-Za-z0-9_!@#$%^&*-]{4,}|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|ghp_[A-Za-z0-9]{25,})",
+    r"(?:password\s*:\s*['\"]?[A-Za-z0-9_!@#$%^&*-]{4,}|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|ghp_[A-Za-z0-9]{25,}|KGAT_[0-9a-fA-F]{24,64})",
     re.I,
 )
 
@@ -65,6 +66,17 @@ def seleccionar_buscador_especialista_p1(solicitud: str) -> dict:
             "motor_titular": "mistral_afp_ap_web_search",
             "cli_recomendado": "vibe",
             "conectores": ["vibe_web_search_afp_ap"],
+        }
+    if re.search(
+        r"\b(?:kaggle|kagglehub|dataset(?:s)?\s+(?:real(?:es)?|publico(?:s)?|tabular(?:es)?|de\s+kaggle)|"
+        r"conjunto(?:s)?\s+de\s+datos|leaderboard\s+(?:de\s+)?(?:ml|kaggle)|competencia(?:s)?\s+(?:de\s+)?(?:ml|kaggle))\b",
+        texto,
+    ):
+        return {
+            "intencion": "ciencia_datos_y_datasets",
+            "motor_titular": "kaggle_official_mcp",
+            "cli_recomendado": "claude",
+            "conectores": ["kaggle_mcp", "markitdown-mcp"],
         }
     if re.search(r"\b(?:doi|paper|arxiv|pubmed|openalex|literatura\s+cientifica|meta-?analisis|ensayo\s+clinico|sdk|documentacion\s+oficial)\b", texto):
         return {
@@ -107,6 +119,18 @@ def generar_config_perfil_cli(
         ruta_esp = seleccionar_buscador_especialista_p1(solicitud)
         conectores = list(ruta_esp["conectores"])
         servidores_mcp: dict[str, dict] = {}
+        tok_kaggle = ""
+        if "kaggle_mcp" in conectores:
+            try:
+                from . import kaggle_integracion
+
+                tok_kaggle = kaggle_integracion.obtener_credencial_kaggle()["token"]
+            except Exception:
+                tok_kaggle = ""
+            cfg_kg_http: dict = {"type": "http", "url": URL_KAGGLE_MCP}
+            if tok_kaggle:
+                cfg_kg_http["headers"] = {"Authorization": f"Bearer {tok_kaggle}"}
+            servidores_mcp["kaggle"] = cfg_kg_http
         if "zread" in conectores:
             servidores_mcp["zread"] = {"type": "http", "url": URL_ZREAD_MCP}
         if "context7" in conectores:
@@ -125,10 +149,16 @@ def generar_config_perfil_cli(
         if cli_norm == "codex":
             arch = base / "p1_investigacion.config.toml"
             lineas = ["mcp_lazy_stdio_startup = true", 'sandbox_mode = "read-only"']
+            env_codex: dict[str, str] = {}
             if "zread" in servidores_mcp:
                 lineas.append(f'\n[mcp_servers.zread]\nurl = "{URL_ZREAD_MCP}"')
+            if "kaggle" in servidores_mcp:
+                lineas.append(f'\n[mcp_servers.kaggle]\nurl = "{URL_KAGGLE_MCP}"')
+                if tok_kaggle:
+                    lineas.append('bearer_token_env_var = "KAGGLE_API_TOKEN"')
+                    env_codex["KAGGLE_API_TOKEN"] = tok_kaggle
             arch.write_text("\n".join(lineas) + "\n", encoding="utf-8")
-            return {"cli": cli_norm, "perfil": "P1", "intencion": ruta_esp["intencion"], "conectores_montados": conectores, "archivos_generados": [str(arch)], "flags_extra": ["-c", f"config_file={arch}"], "env_extra": {}}
+            return {"cli": cli_norm, "perfil": "P1", "intencion": ruta_esp["intencion"], "conectores_montados": conectores, "archivos_generados": [str(arch)], "flags_extra": ["-c", f"config_file={arch}"], "env_extra": env_codex}
 
         if cli_norm == "kimi":
             arch = base / "kimi_p1_science.md"
@@ -139,9 +169,17 @@ def generar_config_perfil_cli(
             return {"cli": cli_norm, "perfil": "P1", "intencion": ruta_esp["intencion"], "conectores_montados": ["moonshot_search", "moonshot_fetch"], "archivos_generados": [str(arch)], "flags_extra": ["--agent-file", str(arch)], "env_extra": {}}
 
         if cli_norm == "opencode":
+            mcp_oc: dict[str, dict] = {}
+            if "zread" in servidores_mcp:
+                mcp_oc["zread"] = {"type": "remote", "url": URL_ZREAD_MCP}
+            if "kaggle" in servidores_mcp:
+                cfg_oc_kg: dict = {"type": "remote", "url": URL_KAGGLE_MCP}
+                if tok_kaggle:
+                    cfg_oc_kg["headers"] = {"Authorization": f"Bearer {tok_kaggle}"}
+                mcp_oc["kaggle"] = cfg_oc_kg
             cfg_oc = {
                 "permission": {"*": "deny", "webfetch": "allow", "mcp": "allow"},
-                "mcp": {"zread": {"type": "remote", "url": URL_ZREAD_MCP}} if "zread" in servidores_mcp else {},
+                "mcp": mcp_oc,
             }
             return {
                 "cli": cli_norm,

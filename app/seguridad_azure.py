@@ -114,7 +114,8 @@ def entorno_modelo(base=None, config_dir=None):
     prefijos = ("azure_", "arm_", "msi_", "imds_", "identity_", "tf_var_arm_", "or27_azure_",
                 "pg", "postgres", "database_url", "or27_db_",
                 "google_application_credentials", "google_cloud_", "google_api_key",
-                "gcloud_", "cloudsdk_", "gemini_api_key", "vertex_", "or27_gcp_", "or27_google_")
+                "gcloud_", "cloudsdk_", "gemini_api_key", "vertex_", "or27_gcp_", "or27_google_",
+                "kaggle_", "or27_kaggle_")
     for clave in list(entorno):
         if clave.casefold().startswith(prefijos):
             entorno.pop(clave, None)
@@ -122,4 +123,5 @@ def entorno_modelo(base=None, config_dir=None):
         Path(config_dir).mkdir(parents=True, exist_ok=True)
         entorno["AZURE_CONFIG_DIR"] = str(config_dir)
         entorno["CLOUDSDK_CONFIG"] = str(config_dir)
+        entorno["KAGGLE_CONFIG_DIR"] = str(config_dir)
     return entorno

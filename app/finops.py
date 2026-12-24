@@ -288,12 +288,13 @@ def calcular_costo_operacion(
     )
 
     calculado_lista = costo_in + costo_out + costo_cr + costo_cw + costo_rs + costo_img + costo_compute
-    if costo_reportado_proveedor_usd is not None and costo_reportado_proveedor_usd > 0 and calculado_lista == 0.0:
+    cli_norm = (proveedor_cli or "").strip().casefold()
+    if cli_norm in ("kaggle-ai-models", "kaggle-compute") and costo_reportado_proveedor_usd is not None and costo_reportado_proveedor_usd > 0:
+        api_equivalente = max(calculado_lista, float(costo_reportado_proveedor_usd))
+    elif costo_reportado_proveedor_usd is not None and costo_reportado_proveedor_usd > 0 and calculado_lista == 0.0:
         api_equivalente = float(costo_reportado_proveedor_usd)
     else:
         api_equivalente = calculado_lista
-
-    cli_norm = (proveedor_cli or "").strip().casefold()
     rutas_gcp = {x.casefold() for x in cat.get("rutas_facturadas_gcp_creditos", ())}
     suscripcion_plana = resolver_suscripcion_plana(proveedor_cli, modelo, catalogo=cat)
 
@@ -314,6 +315,14 @@ def calcular_costo_operacion(
         gcp_bruto = costo_compute
         desembolso_neto = 0.0
         modalidad_cobertura = "openai_api_creditos_200usd_batch" if es_batch else "openai_api_creditos_200usd"
+    elif cli_norm == "kaggle-ai-models":
+        gcp_bruto = costo_compute
+        desembolso_neto = 0.0
+        modalidad_cobertura = "kaggle_ai_models_100usd"
+    elif cli_norm == "kaggle-compute":
+        gcp_bruto = costo_compute
+        desembolso_neto = 0.0
+        modalidad_cobertura = "kaggle_computo_gratuito"
     else:
         gcp_bruto = costo_compute
         desembolso_neto = float(costo_reportado_proveedor_usd) if costo_reportado_proveedor_usd is not None else 0.0
@@ -1311,6 +1320,9 @@ def verificar_tope_bolsa_creditos_api(
     elif prov_norm == "openai-api":
         tope = float(bolsas["openai_api_tope_preventivo_usd"])
         credito_total = float(bolsas["openai_api_creditos_mensuales_usd"])
+    elif prov_norm == "kaggle-ai-models":
+        tope = float(bolsas["kaggle_ai_models_mensual_tope_preventivo_usd"])
+        credito_total = float(bolsas["kaggle_ai_models_mensual_usd"])
     else:
         raise ValueError(f"Bolsa de créditos API desconocida: {proveedor_api!r}")
 
@@ -1410,6 +1422,22 @@ def estado_suscripciones_y_guardas(
         sum(float(f.get("api_equivalente_usd") or 0.0) for f in filas if str(f.get("provider") or "").casefold() == "openai-api"),
         8,
     )
+    inicio_dia = inicio_dia_utc_ts(ts_ref)
+    gasto_kaggle_mes = round(
+        sum(float(f.get("api_equivalente_usd") or 0.0) for f in filas if str(f.get("provider") or "").casefold() == "kaggle-ai-models"),
+        8,
+    )
+    gasto_kaggle_dia = round(
+        sum(
+            float(f.get("api_equivalente_usd") or 0.0)
+            for f in filas
+            if str(f.get("provider") or "").casefold() == "kaggle-ai-models" and float(f.get("created") or 0.0) >= inicio_dia
+        ),
+        8,
+    )
+    from . import kaggle_integracion
+
+    estado_kg = kaggle_integracion.resumen_cuotas_computo_kaggle(ahora_ts=ts_ref)
 
     return {
         "total_suscripciones_registradas": len(catalogo_subs),
@@ -1429,6 +1457,14 @@ def estado_suscripciones_y_guardas(
                 "tope_preventivo_usd": float(bolsas_cfg.get("openai_api_tope_preventivo_usd", 1.0)),
                 "consumido_usd": gasto_openai_api,
             },
+            "kaggle_ai_models_100usd": {
+                "credito_usd": float(bolsas_cfg.get("kaggle_ai_models_mensual_usd", 1.0)),
+                "tope_preventivo_usd": float(bolsas_cfg.get("kaggle_ai_models_mensual_tope_preventivo_usd", 1.0)),
+                "diario_credito_usd": float(bolsas_cfg.get("kaggle_ai_models_diario_usd", 1.0)),
+                "diario_tope_preventivo_usd": float(bolsas_cfg.get("kaggle_ai_models_diario_tope_preventivo_usd", 1.0)),
+                "consumido_hoy_usd": gasto_kaggle_dia,
+                "consumido_usd": gasto_kaggle_mes,
+            },
         },
         "guardas": {
             "grok_semanal": {
@@ -1443,6 +1479,7 @@ def estado_suscripciones_y_guardas(
                 "en_guarda_preventiva": (not vibe_auth.get("has_paid_vibe_entitlement")) and (gasto_vibe_mes >= tope_vibe_api),
             },
             "minimax_explore": cuota_mmx,
+            "kaggle_computo": estado_kg,
         },
     }
 

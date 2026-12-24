@@ -637,3 +637,15 @@ Para retomar en cualquier sesión futura basta con consultar **[MEMORIA_DISENO_O
 - **Estado actual del sistema (v4.4):** **25/25 suites offline en verde** (`python -X utf8 -B -m app.ejecutar_pruebas`), `evaluacion.eval_gate`, `evaluacion.confiabilidad_mast` y `node --check app/ui.js` en verde; modo FinOps predeterminado `simulacion_paralela`; **0 secretos y 0 PII** en el repositorio. Para iniciar OR27: `.\iniciar_or27_cloud.ps1`.
 
 
+## Integración Integral Costo-\$0 de Kaggle Zero-Trust (`ADR-016` · OR27 v4.5) · 23 de diciembre de 2026
+
+- **Gobierno Zero-Trust y frontera `NO-LINK` (`app/kaggle_integracion.py`, `app/seguridad_llm.py`, `app/compuertas.py`, `app/seguridad_azure.py`):** custodia local cifrada con DPAPI (`%LOCALAPPDATA%\OR27\seguridad\kaggle-token.dpapi`, proyección efímera UTF-8 sin BOM, 0 versiones consumidas en GCP Secret Manager), redacción automática de `KGAT_*` en DLP L1/`G0`, purga de `KAGGLE_*` en `entorno_modelo()`, prohibición `NO-LINK` de cuentas OAuth vinculadas de Google Cloud / GitHub privado en Notebooks, `is_private=True` obligatorio y bloqueo automático hacia GCP Enterprise (`or27-lab-2026`) cuando `G0`/DLP L1 detectan PII o `strict_region_residency`.
+- **4 capacidades gratuitas activadas en OR27 v4.5 (elevando la bolsa de créditos mensuales a \$500 USD/mes):**
+  1. **Kaggle Official Remote MCP (`https://www.kaggle.com/mcp`)** como 5ta intención especialista (`ciencia_datos_y_datasets`) en Perfil `P1` (`app/perfiles_mcp.py`, solo lectura + escudo `nonce`).
+  2. **Carriles Batch Headless `kaggle_gpu` (`2× NVIDIA T4 = 32 GB VRAM`, `30 h/sem`) y `kaggle_tpu` (`TPU v5e-8`, `20 h/sem`) + `429.5 GB` Privados (`214.75 GB` Datasets + `214.75 GB` Models)** en `app/gcp_ejecucion.py` y `#nueva`.
+  3. **Ingesta Gobernada de Datasets Reales → GCS `staging/` (`POST /api/kaggle/datasets/staging`)** con validación anti-*zip-bomb*, SHA-256 y entrega de **Signed URLs V4 de solo lectura** a `or27-polyglot-runner`.
+  4. **Puente `Kaggle Benchmarks` (`evaluacion/kaggle_benchmarks_bridge.py` + `.agents/skills/or27-kaggle-benchmarks/SKILL.md`)** para aprovechar los **\$100/mes (\$10/día)** de `Kaggle AI Models` (`MODEL_PROXY`) exclusivamente bajo *Fair Use* en evaluación (`@kbench.task`, guardas `\$9.50/día` y `\$95/mes` en `inventario/precios_modelos.json` `v2026.12.3`).
+- **Estado actual del sistema (v4.5):** **26/26 suites offline en verde** (incluida `app.verificar_kaggle`), `evaluacion.eval_gate`, `evaluacion.confiabilidad_mast` y `node --check app/ui.js` en verde; **0 secretos y 0 PII** en todo el repositorio.
+
+
+

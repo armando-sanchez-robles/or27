@@ -33,6 +33,16 @@ def colab_configurado() -> bool:
         return False
 
 
+def kaggle_ejecucion_lista() -> bool:
+    try:
+        from . import kaggle_integracion
+
+        cred = kaggle_integracion.obtener_credencial_kaggle()
+        return bool(cred.get("token") and (cred.get("username") or os.getenv("OR27_KAGGLE_USERNAME")))
+    except Exception:
+        return False
+
+
 def gcp_runner_disponible() -> tuple[bool, seguridad_gcp.ConfiguracionGCP | None, str]:
     try:
         cfg = seguridad_gcp.cargar_config_gcp()
@@ -51,6 +61,8 @@ def disponible() -> dict:
         carriles = ["Cloud Run Jobs", "Vertex Sandbox"]
         if colab_configurado():
             carriles.append("Colab MCP GPU")
+        if kaggle_ejecucion_lista():
+            carriles.append("Kaggle Batch GPU/TPU (30h/20h)")
         return {
             "disponible": True,
             "motor": "GCP · " + " + ".join(carriles),
@@ -59,6 +71,7 @@ def disponible() -> dict:
             "region": cfg.region,
             "cloud_run_job": cfg.cloud_run_job,
             "colab_mcp": colab_configurado(),
+            "kaggle_batch": kaggle_ejecucion_lista(),
         }
     return {"disponible": False, "motor": "GCP Cloud Run", "detalle": detalle}
 
@@ -69,13 +82,28 @@ def seleccionar_carril(
     *,
     codigo_inline: str = "",
 ) -> str:
-    """Enrutador determinista entre los 3 carriles de ejecución aislada de Google."""
+    """Enrutador determinista entre los carriles de ejecución aislada de Google Cloud + Kaggle Batch Headless."""
     spec = runtime_spec or {}
     rt = (spec.get("runtime") or "").casefold()
     gpu = (spec.get("gpu") or "").casefold()
+    bloqueado_kaggle = bool(spec.get("contiene_sensibles") or spec.get("strict_region"))
+
+    if rt in ("kaggle_tpu",) or gpu in ("tpu_v5e", "tpuv5e8", "kaggle_tpu"):
+        if not bloqueado_kaggle and kaggle_ejecucion_lista():
+            return "kaggle_tpu"
+        return "colab_mcp" if colab_configurado() else "cloud_run_job"
+
+    if rt in ("kaggle_gpu", "kaggle_kernel") or gpu in ("t4x2", "kaggle_t4", "kaggle_gpu", "kaggle"):
+        if not bloqueado_kaggle and kaggle_ejecucion_lista():
+            return "kaggle_gpu"
+        return "colab_mcp" if colab_configurado() else "cloud_run_job"
 
     if rt == "colab_gpu" or gpu in ("a100", "t4", "tpu", "colab"):
-        return "colab_mcp" if colab_configurado() else "cloud_run_job"
+        if colab_configurado():
+            return "colab_mcp"
+        if rt != "colab_gpu" and gpu in ("t4", "tpu") and not bloqueado_kaggle and kaggle_ejecucion_lista():
+            return "kaggle_tpu" if gpu == "tpu" else "kaggle_gpu"
+        return "cloud_run_job"
 
     usar_vertex = (os.getenv("OR27_ENABLE_VERTEX_SANDBOX") or "1") != "0"
     if rt == "vertex_sandbox" and usar_vertex and not archivos:
@@ -586,8 +614,22 @@ def ejecutar_colab_gpu(
 
 
 def ejecutar_programa(codigo: str, *, task_id: str = "", turno: int = 1, runtime_spec: dict | None = None) -> dict:
-    """Ejecuta un único programa Python usando el carril óptimo de GCP (Vertex Sandbox o Cloud Run)."""
+    """Ejecuta un único programa Python usando el carril óptimo de GCP (Vertex Sandbox, Cloud Run, Colab o Kaggle Batch)."""
     carril = seleccionar_carril(runtime_spec, None, codigo_inline=codigo)
+    if carril in ("kaggle_gpu", "kaggle_tpu"):
+        from . import kaggle_integracion
+
+        spec_k = runtime_spec or {}
+        return kaggle_integracion.ejecutar_kernel_headless(
+            codigo,
+            acelerador="tpu" if carril == "kaggle_tpu" else "gpu",
+            dataset_sources=spec_k.get("dataset_sources"),
+            task_id=task_id,
+            turno=turno,
+            timeout_s=int(spec_k.get("timeout_s", 900)),
+            contiene_sensibles=bool(spec_k.get("contiene_sensibles")),
+            strict_region=str(spec_k.get("strict_region") or ""),
+        )
     if carril == "colab_mcp":
         return ejecutar_colab_gpu(codigo, acelerador=(runtime_spec or {}).get("gpu", "L4"), task_id=task_id, turno=turno)
     if carril == "vertex_sandbox":
