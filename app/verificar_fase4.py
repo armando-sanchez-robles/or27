@@ -311,6 +311,41 @@ class VerificarFase4(unittest.TestCase):
         faltantes = ids_js - ids_html
         self.assertEqual(faltantes, set(), f"IDs usados en ui.js ausentes en index.html: {faltantes}")
 
+    def test_06_guia_maestra_interactiva_128_tareas_y_diagramas_svg(self):
+        html = self.client.get("/").text
+        js = self.client.get("/static/ui.js").text
+        css = self.client.get("/static/style.css").text
+        r_guia = self.client.get("/static/guia_datos.js")
+        self.assertEqual(r_guia.status_code, 200)
+        guia = r_guia.text
+
+        # Coherencia de montaje en frontend
+        self.assertIn('/static/guia_datos.js', html)
+        self.assertIn('id="guideLink"', html)
+        self.assertIn('href="#guia"', html)
+        self.assertIn('id="guide"', html)
+        self.assertIn("loadGuideTaskIntoComposer", js)
+        self.assertIn(".guideTaskCard", css)
+
+        # 5 diagramas SVG interactivos, 16 categorías y 128 tipos de tareas ejecutables
+        self.assertEqual(len(re.findall(r"<svg viewBox=", guia)), 5)
+        self.assertEqual(len(re.findall(r'\bid:\s*"cat-\d{2}-', guia)), 16)
+        codigos = re.findall(r'\bcodigo:\s*"(T-\d{2}\.\d)"', guia)
+        self.assertEqual(len(codigos), 128)
+        self.assertEqual(len(set(codigos)), 128)
+
+        # Cero textos legados y cero prefijos de secretos reales en el catálogo
+        for prohibido in (
+            "ejecuta en Docker",
+            "Inicia Docker Desktop",
+            "Codex genera una imagen",
+            "KGAT_",
+            "nvapi-",
+            "tvly-",
+            "gsk_",
+        ):
+            self.assertNotIn(prohibido, guia)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

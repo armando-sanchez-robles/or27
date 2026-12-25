@@ -41,7 +41,7 @@ aside {
   color-scheme: dark;
   border-right: 1px solid #091818;
 }
-.brand, .action, .outline, #catalogLink, #finopsLink, header, .trail, .toolbar, #hint, .sectionTop,
+.brand, .action, .outline, #guideLink, #catalogLink, #finopsLink, header, .trail, .toolbar, #hint, .sectionTop,
 .response, .actions, summary, .file, .filters, .filters label, .taskMeta, #connection,
 .headerTelemetry, .composerBar, .attachActions, .submitActions { display: flex; align-items: center }
 
@@ -49,7 +49,7 @@ aside {
 .brand > svg { width: 29px; height: 29px; color: var(--mint); margin-right: 10px }
 .brand span { color: var(--mint) }
 
-.action, .outline, #catalogLink, #finopsLink {
+.action, .outline, #guideLink, #catalogLink, #finopsLink {
   padding: 9px 15px;
   font-weight: 600;
   font-size: .92rem;
@@ -74,9 +74,10 @@ aside {
 
 #new { background: var(--mint); color: #0d2b23; font-weight: 650; justify-content: flex-start }
 #new:hover { background: #b0f0d5 }
-#catalogLink { justify-content: flex-start; margin: 8px 0 4px; color: #cfe0da }
-#finopsLink { justify-content: flex-start; margin: 0 0 22px; color: #cfe0da }
-#catalogLink:hover, #catalogLink[aria-current], #finopsLink:hover, #finopsLink[aria-current], .recent:hover, .recent[aria-current] { background: #1e3735; color: #fff }
+#guideLink { justify-content: flex-start; margin: 8px 0 3px; color: #dff7ec; background: #16302e; border: 1px solid #28524d }
+#catalogLink { justify-content: flex-start; margin: 3px 0; color: #cfe0da }
+#finopsLink { justify-content: flex-start; margin: 0 0 20px; color: #cfe0da }
+#guideLink:hover, #guideLink[aria-current], #catalogLink:hover, #catalogLink[aria-current], #finopsLink:hover, #finopsLink[aria-current], .recent:hover, .recent[aria-current] { background: #1e3735; color: #fff; border-color: #3d756c }
 .eyebrow { color: #9ab5ae; font-size: .7rem; text-transform: uppercase; letter-spacing: .12em; padding: 0 12px 10px; font-weight: 650 }
 #tasks { overflow: auto; min-height: 0; flex: 1; margin: 0 -4px; padding: 3px 4px; scrollbar-width: thin }
 #tasks p { padding: 9px 12px; color: #aec3bc; font-size: .87rem }
@@ -442,6 +443,305 @@ details[open] > summary::after { transform: rotate(225deg); margin-bottom: -3px 
 .checkboxOption .checkInline { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid #cbd7d0; border-radius: 10px; background: #fff; font-size: .86rem; color: var(--ink) }
 .checkboxOption input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--green) }
 
+/* Guía Maestra Interactiva (#guia) y Callout de Bienvenida */
+.guideHeroCallout {
+  margin: 16px 0 4px;
+  padding: 13px 16px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #eaf8f2 0%, #ffffff 85%);
+  border: 1px solid #b5dfd0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  text-align: left;
+  flex-wrap: wrap;
+}
+.guideHeroCalloutText { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 220px }
+.guideHeroCalloutText strong { display: inline-flex; align-items: center; gap: 7px; color: #075845; font-size: .92rem }
+.guideHeroCalloutText strong svg { width: 17px; height: 17px; color: var(--green) }
+.guideHeroCalloutText span { font-size: .83rem; color: var(--dim) }
+#openGuideCalloutLink svg { width: 14px; height: 14px }
+
+.shell:has(#guide:not([hidden])) { max-width: 1120px }
+.guideHeroHeader { margin-bottom: 16px }
+.guideLead { color: var(--dim); margin-top: 10px; font-size: .95rem; line-height: 1.58; max-width: 980px }
+.guideLead code { background: #e7f0ec; padding: 2px 6px; border-radius: 5px; font-size: .86em; color: #0d4b3c }
+.guideKpiStrip .teleItem span.guideKpiDetail { color: #9fc2b8; font-size: .74rem; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+
+.guideDiagramPanel { border-color: #b7ddd0; background: linear-gradient(180deg, #f8fcfa 0%, #ffffff 42%) }
+.guideDiagramHeader { flex-wrap: wrap; gap: 10px }
+.guideDiagramTabs { display: flex; flex-wrap: wrap; gap: 7px; margin: 14px 0 12px }
+.guideDiagTab {
+  padding: 7px 12px;
+  border-radius: 9px;
+  border: 1px solid #c5d8d0;
+  background: #fff;
+  color: #21453e;
+  font-size: .82rem;
+  font-weight: 620;
+  text-align: left;
+}
+.guideDiagTab:hover { background: #eaf5f0; border-color: #8bc2ae }
+.guideDiagTab.active { background: var(--green); color: #fff; border-color: var(--green-dark) }
+
+.guideSvgStage {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 12px;
+  border: 1px solid #d1e2db;
+  background: #f7fbf9;
+  padding: 6px;
+}
+.guideSvgStage svg {
+  display: block;
+  width: 100%;
+  min-width: 680px;
+  height: auto;
+  fill: none;
+  stroke: none;
+}
+.guideDiagramSummary {
+  margin-top: 12px;
+  padding: 10px 13px;
+  background: #eff7f4;
+  border-left: 3.5px solid var(--green);
+  border-radius: 8px;
+  font-size: .88rem;
+  color: #163631;
+  line-height: 1.56;
+}
+.guideStageSteps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.guideStageStep {
+  background: #fafcfb;
+  border: 1px solid #dbe7e2;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.guideStageStep strong { display: block; font-size: .83rem; color: #085d48; margin-bottom: 4px }
+.guideStageStep p { font-size: .8rem; color: var(--dim); line-height: 1.5 }
+
+.guideFlowsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 11px;
+  margin-top: 12px;
+}
+.guideFlowCard {
+  background: #fbfdfc;
+  border: 1px solid #d5e4de;
+  border-radius: 12px;
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.guideFlowTop { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap }
+.guideFlowTop strong { font-size: .88rem; color: var(--ink) }
+.guideFlowSteps {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.guideFlowSteps li {
+  font-size: .74rem;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #e9f5ef;
+  color: #095a46;
+  font-weight: 600;
+}
+.guideFlowGuarantee { font-size: .79rem; color: var(--dim); line-height: 1.45; margin-top: auto }
+
+.guideFilterHeader { flex-wrap: wrap; gap: 10px }
+.guideBulkActions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap }
+.guideFilterBar {
+  display: grid;
+  grid-template-columns: 1.8fr repeat(3, minmax(0, 1fr));
+  gap: 9px;
+  margin-top: 12px;
+}
+.guideSearchBox {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border: 1px solid #cbd7d0;
+  border-radius: 10px;
+  padding: 8px 12px;
+  background: #fff;
+  min-width: 0;
+}
+.guideSearchBox svg { color: var(--dim); width: 16px; height: 16px }
+.guideSearchBox input { width: 100%; min-width: 0; outline: none; font-size: .88rem }
+.guideFilterBar select { padding: 8px 10px; font-size: .84rem; min-width: 0 }
+
+.guideCatNav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid #eaf0ed;
+}
+.guideCatChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid #cde0d8;
+  background: #f6faf8;
+  color: #1d443d;
+  font-size: .77rem;
+  font-weight: 620;
+}
+.guideCatChip:hover { background: #e3f4ec; border-color: #8cc4b0 }
+.guideCatChip.active { background: #102323; color: #fff; border-color: #102323 }
+.guideCatChip .catNum { color: var(--green); font-family: ui-monospace, Consolas, monospace; font-weight: 700 }
+.guideCatChip.active .catNum { color: var(--mint) }
+
+.guideCategoriesList { display: grid; gap: 14px; margin-top: 14px }
+.guideCategoryCard { padding: 16px 18px }
+.guideCategoryCard > summary {
+  align-items: flex-start;
+  gap: 12px;
+  padding: 2px 0;
+}
+.guideCatIconBadge {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: #e4f4ed;
+  color: #085f49;
+  display: grid;
+  place-items: center;
+  flex: none;
+  margin-top: 2px;
+}
+.guideCatHeading { flex: 1; min-width: 0 }
+.guideCatTitleRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.guideCatNumber {
+  font: 700 .76rem ui-monospace, Consolas, monospace;
+  background: #102323;
+  color: var(--mint);
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+.guideCatHeading h3 { font-size: 1.03rem; color: var(--ink) }
+.guideCatHeading p { font-size: .85rem; color: var(--dim); font-weight: 400; margin-top: 4px; line-height: 1.5 }
+
+.guideCatBody { margin-top: 14px; padding-top: 13px; border-top: 1px solid #e7efec }
+.guideCatMetaRow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+  background: #f5faf7;
+  border: 1px solid #d9e8e1;
+  border-radius: 11px;
+  padding: 10px 12px;
+  font-size: .8rem;
+}
+.guideCatMetaItem span { display: block; color: var(--dim); font-size: .72rem; text-transform: uppercase; letter-spacing: .04em }
+.guideCatMetaItem strong { color: #12332e; font-size: .81rem }
+.guideCatExplain { margin-top: 10px; font-size: .86rem; color: #26423d; line-height: 1.56 }
+
+.guideTaskGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+.guideTaskCard {
+  background: #fff;
+  border: 1px solid #d4e3dc;
+  border-radius: 13px;
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  box-shadow: 0 2px 6px #0e2d2406;
+}
+.guideTaskCard:hover { border-color: #7fbca7 }
+.guideTaskTop { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap }
+.guideTaskCode {
+  font: 700 .75rem ui-monospace, Consolas, monospace;
+  color: #085d48;
+  background: #e3f4ec;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+.guideTaskBadges { display: flex; flex-wrap: wrap; gap: 5px }
+.guideMiniBadge {
+  font-size: .72rem;
+  font-weight: 620;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #eff4f2;
+  color: #39554f;
+  border: 1px solid #d7e4df;
+}
+.guideMiniBadge.p1 { background: #e6f1ff; color: #194d96; border-color: #bfd6fb }
+.guideMiniBadge.p2 { background: #fff3dd; color: #85510e; border-color: #efd093 }
+.guideMiniBadge.p3 { background: #efeaff; color: #4d2f91; border-color: #d4c6fa }
+.guideMiniBadge.g2plus { background: #102323; color: var(--mint); border-color: #102323 }
+.guideTaskCard h4 { margin: 0; font-size: .94rem; line-height: 1.38; color: var(--ink); font-weight: 650 }
+.guideTaskDesc { font-size: .83rem; color: var(--dim); line-height: 1.52 }
+
+.guideMicroFlow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: #f6faf8;
+  border: 1px solid #e1ece7;
+}
+.guideMicroStep { font-size: .73rem; font-weight: 600; color: #154d3f }
+.guideMicroArrow { font-size: .72rem; color: #7ca397 }
+
+.guideTaskDeliverable { font-size: .79rem; color: #2b4a44 }
+.guideTaskDeliverable strong { color: #095b46 }
+.guideAttachNote {
+  font-size: .77rem;
+  color: #7c4d0f;
+  background: #fff8ea;
+  border: 1px solid #f0d59c;
+  padding: 5px 8px;
+  border-radius: 7px;
+}
+.guidePromptDetails {
+  border-top: 1px dashed #e3ece8;
+  padding-top: 7px;
+}
+.guidePromptDetails summary { font-size: .79rem; color: var(--green) }
+.guidePromptPreview {
+  margin: 7px 0 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: #f3f7f5;
+  font-size: .8rem;
+  line-height: 1.5;
+  color: #152d29;
+  white-space: pre-wrap;
+}
+.guideTaskActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 6px;
+  flex-wrap: wrap;
+}
+
 @media (max-width: 900px) {
   .finopsControlsGrid { grid-template-columns: 1fr }
   aside { position: fixed; inset: 0 auto 0 0; z-index: 5; width: min(300px,88vw); display: none }
@@ -452,11 +752,15 @@ details[open] > summary::after { transform: rotate(225deg); margin-bottom: -3px 
   .telemetryStrip { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   .advancedGrid { grid-template-columns: 1fr }
   .pipelineStepper { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+  .guideFilterBar { grid-template-columns: 1fr 1fr }
+  .guideSearchBox { grid-column: 1 / -1 }
+  .guideTaskGrid { grid-template-columns: 1fr }
 }
 @media (max-width: 640px) {
   .trail, #cloudBadge { display: none !important }
   .shell { padding: 20px 14px 44px }
   #examples { grid-template-columns: 1fr }
-  .filters { display: grid; grid-template-columns: 1fr }
+  .filters, .guideFilterBar { display: grid; grid-template-columns: 1fr }
   .chatForm .toolbar { flex-direction: column; align-items: stretch }
+  .guideHeroCallout { flex-direction: column; align-items: stretch }
 }

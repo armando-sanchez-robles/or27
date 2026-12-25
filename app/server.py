@@ -2247,6 +2247,6 @@ def inicio():
 
 @app.get("/static/{nombre}")
 def interfaz(nombre: str):
-    if nombre not in ("ui.js", "style.css"):
+    if nombre not in ("ui.js", "style.css", "guia_datos.js"):
         raise HTTPException(404)
     return FileResponse(db.ROOT / "app" / nombre)

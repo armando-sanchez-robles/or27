@@ -80,6 +80,11 @@ let recent = [], lastList = "", routeId = 0, lastDetail = "", timer, listCall, d
 let lostConnection = false;
 let activeTab = "timeline";
 
+// Estado interactivo de la Guía Maestra (#guia)
+let guideInitialized = false;
+let guideActiveDiagramId = "";
+let guideActiveCatId = "";
+
 // Estado en tiempo real SSE por tarea
 let eventSource = null;
 let sseTaskId = "";
@@ -1617,6 +1622,306 @@ $("finopsReconcileBtn").onclick = async () => {
   }
 };
 
+/* =========================================================================
+ * Guía Maestra Interactiva e Inventario de 128 Tipos de Tareas (#guia)
+ * ========================================================================= */
+const guideLaneNames = {
+  auto: "Motor Multimodal",
+  cloud_run_job: "Cloud Run Políglota",
+  vertex_sandbox: "Vertex Sandbox",
+  modal_gpu: "Modal GPU <3 s",
+  e2b_sandbox: "E2B Firecracker <150 ms",
+  colab_mcp: "Colab MCP GPU",
+  kaggle_gpu: "Kaggle 2×T4 GPU",
+  kaggle_tpu: "Kaggle TPU v5e-8"
+};
+
+function renderGuideDiagram(data) {
+  const diagramas = data.diagramas || [];
+  if (!diagramas.length) return;
+  const actual = diagramas.find(d => d.id === guideActiveDiagramId) || diagramas[0];
+  guideActiveDiagramId = actual.id;
+
+  const tabs = $("guideDiagramTabs");
+  tabs.replaceChildren();
+  for (const diag of diagramas) {
+    const btn = node("button", "guideDiagTab" + (diag.id === actual.id ? " active" : ""), diag.titulo);
+    btn.type = "button";
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", String(diag.id === actual.id));
+    btn.onclick = () => {
+      guideActiveDiagramId = diag.id;
+      renderGuideDiagram(data);
+    };
+    tabs.append(btn);
+  }
+
+  label("guideDiagramTitle", actual.titulo);
+  label("guideDiagramSubtitle", actual.subtitulo || "");
+  $("guideDiagramCanvas").innerHTML = actual.svg || "";
+  label("guideDiagramSummary", actual.resumen || "");
+
+  const stepsBox = $("guideDiagramSteps");
+  stepsBox.replaceChildren();
+  for (const st of actual.etapas || []) {
+    const card = node("div", "guideStageStep");
+    card.append(node("strong", "", st.paso), node("p", "", st.detalle));
+    stepsBox.append(card);
+  }
+}
+
+function loadGuideTaskIntoComposer(tarea) {
+  const promptText = tarea.prompt || "";
+  const modo = tarea.modo || "auto";
+  const carril = tarea.carril || "auto";
+  const perfil = tarea.perfil_mcp || "P0";
+  const g2Plus = Boolean(tarea.auditoria_profunda);
+  const attachNote = tarea.adjunto_sugerido || "";
+
+  const applyToComposer = () => {
+    $("modoSelect").value = modo;
+    $("carrilSelect").value = carril;
+    $("perfilMcpSelect").value = perfil;
+    $("auditoriaProfundaCheck").checked = g2Plus;
+    if (modo !== "auto" || carril !== "auto" || perfil !== "P0" || g2Plus) {
+      $("advancedOptions").open = true;
+    }
+    $("message").value = promptText;
+    $("formError").hidden = true;
+    if (attachNote) {
+      label("modeHelp", `Plantilla ${tarea.codigo} cargada · Sugerencia: ${attachNote}.`);
+    } else {
+      label("modeHelp", `Plantilla ${tarea.codigo} (${tarea.titulo}) preconfigurada en carril ${guideLaneNames[carril] || carril} · Perfil ${perfil}.`);
+    }
+    resizeComposer();
+    $("scroll").scrollTop = 0;
+    $("message").focus();
+  };
+
+  if (location.hash === "#nueva") {
+    applyToComposer();
+  } else {
+    window.addEventListener("hashchange", applyToComposer, {once: true});
+    location.hash = "#nueva";
+  }
+}
+
+function renderGuideCatalog() {
+  const data = window.OR27_GUIA_MAESTRA;
+  if (!data) return;
+
+  const q = ($("guideSearchInput").value || "").trim().toLowerCase();
+  const modeFilter = $("guideModeFilter").value;
+  const laneFilter = $("guideLaneFilter").value;
+  const profileFilter = $("guideProfileFilter").value;
+
+  const nav = $("guideCategoryNav");
+  nav.replaceChildren();
+  const allChip = node("button", "guideCatChip" + (!guideActiveCatId ? " active" : ""), "Todas (16)");
+  allChip.type = "button";
+  allChip.onclick = () => {
+    guideActiveCatId = "";
+    renderGuideCatalog();
+  };
+  nav.append(allChip);
+
+  for (const cat of data.categorias || []) {
+    const chip = node("button", "guideCatChip" + (guideActiveCatId === cat.id ? " active" : ""));
+    chip.type = "button";
+    const num = node("span", "catNum", cat.numero);
+    const shortName = cat.titulo.split(",")[0].split(":")[0];
+    chip.append(num, document.createTextNode(shortName));
+    chip.onclick = () => {
+      guideActiveCatId = guideActiveCatId === cat.id ? "" : cat.id;
+      renderGuideCatalog();
+    };
+    nav.append(chip);
+  }
+
+  const list = $("guideCategoriesList");
+  list.replaceChildren();
+
+  let visibleCats = 0;
+  let visibleTasks = 0;
+  const filteringActive = Boolean(q || modeFilter || laneFilter || profileFilter || guideActiveCatId);
+
+  for (const cat of data.categorias || []) {
+    if (guideActiveCatId && cat.id !== guideActiveCatId) continue;
+    const catHaystack = `${cat.numero} ${cat.titulo} ${cat.resumen} ${cat.explicacion} ${cat.modelosDestacados}`.toLowerCase();
+    const matchedTasks = (cat.tareas || []).filter(t => {
+      if (modeFilter && t.modo !== modeFilter) return false;
+      if (laneFilter && t.carril !== laneFilter) return false;
+      if (profileFilter && t.perfil_mcp !== profileFilter) return false;
+      if (!q) return true;
+      if (catHaystack.includes(q)) return true;
+      const taskText = `${t.codigo} ${t.titulo} ${t.subtipo} ${t.descripcion} ${t.entregables} ${(t.flujo || []).join(" ")} ${t.prompt}`.toLowerCase();
+      return taskText.includes(q);
+    });
+
+    if (!matchedTasks.length) continue;
+    visibleCats++;
+    visibleTasks += matchedTasks.length;
+
+    const details = node("details", "panel guideCategoryCard");
+    details.open = filteringActive || visibleCats <= 2;
+
+    const summary = node("summary");
+    const badge = node("span", "guideCatIconBadge");
+    badge.append(icon(cat.icono || "code"));
+
+    const heading = node("div", "guideCatHeading");
+    const titleRow = node("div", "guideCatTitleRow");
+    titleRow.append(
+      node("span", "guideCatNumber", `CAT ${cat.numero}`),
+      node("h3", "", cat.titulo),
+      node("span", "pill ok", `${matchedTasks.length} ${matchedTasks.length === 1 ? "tipo" : "tipos"}`)
+    );
+    heading.append(titleRow, node("p", "", cat.resumen));
+    summary.append(badge, heading);
+
+    const body = node("div", "guideCatBody");
+    const metaRow = node("div", "guideCatMetaRow");
+    for (const [k, v] of [
+      ["Carril principal", cat.carrilIdeal],
+      ["Perfil MCP", cat.perfilIdeal],
+      ["Compuertas activas", cat.compuertas],
+      ["Modelos ideales", cat.modelosDestacados]
+    ]) {
+      const item = node("div", "guideCatMetaItem");
+      item.append(node("span", "", k), node("strong", "", v));
+      metaRow.append(item);
+    }
+    body.append(metaRow, node("p", "guideCatExplain", cat.explicacion));
+
+    const grid = node("div", "guideTaskGrid");
+    for (const tarea of matchedTasks) {
+      const card = node("article", "guideTaskCard");
+
+      const top = node("div", "guideTaskTop");
+      top.append(node("span", "guideTaskCode", `${tarea.codigo} · ${tarea.subtipo}`));
+
+      const badges = node("div", "guideTaskBadges");
+      badges.append(node("span", "guideMiniBadge", guideLaneNames[tarea.carril] || tarea.carril));
+      const pClass = tarea.perfil_mcp === "P1" ? " p1" : tarea.perfil_mcp === "P2" ? " p2" : tarea.perfil_mcp === "P3" ? " p3" : "";
+      badges.append(node("span", "guideMiniBadge" + pClass, tarea.perfil_mcp));
+      if (tarea.requiere_preview) badges.append(node("span", "guideMiniBadge", "Preview /preview/{id}/"));
+      if (tarea.auditoria_profunda) badges.append(node("span", "guideMiniBadge g2plus", "G2+ 4 Labs"));
+      top.append(badges);
+
+      const flowBar = node("div", "guideMicroFlow");
+      (tarea.flujo || []).forEach((step, idx) => {
+        if (idx > 0) flowBar.append(node("span", "guideMicroArrow", "→"));
+        flowBar.append(node("span", "guideMicroStep", step));
+      });
+
+      const deliv = node("p", "guideTaskDeliverable");
+      deliv.append(node("strong", "", "Entregable verificado: "), document.createTextNode(tarea.entregables || ""));
+
+      card.append(top, node("h4", "", tarea.titulo), node("p", "guideTaskDesc", tarea.descripcion), flowBar, deliv);
+
+      if (tarea.adjunto_sugerido) {
+        card.append(node("p", "guideAttachNote", `Adjunto recomendado: ${tarea.adjunto_sugerido}`));
+      }
+
+      const promptBox = node("details", "guidePromptDetails");
+      promptBox.append(
+        node("summary", "", "Ver prompt de ejemplo listo para ejecutar"),
+        node("pre", "guidePromptPreview", tarea.prompt)
+      );
+      card.append(promptBox);
+
+      const actions = node("div", "guideTaskActions");
+      const loadBtn = node("button", "action smallBtn", "Cargar en Componedor");
+      loadBtn.type = "button";
+      loadBtn.onclick = () => loadGuideTaskIntoComposer(tarea);
+
+      const copyBtn = node("button", "outline smallBtn", "Copiar prompt");
+      copyBtn.type = "button";
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(tarea.prompt || "");
+          copyBtn.textContent = "¡Copiado!";
+          setTimeout(() => { copyBtn.textContent = "Copiar prompt"; }, 1400);
+        } catch (_) {
+          promptBox.open = true;
+        }
+      };
+      actions.append(loadBtn, copyBtn);
+      card.append(actions);
+      grid.append(card);
+    }
+
+    body.append(grid);
+    details.append(summary, body);
+    list.append(details);
+  }
+
+  if (!visibleTasks) {
+    list.append(node("p", "panel meta", "No se encontraron tipos de tarea con los filtros seleccionados. Pulsa «Limpiar filtros» para ver el catálogo completo."));
+  }
+
+  label(
+    "guideResultsCount",
+    `Mostrando ${visibleCats} ${visibleCats === 1 ? "categoría" : "categorías"} y ${visibleTasks} ${visibleTasks === 1 ? "tipo de tarea ejecutable" : "tipos de tareas ejecutables"}`
+  );
+}
+
+function initGuideView() {
+  const data = window.OR27_GUIA_MAESTRA;
+  if (!data) return;
+  if (!guideInitialized) {
+    guideInitialized = true;
+
+    const kpiStrip = $("guideKpiStrip");
+    kpiStrip.replaceChildren();
+    for (const kpi of data.kpis || []) {
+      const box = node("div", "teleItem");
+      box.append(
+        node("span", "teleLabel", kpi.etiqueta),
+        node("strong", "", kpi.valor),
+        node("span", "guideKpiDetail", kpi.detalle || "")
+      );
+      kpiStrip.append(box);
+    }
+
+    const flowsGrid = $("guideFlowsGrid");
+    flowsGrid.replaceChildren();
+    for (const fl of data.flujosOperativos || []) {
+      const card = node("article", "guideFlowCard");
+      const top = node("div", "guideFlowTop");
+      top.append(node("strong", "", fl.titulo), node("span", "pill ok", fl.etiqueta));
+      const ol = node("ol", "guideFlowSteps");
+      (fl.pasos || []).forEach((p, idx) => {
+        ol.append(node("li", "", `${idx + 1}. ${p}`));
+      });
+      card.append(top, ol, node("p", "guideFlowGuarantee", fl.garantia || ""));
+      flowsGrid.append(card);
+    }
+
+    renderGuideDiagram(data);
+    renderGuideCatalog();
+  }
+}
+
+$("guideSearchInput").oninput = renderGuideCatalog;
+$("guideModeFilter").onchange = renderGuideCatalog;
+$("guideLaneFilter").onchange = renderGuideCatalog;
+$("guideProfileFilter").onchange = renderGuideCatalog;
+$("guideResetFiltersBtn").onclick = () => {
+  $("guideSearchInput").value = "";
+  $("guideModeFilter").value = "";
+  $("guideLaneFilter").value = "";
+  $("guideProfileFilter").value = "";
+  guideActiveCatId = "";
+  renderGuideCatalog();
+};
+$("guideExpandAllBtn").onclick = () => {
+  for (const d of $("guideCategoriesList").querySelectorAll("details.guideCategoryCard")) d.open = true;
+};
+$("guideCollapseAllBtn").onclick = () => {
+  for (const d of $("guideCategoriesList").querySelectorAll("details.guideCategoryCard")) d.open = false;
+};
+
 const mobile = matchMedia("(max-width: 900px)");
 function toggleMenu(show) {
   $("sidebar").classList.toggle("open", show);
@@ -1671,14 +1976,23 @@ function route() {
     setActiveTab("timeline");
   }
   selected = nextSelected;
-  page = selected ? "detail" : location.hash === "#inventario" ? "catalog" : location.hash === "#finops" ? "finops" : "welcome";
+  page = selected
+    ? "detail"
+    : location.hash === "#guia"
+      ? "guide"
+      : location.hash === "#inventario"
+        ? "catalog"
+        : location.hash === "#finops"
+          ? "finops"
+          : "welcome";
   task = null;
   lastDetail = "";
   notice("");
   delete $("notice").dataset.retrying;
   $("welcome").hidden = page !== "welcome";
+  $("guide").hidden = page !== "guide";
   $("catalog").hidden = $("detail").hidden = $("finops").hidden = true;
-  $("loading").hidden = page === "welcome";
+  $("loading").hidden = page === "welcome" || page === "guide";
   for (const panel of ["eventsCard", "criteria", "previous", "transcriptPanel"]) $(panel).open = false;
   $("steps").replaceChildren();
   $("chatMessage").value = "";
@@ -1686,12 +2000,20 @@ function route() {
   $("versions").dataset.task = "";
   $("versionFiles").replaceChildren();
   $("scroll").scrollTop = 0;
-  label("title", {welcome: "Nueva tarea", detail: "Workspace en vivo", catalog: "Inventario IA Ultra", finops: "FinOps y Costos"}[page]);
+  label("title", {
+    welcome: "Nueva tarea",
+    guide: "Guía Maestra de Tareas y Flujos",
+    detail: "Workspace en vivo",
+    catalog: "Inventario IA Ultra",
+    finops: "FinOps y Costos"
+  }[page]);
   document.title = $("title").textContent + " · OR27 Cloud";
+  current($("guideLink"), page === "guide");
   current($("catalogLink"), page === "catalog");
   current($("finopsLink"), page === "finops");
   current($("new"), page === "welcome");
   for (const link of $("tasks").querySelectorAll("a")) current(link, link.dataset.id === selected);
+  if (page === "guide") initGuideView();
   if (page === "catalog") loadCatalog();
   if (page === "finops") loadFinOps();
   if (page === "welcome") {
@@ -1884,7 +2206,7 @@ $("form").onsubmit = event => {
     }
     send("tareas/universal", fd);
   } else {
-    send("tareas", {mensaje, modo, preferencia, modo_finops: modoFinops, perfil_mcp: perfilMcp, auditoria_profunda: auditoriaProfunda, archivos: []});
+    send("tareas", {mensaje, modo, preferencia, carril, modo_finops: modoFinops, perfil_mcp: perfilMcp, auditoria_profunda: auditoriaProfunda, archivos: []});
   }
 };
 

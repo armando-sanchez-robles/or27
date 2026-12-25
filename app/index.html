@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Nueva tarea · OR27 Cloud</title>
   <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/guia_datos.js" defer></script>
   <script src="/static/ui.js" defer></script>
 </head>
 <body>
@@ -33,6 +34,7 @@
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
     <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 4 3-4 3m6 0h6"/></symbol>
     <symbol id="i-diff" viewBox="0 0 24 24"><path d="M12 3v18M5 8h4M7 6v4m8-2h4M5 16h4m6 0h4"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M4 19.5A2.5 2.5 0 0 0 6.5 22H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M8 7h8M8 11h6"/></symbol>
   </svg>
 
   <a class="skip" href="#main" id="skip">Ir al contenido</a>
@@ -43,11 +45,12 @@
       <button class="mobile icon" id="close" aria-label="Cerrar menú"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
     <a id="new" href="#nueva" class="action"><svg aria-hidden="true"><use href="#i-add"/></svg>Nueva tarea</a>
+    <a id="guideLink" href="#guia"><svg aria-hidden="true"><use href="#i-book"/></svg>Guía · 128 Tareas y Flujos</a>
     <a id="catalogLink" href="#inventario"><svg aria-hidden="true"><use href="#i-grid"/></svg>10 Familias Frontera</a>
     <a id="finopsLink" href="#finops"><svg aria-hidden="true"><use href="#i-sheet"/></svg>FinOps · 9 Suscripciones</a>
     <h2 class="eyebrow">Tareas recientes</h2>
     <nav aria-label="Historial de tareas" id="tasks"></nav>
-    <div class="sidebarFoot">OR27 <span>Google Cloud · v5.9</span></div>
+    <div class="sidebarFoot">OR27 <span>Google Cloud · v6.0</span></div>
   </aside>
 
   <main id="main" tabindex="-1">
@@ -171,6 +174,14 @@
           <div id="hint" aria-live="polite">
             <svg aria-hidden="true"><use href="#i-shield"/></svg>
             <div><span id="modeHelp">Frontera cero-credenciales: ningún modelo recibe llaves de GCP, base de datos ni acceso al host.</span> <span id="capInfo"></span></div>
+          </div>
+
+          <div class="guideHeroCallout" aria-label="Acceso rápido a la Guía Maestra de OR27">
+            <div class="guideHeroCalloutText">
+              <strong><svg aria-hidden="true"><use href="#i-book"/></svg> Guía Maestra Interactiva de Capacidades y Tareas (OR27 v6.0)</strong>
+              <span>Explora las 16 categorías, 128 tipos de tareas ejecutables, 5 diagramas interactivos de arquitectura y carga plantillas en 1 clic.</span>
+            </div>
+            <a id="openGuideCalloutLink" class="outline smallBtn" href="#guia">Explorar Guía y Diagramas <svg aria-hidden="true"><use href="#i-right"/></svg></a>
           </div>
 
           <div id="examples" aria-label="Ejemplos de tareas">
@@ -481,7 +492,7 @@
           </section>
 
           <section class="panel">
-            <div class="sectionTop"><h2>Federación de 9 Suscripciones Planas, Guardas y Bolsas de Créditos ($530 USD/mes)</h2><span class="meta">Desembolso neto $0.00 en rutas planas y cuotas gratuitas</span></div>
+            <div class="sectionTop"><h2>Federación de 9 Suscripciones Planas, Guardas y Bolsas de Créditos ($830 USD)</h2><span class="meta">Desembolso neto $0.00 en rutas planas y cuotas gratuitas</span></div>
             <div id="finopsSubscriptions" class="finopsTableWrap"></div>
           </section>
 
@@ -499,6 +510,92 @@
             <div class="sectionTop"><h2>Showback por Rol de Agente y Proyecto / Tenant</h2><span class="meta">Atribución multiagente</span></div>
             <div id="finopsByRoleTenant" class="finopsTableWrap"></div>
           </section>
+        </section>
+
+        <section id="guide" hidden aria-labelledby="guideTitle">
+          <div class="guideHeroHeader">
+            <div>
+              <div class="heroBadge"><svg aria-hidden="true"><use href="#i-book"/></svg><span>Manual Operativo Interactivo · OR27 v6.0 · Zero-Trust Cloud &amp; Multi-Familia</span></div>
+              <h1 id="guideTitle">Guía Maestra e Inventario Exhaustivo de Tareas Ejecutables</h1>
+              <p class="guideLead">Explora todo lo que puedes ejecutar en OR27 combinando las <strong>10 Familias Frontera</strong>, los <strong>8 Carriles Aislados de Cómputo/GPU/TPU/Preview</strong>, los <strong>17 Conectores Zero-Trust</strong> y las compuertas deterministas <code>G0 → G1 → G2 → G2+</code>. Pulsa <strong>Cargar en Componedor</strong> en cualquier tarjeta para preconfigurar su flujo exacto.</p>
+            </div>
+          </div>
+
+          <div id="guideKpiStrip" class="telemetryStrip guideKpiStrip" aria-label="Resumen de capacidades OR27"></div>
+
+          <section class="panel guideDiagramPanel" aria-labelledby="guideDiagramTitle">
+            <div class="sectionTop guideDiagramHeader">
+              <div>
+                <h2 id="guideDiagramTitle">Diagramas de Arquitectura y Flujos de Ejecución</h2>
+                <p id="guideDiagramSubtitle" class="meta">Selecciona un diagrama para inspeccionar cómo viaja y se verifica cada tarea dentro de OR27.</p>
+              </div>
+            </div>
+            <div id="guideDiagramTabs" class="guideDiagramTabs" role="tablist" aria-label="Selector de diagramas de arquitectura"></div>
+            <div id="guideDiagramCanvas" class="guideSvgStage"></div>
+            <p id="guideDiagramSummary" class="guideDiagramSummary"></p>
+            <div id="guideDiagramSteps" class="guideStageSteps"></div>
+          </section>
+
+          <section class="panel guideFlowsPanel" aria-label="Patrones operativos de ejecución paso a paso">
+            <div class="sectionTop">
+              <div>
+                <h2>8 Patrones de Flujo Operativo Paso a Paso</h2>
+                <p class="meta">Resumen rápido de las tuberías internas según naturaleza del entregable y garantías de verificación.</p>
+              </div>
+            </div>
+            <div id="guideFlowsGrid" class="guideFlowsGrid"></div>
+          </section>
+
+          <section class="panel guideCatalogControls" aria-label="Buscador y filtros del inventario de tareas">
+            <div class="sectionTop guideFilterHeader">
+              <div>
+                <h2>Inventario Completo de Tareas por Categoría</h2>
+                <p id="guideResultsCount" class="meta" role="status">Mostrando 16 categorías y 128 tipos de tareas ejecutables</p>
+              </div>
+              <div class="guideBulkActions">
+                <button type="button" id="guideExpandAllBtn" class="outline smallBtn">Expandir todas</button>
+                <button type="button" id="guideCollapseAllBtn" class="outline smallBtn">Contraer</button>
+                <button type="button" id="guideResetFiltersBtn" class="textBtn">Limpiar filtros</button>
+              </div>
+            </div>
+
+            <div class="guideFilterBar">
+              <label class="guideSearchBox">
+                <svg aria-hidden="true"><use href="#i-search"/></svg>
+                <input id="guideSearchInput" type="search" placeholder="Buscar por tarea, tecnología (ej. Neon, WebGL, DCF, Wolfram, VRP, Nova-3, OSV, OCR, Video 2K…)" aria-label="Buscar tipos de tareas en la guía">
+              </label>
+              <select id="guideModeFilter" aria-label="Filtrar por modo de flujo">
+                <option value="">Todos los modos</option>
+                <option value="texto">Proyecto / Código / 3D / Documentos</option>
+                <option value="ejecutar">Ejecución directa en Sandbox / GPU</option>
+                <option value="multimedia">Estudio Video 2K / Voz / Música (H3)</option>
+                <option value="imagen">Imagen Generativa / Edición (Vertex)</option>
+                <option value="audio">Ingeniería de Audio / Diarización</option>
+              </select>
+              <select id="guideLaneFilter" aria-label="Filtrar por carril de cómputo">
+                <option value="">Todos los carriles</option>
+                <option value="cloud_run_job">Cloud Run Jobs / Preview</option>
+                <option value="vertex_sandbox">Vertex AI Sandbox</option>
+                <option value="modal_gpu">Modal Serverless GPU (&lt;3 s)</option>
+                <option value="e2b_sandbox">E2B Firecracker (&lt;150 ms) / GUI</option>
+                <option value="kaggle_gpu">Kaggle Batch GPU (2× T4)</option>
+                <option value="kaggle_tpu">Kaggle Batch TPU (v5e-8)</option>
+                <option value="colab_mcp">Google Colab MCP</option>
+                <option value="auto">Motor Multimodal Automático</option>
+              </select>
+              <select id="guideProfileFilter" aria-label="Filtrar por perfil MCP">
+                <option value="">Todos los perfiles MCP</option>
+                <option value="P0">P0 · Zero-Bloat (0 MCPs)</option>
+                <option value="P1">P1 · Investigación Verificada</option>
+                <option value="P2">P2 · Ejecutivo HITL</option>
+                <option value="P3">P3 · Arquitectura GCP &amp; CI</option>
+              </select>
+            </div>
+
+            <nav id="guideCategoryNav" class="guideCatNav" aria-label="Índice rápido de las 16 categorías"></nav>
+          </section>
+
+          <div id="guideCategoriesList" class="guideCategoriesList"></div>
         </section>
       </div>
     </div>

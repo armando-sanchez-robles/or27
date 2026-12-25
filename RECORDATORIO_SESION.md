@@ -758,6 +758,12 @@ Para retomar en cualquier sesión futura basta con consultar **[MEMORIA_DISENO_O
 - **Estado actual del sistema (OR27 v6.0 · Listo para Fase 3):** **41/41 suites offline en verde** (`574.24 s`, incluida `app.verificar_coherencia_flujo`), `evaluacion.eval_gate`, `evaluacion.confiabilidad_mast` y `node --check app/ui.js` en verde; **0 secretos y 0 PII**. Por decisión del usuario el 24-dic-2026, se sube `OR27 v6.0` a `origin/main` y las micro-suscripciones pagadas de la **Fase 3 (`\$4–\$20 USD/mes`)** quedan diferidas para retomarse en una sesión futura.
 
 
+## Guía Maestra Interactiva e Inventario Exhaustivo en Frontend (`#guia` · `ADR-032` · OR27 v6.0) · 24 de diciembre de 2026
+
+- **Nueva vista `#guia` integrada en la UI (`app/guia_datos.js`, `app/index.html`, `app/style.css`, `app/ui.js`, `app/server.py`):** accesible desde el menú lateral (**«Guía · 128 Tareas y Flujos»**) y desde la portada `#nueva`, sin dependencias externas ni CDNs.
+- **Contenido estructurado y accionable en 1 clic:** **5 diagramas SVG interactivos** de arquitectura y enrutamiento, **8 patrones de flujo operativo** paso a paso y **16 categorías con 128 tipos de tareas ejecutables** (`T-01.1` a `T-16.8`) cubriendo el 100 % de capacidades de `OR27 v6.0`, con buscador en vivo, filtros por modo/carril/perfil MCP y botón **«Cargar en Componedor»** que preconfigura automáticamente el prompt, carril aislado, perfil MCP y auditoría `G2+`. Verificado en `app.verificar_fase4` (`test_05` paridad DOM + `test_06` integridad del catálogo).
+
+
 
 
 
