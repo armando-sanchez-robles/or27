@@ -121,10 +121,12 @@ def entorno_modelo(base=None, config_dir=None):
                 "cerebras_", "or27_cerebras_", "tavily_", "or27_tavily_",
                 "cohere_", "co_api_", "or27_cohere_", "fred_", "or27_fred_",
                 "tiingo_", "or27_tiingo_", "nvidia_", "ngc_", "nim_", "or27_nvidia_",
-                "e2b_", "or27_e2b_")
+                "e2b_", "or27_e2b_", "or27_virtual_", "or27_mcp_", "or27_vk_")
     for clave in list(entorno):
         if clave.casefold().startswith(prefijos):
             entorno.pop(clave, None)
+    # Blindaje anti-recursión: impide que un subagente interno invocado por OR27 re-invoque el servidor MCP de OR27
+    entorno["OR27_SUBAGENTE_INTERNO"] = "1"
     if config_dir is not None:
         Path(config_dir).mkdir(parents=True, exist_ok=True)
         entorno["AZURE_CONFIG_DIR"] = str(config_dir)

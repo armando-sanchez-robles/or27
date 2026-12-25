@@ -44,6 +44,7 @@ SUITES = (
     ("app.verificar_nvidia_nim", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_nvidia_nim"]),
     ("app.verificar_e2b", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_e2b"]),
     ("app.verificar_coherencia_flujo", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_coherencia_flujo"]),
+    ("app.verificar_mcp_servidor", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_mcp_servidor"]),
     ("evaluacion.verificar_azure", [sys.executable, "-X", "utf8", "-B", "-m", "evaluacion.verificar_azure"]),
 )
 

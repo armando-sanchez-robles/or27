@@ -84,6 +84,8 @@ let activeTab = "timeline";
 let guideInitialized = false;
 let guideActiveDiagramId = "";
 let guideActiveCatId = "";
+let guideMcpConfigs = null;
+let guideMcpFormat = "stdio";
 
 // Estado en tiempo real SSE por tarea
 let eventSource = null;
@@ -1900,8 +1902,55 @@ function initGuideView() {
 
     renderGuideDiagram(data);
     renderGuideCatalog();
+    loadGuideMcpClientSnippets();
   }
 }
+
+function renderGuideMcpSnippet() {
+  if (!guideMcpConfigs) return;
+  let texto = "";
+  if (guideMcpFormat === "codex") {
+    texto = guideMcpConfigs.transporte_codex_toml?.config_toml || "";
+  } else if (guideMcpFormat === "http") {
+    texto = JSON.stringify(guideMcpConfigs.transporte_streamable_http?.config_json || {}, null, 2);
+  } else if (guideMcpFormat === "cli") {
+    texto = (guideMcpConfigs.transporte_stdio?.comando_claude_code || "") +
+      "\n\n# Inspeccionar configuración completa desde terminal:\npython -X utf8 -B -m app.mcp_servidor --imprimir-config";
+  } else {
+    texto = JSON.stringify(guideMcpConfigs.transporte_stdio?.config_json || {}, null, 2);
+  }
+  label("guideMcpSnippet", texto);
+  for (const btn of $("guideMcpTabs").querySelectorAll("button")) {
+    btn.classList.toggle("active", btn.dataset.mcpFormat === guideMcpFormat);
+  }
+}
+
+function loadGuideMcpClientSnippets() {
+  api("mcp/clientes").then(cfg => {
+    guideMcpConfigs = cfg;
+    renderGuideMcpSnippet();
+  }).catch(() => {
+    label(
+      "guideMcpSnippet",
+      '{\n  "mcpServers": {\n    "or27": {\n      "command": "python",\n      "args": ["-X", "utf8", "-B", "-m", "app.mcp_servidor", "--stdio"]\n    }\n  }\n}'
+    );
+  });
+}
+
+$("guideMcpTabs").onclick = event => {
+  const btn = event.target.closest("button[data-mcp-format]");
+  if (!btn) return;
+  guideMcpFormat = btn.dataset.mcpFormat || "stdio";
+  renderGuideMcpSnippet();
+};
+
+$("guideCopyMcpConfigBtn").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($("guideMcpSnippet").textContent || "");
+    $("guideCopyMcpConfigBtn").textContent = "¡Configuración copiada!";
+    setTimeout(() => { $("guideCopyMcpConfigBtn").textContent = "Copiar configuración activa"; }, 1500);
+  } catch (_) {}
+};
 
 $("guideSearchInput").oninput = renderGuideCatalog;
 $("guideModeFilter").onchange = renderGuideCatalog;

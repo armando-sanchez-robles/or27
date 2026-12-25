@@ -764,6 +764,12 @@ Para retomar en cualquier sesión futura basta con consultar **[MEMORIA_DISENO_O
 - **Contenido estructurado y accionable en 1 clic:** **5 diagramas SVG interactivos** de arquitectura y enrutamiento, **8 patrones de flujo operativo** paso a paso y **16 categorías con 128 tipos de tareas ejecutables** (`T-01.1` a `T-16.8`) cubriendo el 100 % de capacidades de `OR27 v6.0`, con buscador en vivo, filtros por modo/carril/perfil MCP y botón **«Cargar en Componedor»** que preconfigura automáticamente el prompt, carril aislado, perfil MCP y auditoría `G2+`. Verificado en `app.verificar_fase4` (`test_05` paridad DOM + `test_06` integridad del catálogo).
 
 
+## Servidor MCP Oficial de OR27 para Otras IAs (`or27-orchestrator` · `ADR-033`) · 25 de diciembre de 2026
+
+- **Transporte Dual `stdio` + Streamable HTTP (`app/mcp_servidor.py`, `app/server.py`):** comando `python -X utf8 -B -m app.mcp_servidor --stdio` (compatible con Antigravity, Claude Desktop/Code, OpenAI Codex, Kimi Code, Qwen, OpenCode, Cursor y VS Code en NDJSON y `Content-Length:`) y endpoint `POST /api/mcp` autenticable con **Virtual API Keys (`or27_vk_*`)**, más generador de configuraciones `GET /api/mcp/clientes` / `--imprimir-config` integrado visualmente en `#guia`.
+- **Seguridad Zero-Trust y Verificación (`42/42` suites):** expone **12 herramientas**, **4 recursos** y **3 prompts**, con escudo anti-recursión (`OR27_SUBAGENTE_INTERNO=1` en `entorno_modelo()`), compuerta HITL `P2` inviolable, verificación SHA-256 al leer artefactos, skill #19 `.agents/skills/or27-mcp-server/SKILL.md`, suite #42 `app/verificar_mcp_servidor.py` (`10/10` pruebas en verde) y registro local activo en los **8 clientes IA** (Antigravity, Claude Code, Claude Desktop, Codex CLI, Kimi Code, Qwen Code, Gemini CLI y OpenCode).
+
+
 
 
 

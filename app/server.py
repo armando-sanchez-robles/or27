@@ -46,6 +46,7 @@ from . import (
     groq_integracion,
     imagen,
     kaggle_integracion,
+    mcp_servidor,
     memoria,
     mistral_ocr,
     modal_integracion,
@@ -1427,6 +1428,53 @@ def e2b_desktop_captura_endpoint(body: E2bDesktopCapturaSolicitud):
         raise HTTPException(502, str(exc)) from exc
 
 
+@app.get("/api/mcp/estado")
+def mcp_or27_estado_endpoint():
+    return mcp_servidor.estado_servidor_mcp()
+
+
+@app.get("/api/mcp/clientes")
+def mcp_or27_clientes_endpoint(request: Request):
+    base = str(request.base_url).rstrip("/")
+    try:
+        return mcp_servidor.generar_configuraciones_clientes_mcp(api_url=base)
+    except PermissionError:
+        return mcp_servidor.generar_configuraciones_clientes_mcp()
+
+
+@app.get("/api/mcp")
+def mcp_or27_descubrimiento_get():
+    return mcp_servidor.estado_servidor_mcp()
+
+
+@app.post("/api/mcp")
+async def mcp_or27_streamable_http_endpoint(request: Request):
+    """Transporte MCP Streamable HTTP JSON-RPC 2.0 autenticable con Virtual API Keys (`or27_vk_*`)."""
+    vk = _resolver_contexto_clave_virtual(request)
+    if vk is None and (os.getenv("OR27_MCP_REQUIRE_VIRTUAL_KEY") or "").strip() == "1":
+        raise HTTPException(
+            401,
+            "Este endpoint MCP exige una Virtual API Key válida (Authorization: Bearer or27_vk_...).",
+        )
+    cuerpo_raw = await request.body()
+    if len(cuerpo_raw) > 8 * 1024 * 1024:
+        raise HTTPException(413, "Payload JSON-RPC MCP excede 8 MiB.")
+    try:
+        payload = json.loads(cuerpo_raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return JSONResponse(
+            {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON-RPC malformado."}},
+            status_code=400,
+        )
+
+    _aplicar_cuota_rpm_tpm(vk, cuerpo_raw[:4000].decode("utf-8", errors="ignore"))
+    puente = mcp_servidor.PuenteControlOR27(modo_backend="direct", contexto_vk_preautenticado=vk)
+    respuesta = await asyncio.to_thread(mcp_servidor.manejar_lote_o_mensaje_mcp, payload, puente=puente)
+    if respuesta is None:
+        return Response(status_code=202)
+    return JSONResponse(respuesta)
+
+
 @app.get("/api/capacidades")
 def capacidades():
     return dict(
@@ -1447,6 +1495,7 @@ def capacidades():
         tiingo=tiingo_integracion.estado_tiingo(),
         nvidia_nim=nvidia_nim_integracion.estado_nvidia_nim(),
         e2b=e2b_integracion.estado_e2b(),
+        mcp_or27=mcp_servidor.estado_servidor_mcp(),
         conectores_cero_cuenta=finanzas_publicas.estado_proveedores_cero_cuenta(),
         csrf_token=token_csrf_actual(),
         cloud=_resumen_cloud_y_telemetria(),

@@ -559,6 +559,9 @@ details[open] > summary::after { transform: rotate(225deg); margin-bottom: -3px 
   font-weight: 600;
 }
 .guideFlowGuarantee { font-size: .79rem; color: var(--dim); line-height: 1.45; margin-top: auto }
+.guideMcpBridgePanel { border-color: #b7d7df; background: linear-gradient(180deg, #f6fbfc 0%, #ffffff 55%) }
+.guideMcpBridgePanel h2 { display: inline-flex; align-items: center; gap: 8px }
+.guideMcpBridgePanel code { background: #e6f2ef; padding: 1px 6px; border-radius: 5px; font-size: .86em; color: #0b4e3e }
 
 .guideFilterHeader { flex-wrap: wrap; gap: 10px }
 .guideBulkActions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap }

@@ -546,6 +546,23 @@
             <div id="guideFlowsGrid" class="guideFlowsGrid"></div>
           </section>
 
+          <section class="panel guideMcpBridgePanel" aria-labelledby="guideMcpTitle">
+            <div class="sectionTop guideFilterHeader">
+              <div>
+                <h2 id="guideMcpTitle"><svg aria-hidden="true"><use href="#i-terminal"/></svg> Servidor MCP Oficial de OR27 (<code>or27-orchestrator</code>) para Otras IAs</h2>
+                <p class="meta">Permite que Antigravity, Claude Desktop/Code, OpenAI Codex, Kimi Code, Qwen, OpenCode, Cursor o agentes HTTP externos deleguen tareas verificadas <code>G0→G1→G2</code> a OR27 (12 herramientas · 4 recursos · 3 prompts · blindaje anti-recursión y Virtual API Keys <code>or27_vk_*</code>).</p>
+              </div>
+              <button type="button" id="guideCopyMcpConfigBtn" class="outline smallBtn">Copiar configuración activa</button>
+            </div>
+            <div id="guideMcpTabs" class="guideDiagramTabs" role="tablist" aria-label="Formatos de cliente MCP">
+              <button type="button" class="guideDiagTab active" data-mcp-format="stdio">JSON stdio (Claude · Antigravity · Cursor · Kimi · Qwen)</button>
+              <button type="button" class="guideDiagTab" data-mcp-format="codex">TOML stdio (OpenAI Codex CLI)</button>
+              <button type="button" class="guideDiagTab" data-mcp-format="http">Streamable HTTP (/api/mcp + Virtual Key)</button>
+              <button type="button" class="guideDiagTab" data-mcp-format="cli">Comando rápido CLI</button>
+            </div>
+            <pre id="guideMcpSnippet" class="inlinePreview">Cargando configuración MCP de OR27…</pre>
+          </section>
+
           <section class="panel guideCatalogControls" aria-label="Buscador y filtros del inventario de tareas">
             <div class="sectionTop guideFilterHeader">
               <div>
