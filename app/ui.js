@@ -218,7 +218,9 @@ function detectAutomaticLane() {
     return onlyImages ? "Vertex AI Gemini Image Edit + Visión" : "Vertex AI Imagen + Gemini Vision";
   }
   if (modoSel === "audio" || (stagedFiles.length === 1 && stagedFiles[0].kind === "Audio")) {
-    return "FFmpeg DSP + Vertex AI Gemini Audio";
+    return capabilities?.deepgram?.configurado
+      ? "FFmpeg DSP + Deepgram Nova-3 (Diarización · 250 MiB / 4 h) + Aura-2"
+      : "FFmpeg DSP + Vertex AI Gemini Audio";
   }
   if (/\b(?:gpu|cuda|pytorch|entrenar|l4|a100|t4x2|tpu\s*v5e|kaggle\s*(?:gpu|tpu|kernel)|colab|tensor)\b/.test(msg)) {
     return "Google Colab GPU / Kaggle Batch 2× T4 / Cloud Run";
@@ -249,13 +251,16 @@ function validateStagedFiles() {
       attachmentIssue = `Extensión ejecutable bloqueada por seguridad: ${item.relPath}`;
       return;
     }
-    if (item.file.size > 50 * 1024 * 1024) {
-      attachmentIssue = `El archivo ${item.relPath} supera los 50 MiB.`;
+    const esAudioUnicoMasivo = stagedFiles.length === 1 && item.kind === "Audio" && capabilities?.deepgram?.configurado;
+    const maxArchivoMib = esAudioUnicoMasivo ? 250 : 50;
+    if (item.file.size > maxArchivoMib * 1024 * 1024) {
+      attachmentIssue = `El archivo ${item.relPath} supera los ${maxArchivoMib} MiB.`;
       return;
     }
   }
-  if (total > 100 * 1024 * 1024) {
-    attachmentIssue = "El conjunto de adjuntos supera la cuota de 100 MiB.";
+  const maxTotalMib = (stagedFiles.length === 1 && stagedFiles[0].kind === "Audio" && capabilities?.deepgram?.configurado) ? 250 : 100;
+  if (total > maxTotalMib * 1024 * 1024) {
+    attachmentIssue = `El conjunto de adjuntos supera la cuota de ${maxTotalMib} MiB.`;
   }
 }
 
@@ -552,7 +557,7 @@ function ingestOR27Event(ev) {
       sub.className = "pill live";
       label("sandboxSubstate", `${p.lane || "sandbox"}: ${p.state}`);
     }
-    label("teleLane", p.lane === "cloud_run_job" ? "GCP Cloud Run Job" : p.lane === "cloud_run_preview" ? "GCP Cloud Run Preview" : p.lane === "vertex_sandbox" ? "Vertex AI Sandbox" : p.lane === "colab_mcp" ? "Google Colab GPU" : "Google Cloud");
+    label("teleLane", p.lane === "cloud_run_job" ? "GCP Cloud Run Job" : p.lane === "cloud_run_preview" ? "GCP Cloud Run Preview" : p.lane === "vertex_sandbox" ? "Vertex AI Sandbox" : p.lane === "colab_mcp" ? "Google Colab GPU" : p.lane === "modal_gpu" ? "Modal Serverless GPU" : "Google Cloud");
     consoleEntries.push({seq: ev.seq, category: "sandbox", line: `[${ts} · SANDBOX] ${p.lane || "gcp"} → ${p.state}${p.execution ? " (" + p.execution + ")" : ""}${p.service ? " (" + p.service + ")" : ""}`});
     renderConsole();
   } else if (type === "MODEL_CALL_STARTED") {
@@ -1471,6 +1476,20 @@ function drawFinOps(data) {
       ["Bolsa Créditos Anthropic API ($100/mes · Citations/Batch)", `Consumido ${fmtUsd(bolsas.anthropic_api_100usd?.consumido_usd)} / tope duro $${Number(bolsas.anthropic_api_100usd?.tope_preventivo_usd || 95).toFixed(2)}`, "Tope preventivo $95"],
       ["Bolsa Créditos OpenAI API ($200/mes · Responses/Batch)", `Consumido ${fmtUsd(bolsas.openai_api_200usd?.consumido_usd)} / tope duro $${Number(bolsas.openai_api_200usd?.tope_preventivo_usd || 190).toFixed(2)}`, "Tope preventivo $190"],
       ["Bolsa Kaggle AI Models ($100/mes · $10/día) + GPU/TPU", `Hoy ${fmtUsd(bolsas.kaggle_ai_models_100usd?.consumido_hoy_usd)}/$10 · Mes ${fmtUsd(bolsas.kaggle_ai_models_100usd?.consumido_usd)}/$${Number(bolsas.kaggle_ai_models_100usd?.tope_preventivo_usd || 95).toFixed(0)} · GPU ${Number(guardas.kaggle_computo?.gpu_t4x2?.usadas_7d_horas || 0).toFixed(1)}/30h · TPU ${Number(guardas.kaggle_computo?.tpu_v5e8?.usadas_7d_horas || 0).toFixed(1)}/20h`, (guardas.kaggle_computo?.gpu_t4x2?.en_guarda_preventiva || guardas.kaggle_computo?.tpu_v5e8?.en_guarda_preventiva) ? "Guarda activa" : "NO-LINK · 429.5 GB Priv."],
+      ["Bolsa Modal Serverless GPU ($30/mes · <2 s T4/L4/A100/H100/B200)", `Consumido ${fmtUsd(bolsas.modal_starter_30usd?.consumido_usd)} / tope duro $${Number(bolsas.modal_starter_30usd?.tope_preventivo_usd || 28).toFixed(2)} ($30.00 gratis)`, "Tope $28 · block_network=True"],
+      ["Neon Serverless Postgres ($0/mes sin tarjeta · 100 Proyectos · 100 CU-h)", "Branching Copy-on-Write <340 ms por App Full-Stack + Neon Auth / S3 / Realtime + MCP", "Guarda 85 CU-h · 8 ramas"],
+      ["Upstash Serverless Redis + QStash ($0/mes SIN tarjeta)", "Redis HTTPS (500k cmd/mes) + Colas/Cron HTTP QStash (1,000 msg/día) + MCP oficial", "Guarda 450k cmd · 900 msg/d"],
+      ["Bolsa Deepgram Nova-3 + Aura-2 ($200 USD SIN caducidad ni tarjeta)", `Consumido acum. ${fmtUsd(bolsas.deepgram_200usd_sin_caducidad?.consumido_acumulado_usd)} / tope duro $${Number(bolsas.deepgram_200usd_sin_caducidad?.tope_preventivo_usd || 190).toFixed(2)} ($200.00 gratis)`, "Tope $190 · 250 MiB / 4 h"],
+      ["Oráculo Simbólico Wolfram|Alpha LLM API ($0/mes · 2,000 llamadas/mes)", `Mes: ${Number(guardas.wolfram_alpha?.usadas_mes || 0)} / guarda ${Number(guardas.wolfram_alpha?.tope_preventivo_mes || 1850)} (${Number(guardas.wolfram_alpha?.limite_free_mes || 2000)} gratis · P1 MCP + G2-Math)`, guardas.wolfram_alpha?.en_guarda_preventiva ? "Guarda activa" : "Guarda 1,850/2,000"],
+      ["Groq Cloud LPU ($0/mes SIN tarjeta · Prompt Guard 2 + Whisper Turbo)", `Hoy PG2: ${Number(guardas.groq_lpu?.prompt_guard_2?.usadas_hoy || 0)}/12,500 · Whisper: ${Math.round(Number(guardas.groq_lpu?.whisper_turbo?.segundos_usados_hoy || 0) / 60)}/420 min · Triaje: ${Number(guardas.groq_lpu?.triaje_lpu?.usadas_hoy || 0)}/900`, guardas.groq_lpu?.prompt_guard_2?.permitido === false ? "Guarda activa" : "<35 ms LPU ($0)"],
+      ["Cerebras Wafer-Scale CS-3 ($0/mes SIN tarjeta · 1,000,000 tok/día)", `Hoy: ${Number(guardas.cerebras_cs3?.tokens_usados_hoy || 0).toLocaleString("es-MX")} / guarda ${Number(guardas.cerebras_cs3?.tope_preventivo_tokens_dia || 900000).toLocaleString("es-MX")} tok (1M gratis · Par ASIC Dual <-> Groq)`, guardas.cerebras_cs3?.permitido === false ? "Guarda activa" : "~2,000+ tok/s CS-3"],
+      ["Tavily AI Search + Extract + MCP ($0/mes SIN tarjeta · 1,000 créditos/mes)", `Mes: ${Number(guardas.tavily_search?.creditos_usados_mes || 0)} / guarda ${Number(guardas.tavily_search?.tope_preventivo_creditos || 900)} (${Number(guardas.tavily_search?.creditos_mes_free || 1000)} gratis · P1 MCP)`, guardas.tavily_search?.permitido === false ? "Guarda activa" : "Guarda 900/1,000"],
+      ["Cohere Cross-Encoder Rerank 5.0 Pro / 3.5 ($0/mes SIN tarjeta · 1,000 llamadas/mes)", `Mes: ${Number(guardas.cohere_rerank?.llamadas_usadas_mes || 0)} / guarda ${Number(guardas.cohere_rerank?.tope_preventivo_llamadas || 900)} (${Number(guardas.cohere_rerank?.llamadas_mes_free || 1000)} gratis · L3 pgvector+FTS+P1)`, guardas.cohere_rerank?.permitido === false ? "Guarda activa" : "Guarda 900/1,000"],
+      ["FRED Reserva Federal de St. Louis ($0/mes SIN tarjeta · +800,000 series macro)", `Mes: ${Number(guardas.fred_macro?.llamadas_usadas_mes || 0).toLocaleString("es-MX")} / guarda ${Number(guardas.fred_macro?.tope_preventivo_llamadas || 45000).toLocaleString("es-MX")} (FEDFUNDS · SOFR · CPI · PCE · DGS10 · P1 MCP)`, guardas.fred_macro?.permitido === false ? "Guarda activa" : "<=90 rpm ($0)"],
+      ["Tiingo Starter Market Data ($0/mes SIN tarjeta · OHLCV adjClose + IEX + Cripto)", `1h: ${Number(guardas.tiingo_market?.req_usadas_1h || 0)}/45 · Hoy: ${Number(guardas.tiingo_market?.req_usadas_hoy || 0)}/900 · Símbolos mes: ${Number(guardas.tiingo_market?.simbolos_unicos_mes || 0)}/450 (P1 MCP)`, guardas.tiingo_market?.permitido === false ? "Guarda activa" : "Guarda 45/h · 900/d · 450 tk"],
+      ["NVIDIA NIM Developer GPU ($0/mes SIN tarjeta · Nemotron 3.5 120B VL + Laguna XS + VRP/cuOpt)", `Mes: ${Number(guardas.nvidia_nim?.llamadas_usadas_mes || 0)} / guarda ${Number(guardas.nvidia_nim?.tope_preventivo_llamadas || 900)} (${Number(guardas.nvidia_nim?.llamadas_mes_free || 1000)} gratis · <=36 rpm · P1 MCP)`, guardas.nvidia_nim?.permitido === false ? "Guarda activa" : "Guarda 900/1,000"],
+      ["Bolsa E2B Firecracker <150 ms + Desktop Linux GUI ($100 USD Hobby SIN tarjeta)", `Consumido acum. ${fmtUsd(bolsas.e2b_hobby_100usd_unico?.consumido_acumulado_usd)} / tope duro $${Number(bolsas.e2b_hobby_100usd_unico?.tope_preventivo_usd || 90).toFixed(2)} ($100.00 gratis)`, "Tope $90 · allow_internet=False"],
+      ["Conectores Fase 1 Costo-$0 Sin Cuenta (OSV.dev · SEC EDGAR · Macro/FX)", "Activos en G2-Sec y Perfil P1 (Banco Mundial · Tesoro EE. UU. · BCE FX · 0 llaves)", "5 APIs oficiales ($0)"],
       ["Guarda Grok Build / Mistral Vibe", `Grok 7d: ${fmtUsd(guardas.grok_semanal?.consumido_7d_api_eq_usd)} · Vibe mes: ${fmtUsd(guardas.mistral_vibe?.consumido_mes_api_eq_usd)} (${guardas.mistral_vibe?.mechanism || "auto"})`, guardas.grok_semanal?.en_guarda_preventiva || guardas.mistral_vibe?.en_guarda_preventiva ? "Guarda activa" : "Sano"]
     ].map(([nom, est, nota]) => {
       const tr = node("tr");

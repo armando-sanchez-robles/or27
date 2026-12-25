@@ -1,7 +1,8 @@
-"""Compuerta determinista `G2-Sec` (Capacidad 7.2.1): análisis estático SAST OWASP Top 10 y contratos API OpenAPI.
+"""Compuerta determinista `G2-Sec` (Capacidad 7.2.1 + SCA Google `OSV.dev`): SAST OWASP Top 10, OpenAPI y CVEs.
 
-Ejecuta en milisegundos (0 tokens, fail-fast antes del revisor LLM) sobre Python, JS/TS/HTML, SQL y esquemas
-`openapi.json`/`swagger.json`, con soporte opcional para `semgrep --json` local sin exfiltrar código.
+Ejecuta fail-fast (0 tokens, antes del revisor LLM) sobre Python, JS/TS/HTML, SQL, esquemas
+`openapi.json`/`swagger.json` y manifiestos de dependencias (`requirements.txt`, `package.json`, lockfiles,
+`go.mod`, `Cargo.toml` vía Google `OSV.dev` costo-$0), con soporte opcional para `semgrep --json` local.
 """
 import ast
 import json
@@ -11,6 +12,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+from typing import Callable
+
+from . import osv_sca
 
 SEVERIDADES_BLOQUEANTES = frozenset({"CRITICAL", "HIGH"})
 _PATRONES_SECRETO_CODIGO = (
@@ -19,6 +23,20 @@ _PATRONES_SECRETO_CODIGO = (
     ("SEC-SECRET-OPENAI-KEY", "CRITICAL", re.compile(r"\bsk-(?:proj-|cp-)?[A-Za-z0-9_-]{24,}\b")),
     ("SEC-SECRET-GITHUB-PAT", "CRITICAL", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b")),
     ("SEC-SECRET-AWS-AKIA", "CRITICAL", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("SEC-SECRET-MODAL-TOKEN", "CRITICAL", re.compile(r"\ba[ks]-[A-Za-z0-9]{20,32}\b")),
+    ("SEC-SECRET-NEON-KEY", "CRITICAL", re.compile(r"\bnapi_[A-Za-z0-9]{32,120}\b")),
+    ("SEC-SECRET-NEON-DSN", "CRITICAL", re.compile(r"\bpostgres(?:ql)?(?:\+[A-Za-z0-9_]+)?://[^\s'\"@]+:[^\s'\"@]+@[A-Za-z0-9.-]*\.neon\.tech[^\s'\"]*")),
+    ("SEC-SECRET-UPSTASH-TOKEN", "CRITICAL", re.compile(r"\b(?:UPSTASH_REDIS_REST_TOKEN|QSTASH_TOKEN)\s*=\s*['\"][A-Za-z0-9_=.-]{24,}['\"]")),
+    ("SEC-SECRET-DEEPGRAM-KEY", "CRITICAL", re.compile(r"(?i)(?:\bdg_[A-Za-z0-9_-]{24,80}\b|\b(?:DEEPGRAM_API_KEY|OR27_DEEPGRAM_API_KEY)\s*=\s*['\"][0-9a-fA-F]{32,64}['\"]|\bAuthorization['\"]?\s*:\s*['\"]Token\s+[0-9a-fA-F]{32,64}['\"])")),
+    ("SEC-SECRET-WOLFRAM-APPID", "CRITICAL", re.compile(r"(?i)(?:\b(?:WOLFRAM_APP_ID|WOLFRAM_ALPHA_APPID|OR27_WOLFRAM_APP_ID)\s*=\s*['\"][A-Z0-9]{6,16}(?:-[A-Z0-9]{6,16})?['\"]|[?&]appid=[A-Z0-9]{6,16}(?:-[A-Z0-9]{6,16})?\b)")),
+    ("SEC-SECRET-GROQ-KEY", "CRITICAL", re.compile(r"\bgsk_[A-Za-z0-9]{40,80}\b")),
+    ("SEC-SECRET-CEREBRAS-KEY", "CRITICAL", re.compile(r"\bcsk-[A-Za-z0-9]{36,80}\b")),
+    ("SEC-SECRET-TAVILY-KEY", "CRITICAL", re.compile(r"\btvly-[A-Za-z0-9_-]{24,120}\b")),
+    ("SEC-SECRET-COHERE-KEY", "CRITICAL", re.compile(r"(?i)\b(?:COHERE_API_KEY|CO_API_KEY|OR27_COHERE_API_KEY)\s*[:=]\s*['\"][A-Za-z0-9_-]{32,128}['\"]")),
+    ("SEC-SECRET-FRED-KEY", "CRITICAL", re.compile(r"(?i)(?:\b(?:FRED_API_KEY|OR27_FRED_API_KEY)\s*[:=]\s*['\"][0-9a-fA-F]{32}['\"]|[?&]api_key=[0-9a-fA-F]{32}\b)")),
+    ("SEC-SECRET-TIINGO-TOKEN", "CRITICAL", re.compile(r"(?i)(?:\b(?:TIINGO_API_KEY|TIINGO_TOKEN|OR27_TIINGO_TOKEN)\s*[:=]\s*['\"][0-9a-fA-F]{40}['\"]|[?&]token=[0-9a-fA-F]{40}\b)")),
+    ("SEC-SECRET-NVIDIA-NIM-KEY", "CRITICAL", re.compile(r"\bnvapi-[A-Za-z0-9_-]{32,128}\b")),
+    ("SEC-SECRET-E2B-KEY", "CRITICAL", re.compile(r"\be2b_[0-9a-fA-F]{32,64}\b")),
 )
 _SQL_VERBOS_RE = re.compile(r"\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|DROP\s+TABLE)\b", re.I)
 
@@ -161,8 +179,14 @@ def _escanear_openapi(ruta: str, contenido: str) -> list[dict]:
     return hallazgos
 
 
-def escanear_seguridad_entregables(archivos: list[dict], *, usar_semgrep_cli: bool | None = None) -> dict:
-    """Ejecuta la compuerta G2-Sec sobre una lista de entregables `[{'ruta': str, 'contenido': str|bytes}]`."""
+def escanear_seguridad_entregables(
+    archivos: list[dict],
+    *,
+    usar_semgrep_cli: bool | None = None,
+    usar_osv_sca: bool | None = None,
+    osv_transport: Callable[[str, str, dict | None], dict] | None = None,
+) -> dict:
+    """Ejecuta la compuerta G2-Sec (SAST + OpenAPI + SCA Google OSV.dev) sobre `[{'ruta': str, 'contenido': str|bytes}]`."""
     hallazgos: list[dict] = []
     es_prueba = lambda r: Path(r).name.startswith(("test_", "pruebas_", "verificar_"))
 
@@ -237,6 +261,24 @@ def escanear_seguridad_entregables(archivos: list[dict], *, usar_semgrep_cli: bo
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 pass
 
+    # 3) Auditoría SCA determinista costo-$0 contra Google OSV.dev (con degradación limpia offline si no hay red)
+    activar_osv = usar_osv_sca if usar_osv_sca is not None else ((os.getenv("OR27_OSV_OFFLINE") or "").strip() != "1")
+    resumen_sca = {"estado": "desactivado", "paquetes_analizados": 0, "total_vulnerabilidades": 0}
+    if activar_osv and archivos:
+        rep_osv = osv_sca.auditar_dependencias_osv(
+            archivos,
+            http_transport=osv_transport,
+            permitir_degradacion_offline=True,
+        )
+        resumen_sca = {
+            "estado": rep_osv["estado"],
+            "paquetes_analizados": rep_osv["paquetes_analizados"],
+            "total_vulnerabilidades": rep_osv.get("total_vulnerabilidades", 0),
+        }
+        if rep_osv["estado"] == "auditado_osv":
+            motor = f"{motor}+osv-sca"
+            hallazgos.extend(rep_osv["hallazgos_g2_sec"])
+
     bloqueantes = [h for h in hallazgos if h["severidad"] in SEVERIDADES_BLOQUEANTES]
     advertencias = [h for h in hallazgos if h["severidad"] not in SEVERIDADES_BLOQUEANTES]
     return {
@@ -246,4 +288,5 @@ def escanear_seguridad_entregables(archivos: list[dict], *, usar_semgrep_cli: bo
         "total_hallazgos": len(hallazgos),
         "bloqueantes": bloqueantes,
         "advertencias": advertencias,
+        "sca_osv": resumen_sca,
     }

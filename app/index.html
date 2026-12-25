@@ -47,7 +47,7 @@
     <a id="finopsLink" href="#finops"><svg aria-hidden="true"><use href="#i-sheet"/></svg>FinOps · 9 Suscripciones</a>
     <h2 class="eyebrow">Tareas recientes</h2>
     <nav aria-label="Historial de tareas" id="tasks"></nav>
-    <div class="sidebarFoot">OR27 <span>Google Cloud · v4.4</span></div>
+    <div class="sidebarFoot">OR27 <span>Google Cloud · v5.9</span></div>
   </aside>
 
   <main id="main" tabindex="-1">
@@ -131,9 +131,11 @@
                 <label>
                   <span>Carril de cómputo aislado</span>
                   <select id="carrilSelect" name="carril" aria-label="Carril Cloud">
-                    <option value="auto" selected>Automático (Vertex / Cloud Run / Colab / Kaggle GPU)</option>
+                    <option value="auto" selected>Automático (Vertex / Cloud Run / Modal GPU &lt;2 s / Colab / Kaggle)</option>
                     <option value="cloud_run_job">Cloud Run Jobs Políglota (UID 65534, sin IAM)</option>
                     <option value="vertex_sandbox">Vertex AI Code Execution Sandbox</option>
+                    <option value="modal_gpu">Modal Serverless GPU (&lt;2 s · T4 / L4 / A100 / H100 / B200 · $30/mes gratis, 0 red)</option>
+                    <option value="e2b_sandbox">E2B Firecracker MicroVM (&lt;150 ms · Python/Node/Bash + Desktop GUI · $100 gratis, 0 red)</option>
                     <option value="colab_mcp">Google Colab MCP (NVIDIA L4 / A100 / TPU)</option>
                     <option value="kaggle_gpu">Kaggle Batch GPU Headless (2× NVIDIA T4 32 GB · 30 h/sem, 0 IAM)</option>
                     <option value="kaggle_tpu">Kaggle Batch TPU Headless (TPU v5e-8 · 20 h/sem, 0 IAM)</option>
@@ -151,7 +153,7 @@
                   <span>Perfil MCP Zero-Bloat</span>
                   <select id="perfilMcpSelect" name="perfil_mcp" aria-label="Perfil MCP confinado">
                     <option value="P0" selected>P0 · Estándar Zero-Bloat (0 MCPs, máxima velocidad)</option>
-                    <option value="P1">P1 · Investigación Verificada (Live X · Zread · Kaggle MCP · AFP/AP · OCR 4.1 · Ciencia)</option>
+                    <option value="P1">P1 · Investigación Verificada (Live X · Zread · Kaggle · SEC EDGAR/Macro · OSV.dev · OCR 4.1 · Ciencia)</option>
                     <option value="P3">P3 · Arquitectura GCP &amp; CI GitHub (mcp-toolbox solo lectura)</option>
                     <option value="P2">P2 · Ejecutivo Personal (Gmail/Calendar/Drive · HITL obligatorio)</option>
                   </select>
@@ -259,7 +261,7 @@
                 <button type="button" class="dangerBtn" id="destroyPreviewBtn" hidden>Apagar Sandbox</button>
               </div>
             </div>
-            <p id="previewSandboxMeta" class="meta">Despliega un contenedor aislado privado (--no-allow-unauthenticated, scale-to-zero, UID 65534) en Google Cloud Run para probar interfaz, endpoints y base de datos en vivo.</p>
+            <p id="previewSandboxMeta" class="meta">Despliega un contenedor aislado privado (--no-allow-unauthenticated, scale-to-zero, UID 65534) en Google Cloud Run con SQLite en GCS, PostgreSQL 18 Copy-on-Write (&lt;340 ms en Neon) y caché Redis HTTPS + colas QStash (Upstash).</p>
             <p id="previewFeedback" class="driveNotice" hidden></p>
             <div id="previewEmbedWrap" class="previewEmbedWrap" hidden>
               <div class="previewEmbedBar">
@@ -479,7 +481,7 @@
           </section>
 
           <section class="panel">
-            <div class="sectionTop"><h2>Federación de 9 Suscripciones Planas, Guardas y Bolsas de Créditos ($500 USD/mes)</h2><span class="meta">Desembolso neto $0.00 en rutas planas y cuotas gratuitas</span></div>
+            <div class="sectionTop"><h2>Federación de 9 Suscripciones Planas, Guardas y Bolsas de Créditos ($530 USD/mes)</h2><span class="meta">Desembolso neto $0.00 en rutas planas y cuotas gratuitas</span></div>
             <div id="finopsSubscriptions" class="finopsTableWrap"></div>
           </section>
 

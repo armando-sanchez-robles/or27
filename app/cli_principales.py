@@ -115,7 +115,7 @@ def comando(cli, version):
     return (binary,)
 
 
-def _preparar(ruta, prompt, esquema, folder):
+def _preparar(ruta, prompt, esquema, folder, *, cfg_mcp: dict | None = None):
     from .proveedores import Fallo
 
     args = list(ruta.binario)
@@ -123,13 +123,23 @@ def _preparar(ruta, prompt, esquema, folder):
         raise Fallo("inicio", "El ejecutable o la versión solicitada no están disponibles.")
     model = ruta.modelo
     schema = json.dumps(esquema, separators=(",", ":"))
-    instruccion = "Devuelve solo un objeto JSON sin Markdown, sin herramientas, según este esquema:\n" + schema
+    perfil_mcp = (cfg_mcp or {}).get("perfil", "P0")
+    flags_mcp = list((cfg_mcp or {}).get("flags_extra") or [])
+    conectores_mcp = set((cfg_mcp or {}).get("conectores_montados") or ())
+    es_con_mcp = perfil_mcp in ("P1", "P3") and bool(flags_mcp or conectores_mcp)
+    instruccion = (
+        "Consulta solo conectores MCP de lectura si hace falta y devuelve únicamente el objeto JSON sin Markdown según este esquema:\n" + schema
+        if es_con_mcp
+        else "Devuelve solo un objeto JSON sin Markdown, sin herramientas, según este esquema:\n" + schema
+    )
     if ruta.cli == "codex":
         esfuerzo_codex = "high" if ruta.complejo else "low"
         (folder / "schema.json").write_text(schema, encoding="utf-8")
         args += ["exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
-                 "--output-schema", "schema.json", "-m", model, "-s", "read-only",
-                 "-c", 'web_search="disabled"', "-c", f'model_reasoning_effort="{esfuerzo_codex}"']
+                 "--output-schema", "schema.json", "-m", model, "-s", "read-only"]
+        if not (es_con_mcp and "native_single_search" in conectores_mcp):
+            args += ["-c", 'web_search="disabled"']
+        args += ["-c", f'model_reasoning_effort="{esfuerzo_codex}"', *flags_mcp]
         for flag in ("shell_tool", "unified_exec", "apps", "multi_agent", "image_generation", "view_image"):
             args += ["--disable", flag]
         args += ["--json", "-o", "respuesta.json", "-"]
@@ -137,8 +147,13 @@ def _preparar(ruta, prompt, esquema, folder):
         profile, skills = folder / "agent.md", folder / "empty"
         profile.write_text(_KIMI_PROFILE, encoding="utf-8")
         skills.mkdir(exist_ok=True)
+        archivo_agente = str(profile)
+        if es_con_mcp and "--agent-file" in flags_mcp:
+            idx_af = flags_mcp.index("--agent-file")
+            if idx_af + 1 < len(flags_mcp):
+                archivo_agente = flags_mcp[idx_af + 1]
         # Kimi >= 2.10.0 usa transporte ACP JSON-RPC 2.0 sobre stdin/stdout (1.05M ctx sin límite argv de 32k en Windows).
-        args += ["-m", model, "--agent-file", str(profile), "--skills-dir", str(skills), "acp"]
+        args += ["-m", model, "--agent-file", archivo_agente, "--skills-dir", str(skills), "acp"]
         prompt = instruccion + "\n" + prompt
     elif ruta.cli == "grok":
         if not model.startswith("grok-4."):
@@ -146,12 +161,20 @@ def _preparar(ruta, prompt, esquema, folder):
         esfuerzo_grok = "high" if ruta.complejo else "low"
         source = folder / "prompt.txt"
         source.write_text(prompt, encoding="utf-8")
-        # Un nombre de herramienta desconocido deja disponibles las demás. Usar una real y retirarla.
-        args += ["--model", model, "--effort", esfuerzo_grok, "--no-memory", "--disable-web-search",
-                 "--no-subagents", "--tools", "read_file", "--disallowed-tools",
-                 "read_file,CallMcpTool,FetchMcpResource,ListMcpResources", "--deny", "MCPTool(*)",
-                 "--deny", "Read(*)", "--permission-mode", "dontAsk", "--max-turns", "1",
-                 "--json-schema", schema, "--output-format", "json", "--prompt-file", str(source)]
+        if es_con_mcp and (cfg_mcp or {}).get("omitir_disable_web_search"):
+            args += ["--model", model, "--effort", esfuerzo_grok, "--no-memory",
+                     "--no-subagents", "--tools", "read_file", "--disallowed-tools",
+                     "read_file,CallMcpTool,FetchMcpResource,ListMcpResources", "--deny", "MCPTool(*)",
+                     "--deny", "Read(*)", "--permission-mode", "dontAsk", "--max-turns", "4",
+                     *flags_mcp,
+                     "--json-schema", schema, "--output-format", "json", "--prompt-file", str(source)]
+        else:
+            # Un nombre de herramienta desconocido deja disponibles las demás. Usar una real y retirarla.
+            args += ["--model", model, "--effort", esfuerzo_grok, "--no-memory", "--disable-web-search",
+                     "--no-subagents", "--tools", "read_file", "--disallowed-tools",
+                     "read_file,CallMcpTool,FetchMcpResource,ListMcpResources", "--deny", "MCPTool(*)",
+                     "--deny", "Read(*)", "--permission-mode", "dontAsk", "--max-turns", "1",
+                     "--json-schema", schema, "--output-format", "json", "--prompt-file", str(source)]
         prompt = ""
     elif ruta.cli == "gemini":
         policy = folder / "deny.toml"
@@ -176,7 +199,7 @@ def _preparar(ruta, prompt, esquema, folder):
     return args, prompt
 
 
-def _leer(ruta, stdout, folder):
+def _leer(ruta, stdout, folder, *, permitir_herramientas: bool = False):
     from .proveedores import Fallo, diagnostico, guardar_uso_ultima_llamada
 
     real, cost = ruta.modelo, None
@@ -185,11 +208,16 @@ def _leer(ruta, stdout, folder):
         if not events or events[-1].get("type") != "turn.completed":
             raise diagnostico(stdout)
         guardar_uso_ultima_llamada(events[-1].get("usage"))
+        tipos_permitidos = (
+            ("agent_message", "reasoning", "mcp_tool_call", "web_search_call")
+            if permitir_herramientas
+            else ("agent_message", "reasoning")
+        )
         for e in events:
             if e.get("type") in ("error", "turn.failed"):
                 raise diagnostico(stdout)
-            if e.get("type", "").startswith("item.") and e["item"]["type"] not in ("agent_message", "reasoning"):
-                raise Fallo("herramientas", "Codex intentó una acción fuera del perfil de texto.")
+            if e.get("type", "").startswith("item.") and e["item"]["type"] not in tipos_permitidos:
+                raise Fallo("herramientas", "Codex intentó una acción fuera del perfil permitido.")
         target = folder / "respuesta.json"
         if not target.is_file() or target.is_symlink():
             raise Fallo("formato", "Codex no entregó una respuesta final.")
@@ -204,7 +232,7 @@ def _leer(ruta, stdout, folder):
                 params = m.get("params") if isinstance(m.get("params"), dict) else {}
                 upd = params.get("update") if isinstance(params.get("update"), dict) else {}
                 tipo_upd = str(upd.get("sessionUpdate") or "")
-                if tipo_upd in ("tool_call", "tool_call_update"):
+                if not permitir_herramientas and tipo_upd in ("tool_call", "tool_call_update"):
                     raise Fallo("herramientas", "Kimi ACP intentó emplear una herramienta fuera del perfil P0.")
                 if tipo_upd == "agent_message_chunk":
                     cont = upd.get("content") if isinstance(upd.get("content"), dict) else {}
@@ -215,7 +243,7 @@ def _leer(ruta, stdout, folder):
                     guardar_uso_ultima_llamada(res_rpc["usage"])
             crudo = "".join(fragmentos).strip()
         else:
-            if any(x.get("tool_calls") or x.get("role") == "tool" for x in msgs):
+            if not permitir_herramientas and any(x.get("tool_calls") or x.get("role") == "tool" for x in msgs):
                 raise Fallo("herramientas", "Kimi intentó emplear una herramienta.")
             crudo = str([x["content"] for x in msgs if x.get("role") == "assistant"][-1]).strip()
         if crudo.startswith("```"):
@@ -223,8 +251,10 @@ def _leer(ruta, stdout, folder):
         obj = json.loads(crudo)
     elif ruta.cli == "grok":
         d = json.loads(stdout)
+        turnos_grok = int(d.get("num_turns") or 0)
+        turnos_invalidos = (turnos_grok < 1 or turnos_grok > 6) if permitir_herramientas else (turnos_grok != 1)
         if (d.get("is_error") or d.get("subtype") != "success" or
-                d.get("stopReason") != "end_turn" or d.get("num_turns") != 1):
+                d.get("stopReason") != "end_turn" or turnos_invalidos):
             raise diagnostico(stdout)
         real = next(iter(d.get("modelUsage", {})), real)
         if real not in {ruta.modelo, f"{ruta.modelo}-build"} or not str(real).startswith("grok-4."):
@@ -376,9 +406,11 @@ def _invocar_kimi_acp(subprocess_mod, args: list[str], texto_prompt: str, folder
 def invocar(ruta, prompt, esquema):
     from .proveedores import (
         Fallo,
+        _ULTIMA_LLAMADA,
         diagnostico,
         ejecutar_proceso_cli,
         obtener_contexto_llamada,
+        resolver_perfil_mcp_llamada,
         ruta_usa_argv_prompt,
     )
 
@@ -388,11 +420,23 @@ def invocar(ruta, prompt, esquema):
     try:
         with tempfile.TemporaryDirectory(prefix="or27-cli-", ignore_cleanup_errors=True) as tmp:
             folder = Path(tmp)
-            args, contenido = _preparar(ruta, prompt, esquema, folder)
+            cfg_mcp = (
+                resolver_perfil_mcp_llamada(ruta.cli, folder)
+                if ruta.cli in ("codex", "kimi", "grok")
+                else {"perfil": "P0", "conectores_montados": [], "flags_extra": [], "env_extra": {}}
+            )
+            meta_act = getattr(_ULTIMA_LLAMADA, "meta", None)
+            if isinstance(meta_act, dict) and isinstance(meta_act.get("accepted_params"), dict):
+                meta_act["accepted_params"]["perfil_mcp"] = cfg_mcp.get("perfil", "P0")
+                if cfg_mcp.get("conectores_montados"):
+                    meta_act["accepted_params"]["mcp_conectores"] = list(cfg_mcp["conectores_montados"])
+            args, contenido = _preparar(ruta, prompt, esquema, folder, cfg_mcp=cfg_mcp)
             from .seguridad_azure import entorno_modelo
             env = entorno_modelo(config_dir=folder / "azure-sin-sesion")
             if ruta.cli == "grok":
                 env = entorno_aislado_grok(env, folder)
+            if cfg_mcp.get("env_extra"):
+                env.update(cfg_mcp["env_extra"])
             if ruta.cli == "mmx":
                 from . import minimax_multimodal
 
@@ -414,7 +458,12 @@ def invocar(ruta, prompt, esquema):
                 if "UNSUPPORTED_CLIENT" in error:
                     raise Fallo("sesion", "La sesión de Gemini CLI requiere Antigravity.")
                 raise diagnostico(error)
-            return _leer(ruta, proc.stdout.decode("utf-8-sig"), folder)
+            return _leer(
+                ruta,
+                proc.stdout.decode("utf-8-sig"),
+                folder,
+                permitir_herramientas=cfg_mcp.get("perfil") in ("P1", "P3"),
+            )
     except subprocess.TimeoutExpired as exc:
         raise Fallo("tiempo", f"Se agotó el plazo del perfil de {ruta.cli}.") from exc
     except OSError as exc:

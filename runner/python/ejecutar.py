@@ -60,9 +60,9 @@ def copiar_workspace(entrada, workspace):
             ruta.chmod(ruta.stat().st_mode | 0o200)
 
 
-def crear_venv(workspace):
+def crear_venv(workspace, *, con_pip=False):
     destino = Path(tempfile.mkdtemp(prefix="or27-venv-"))
-    venv.EnvBuilder(with_pip=True, clear=True).create(destino)
+    venv.EnvBuilder(with_pip=bool(con_pip), clear=True).create(destino)
     return destino
 
 
@@ -91,6 +91,16 @@ def puerto_libre():
 def detener_servidor(proceso):
     if proceso is None or proceso.poll() is not None:
         return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill.exe", "/PID", str(proceso.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     try:
         if os.name == "nt":
             proceso.terminate()
@@ -181,9 +191,9 @@ def preparar_build(workspace, base_venv, wheelhouse, salida, plazo):
         codigo, _ = comando(args, plazo, salida, cwd=workspace)
         if codigo:
             raise ErrorEjecucion("dependencia_no_soportada", "La instalación offline de dependencias falló.")
-    codigo, _ = comando([str(python), "-m", "pip", "check"], plazo, salida, cwd=workspace)
-    if codigo:
-        raise ErrorEjecucion("dependencia_no_soportada", "pip check detectó dependencias incompatibles.")
+        codigo, _ = comando([str(python), "-m", "pip", "check"], plazo, salida, cwd=workspace)
+        if codigo:
+            raise ErrorEjecucion("dependencia_no_soportada", "pip check detectó dependencias incompatibles.")
     archivos = [str(p) for p in workspace.rglob("*.py")]
     if archivos:
         codigo, _ = comando([str(python), "-m", "compileall", "-q", *archivos], plazo, salida, cwd=workspace)
@@ -212,7 +222,8 @@ def ejecutar(entrada, salida, wheelhouse, framework, patron, minimo, hashes, seg
     with (salida / "build.log").open("w", encoding="utf-8") as build_log:
         try:
             copiar_workspace(entrada, workspace)
-            base_venv = crear_venv(workspace)
+            tiene_lock = (Path(wheelhouse) / "requirements.lock").exists()
+            base_venv = crear_venv(workspace, con_pip=tiene_lock)
             preparar_build(workspace, base_venv, wheelhouse, build_log, max(1, fin - time.monotonic()))
             candidatas = sorted(p for p in workspace.rglob(patron) if p.is_file())
             if not candidatas:

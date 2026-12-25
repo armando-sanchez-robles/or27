@@ -192,11 +192,30 @@ def extraer(t, root):
     perfil = audio.disponible()
     if not perfil["disponible"]:
         raise Fallo("bloqueada", perfil["detalle"])
-    datos, evento = operacion(t, 0, "local:audio", perfil["motor"], lambda: audio.analizar(
-        root / "entrada" / flow["entrada"], root / "registros" / "audio"))
+    g0_meta = flow.get("g0") or {}
+    datos, evento = operacion(
+        t,
+        0,
+        "local:audio",
+        perfil["motor"],
+        lambda: audio.analizar(
+            root / "entrada" / flow["entrada"],
+            root / "registros" / "audio",
+            permitir_masivo_deepgram=True,
+            contiene_sensibles=bool(g0_meta.get("contiene_sensibles")),
+            strict_region=str(flow.get("strict_region_residency") or ""),
+            task_id=t["id"],
+            turno=turno(t),
+        ),
+    )
     flow["audio"] = datos
-    texto = datos["transcripcion"] or "Sin transcripción. Estado de la pista: " + datos["estado_transcripcion"]
-    metricas = {k: v for k, v in datos.items() if k != "transcripcion"}
+    cuerpo_transcripcion = (
+        datos.get("transcripcion_diarizada")
+        if int(datos.get("hablantes_detectados") or 0) > 1 and datos.get("transcripcion_diarizada")
+        else datos["transcripcion"]
+    )
+    texto = cuerpo_transcripcion or "Sin transcripción. Estado de la pista: " + datos["estado_transcripcion"]
+    metricas = {k: v for k, v in datos.items() if k not in ("transcripcion", "transcripcion_diarizada")}
     conservar(t, [archivo("transcripcion.txt", texto), archivo("metricas.json", db.serializar(metricas))],
               "local:audio", evento)
     db.actualizar(t)
@@ -234,11 +253,34 @@ def correr(t):
     flow = t["flujo"]
     if flow.get("ejecucion", {}).get("turno") == turno(t):
         return
-    perfil = ejecucion.disponible()
+    carril_pref = str(flow.get("carril_preferido") or "").strip()
+    if carril_pref == "auto":
+        carril_pref = ""
+    contiene_sens = bool((flow.get("g0") or {}).get("contiene_sensibles"))
+    strict_reg = str(flow.get("strict_region_residency") or "").strip()
+    if carril_pref in ("e2b_sandbox", "modal_gpu", "kaggle_gpu", "kaggle_tpu") and (contiene_sens or strict_reg):
+        flow["carril_degradado_por_pii"] = carril_pref
+        carril_efectivo = ""
+    else:
+        carril_efectivo = carril_pref
+    perfil = ejecucion.disponible(carril_efectivo) if carril_efectivo else ejecucion.disponible()
     if not perfil["disponible"]:
         raise Fallo("bloqueada", perfil["detalle"])
     codigo = next(a["contenido"] for a in leer_version(t) if a["ruta"] == "programa.py")
-    datos, evento = operacion(t, 1, perfil["motor"], "3", lambda: ejecucion.ejecutar(codigo))
+    spec_correr = (
+        {"runtime": carril_efectivo, "contiene_sensibles": contiene_sens, "strict_region": strict_reg}
+        if carril_efectivo
+        else None
+    )
+    datos, evento = operacion(
+        t,
+        1,
+        perfil["motor"],
+        "3",
+        (lambda: ejecucion.ejecutar(codigo, task_id=t["id"], turno=turno(t), runtime_spec=spec_correr))
+        if spec_correr
+        else (lambda: ejecucion.ejecutar(codigo)),
+    )
     flow["ejecucion"] = dict(ok=datos["ok"], motor=datos["motor"], error=datos["error"], turno=turno(t))
     flow["salida"] = datos["salida"] if datos["ok"] else datos["error"]
     conservar(t, [archivo("salida.txt", flow["salida"])], datos["motor"], evento)

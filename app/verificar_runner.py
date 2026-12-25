@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -162,7 +163,7 @@ print("OTRO_PUERTO", server.server_port, flush=True)
 server.serve_forever()
 ''')
         self.escribir("test_web.py", "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n")
-        with patch.object(runner, "READINESS_SEGUNDOS", 0.3):
+        with patch.object(runner, "READINESS_SEGUNDOS", 1.5 if os.name == "nt" else 0.3):
             actual = self.ejecutar(arranque_web=True)
         self.assertEqual(actual["categoria"], "pruebas_fallidas", actual)
         self.assertEqual(actual["etapa"], "arranque")

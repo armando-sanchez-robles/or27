@@ -406,7 +406,9 @@ class VerificarIntegracionKaggle(unittest.TestCase):
         patron_real = re.compile(r"\bKGAT_[0-9a-fA-F]{24,64}\b")
         for carpeta in (db.ROOT / "app", db.ROOT / "evaluacion", db.ROOT / "inventario", db.ROOT / ".agents"):
             for arch in carpeta.rglob("*"):
-                if arch.is_file() and arch.suffix in {".py", ".json", ".md", ".yaml", ".yml", ".js", ".html"}:
+                if not arch.is_file() or "__pycache__" in arch.parts or "resultados" in arch.parts:
+                    continue
+                if arch.suffix in {".py", ".json", ".md", ".yaml", ".yml", ".js", ".html"}:
                     txt = arch.read_text(encoding="utf-8", errors="ignore")
                     self.assertIsNone(patron_real.search(txt), f"Se detectó un token KGAT_ literal en {arch}")
         for doc_raiz in ("MEMORIA_DISENO_OR27.md", "RECORDATORIO_SESION.md", "README.md"):

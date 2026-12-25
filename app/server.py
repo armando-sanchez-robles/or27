@@ -24,30 +24,45 @@ from . import (
     artefactos,
     auditoria_cloud_codigo,
     audio,
+    cerebras_integracion,
+    cohere_integracion,
     cola,
     compuertas,
     cumplimiento,
+    deepgram_integracion,
+    e2b_integracion,
     ejecucion,
     estado as db,
     estrategias,
     eventos,
+    finanzas_publicas,
     finops,
     finops_conciliacion,
+    fred_integracion,
     gcp_ejecucion,
     gcp_preview,
     gcp_storage,
     gobierno_claves,
+    groq_integracion,
     imagen,
     kaggle_integracion,
     memoria,
     mistral_ocr,
+    modal_integracion,
+    neon_integracion,
+    nvidia_nim_integracion,
     observabilidad,
+    osv_sca,
     perfiles_mcp,
     resiliencia,
     seguridad_llm,
+    tavily_integracion,
+    tiingo_integracion,
     turnos,
+    upstash_integracion,
     verificacion_seguridad_codigo,
     verificacion_ui_preview,
+    wolfram_integracion,
 )
 from .almacen import backend_activo
 from .contratos import destino, ruta_valida
@@ -61,6 +76,9 @@ _SESSION_CSRF = secrets.token_urlsafe(32)
 
 
 def token_csrf_actual() -> str:
+    semilla = (os.getenv("OR27_CSRF_SHARED_SECRET") or "").strip()
+    if semilla:
+        return hmac.new(semilla.encode("utf-8"), b"or27-csrf-multi-replica-v1", hashlib.sha256).hexdigest()
     return _SESSION_CSRF
 
 
@@ -73,7 +91,7 @@ def _es_contexto_navegador(request: Request) -> bool:
 
 
 def _token_valido(recibido: str | None) -> bool:
-    return bool(recibido) and hmac.compare_digest(str(recibido), _SESSION_CSRF)
+    return bool(recibido) and hmac.compare_digest(str(recibido), token_csrf_actual())
 
 
 @asynccontextmanager
@@ -83,11 +101,12 @@ async def lifespan(app):
     eventos.asegurar_tabla_sqlite()
     finops.asegurar_tabla_finops()
     gobierno_claves.asegurar_tablas_gobierno()
-    despachador = cola.DespachadorDurable(ejecutar, workers=2)
+    num_workers = max(1, min(16, int(os.getenv("OR27_QUEUE_WORKERS") or "2")))
+    despachador = cola.DespachadorDurable(ejecutar, workers=num_workers)
     despachador.iniciar()
     try:
         app.state.despachador = despachador
-        app.state.csrf_token = _SESSION_CSRF
+        app.state.csrf_token = token_csrf_actual()
         yield
     finally:
         despachador.detener()
@@ -149,7 +168,7 @@ async def local(request: Request, call_next):
     if ruta_req in ("/", "/api/sesion", "/api/capacidades"):
         response.set_cookie(
             CSRF_COOKIE,
-            _SESSION_CSRF,
+            token_csrf_actual(),
             httponly=True,
             samesite="strict",
             path="/",
@@ -165,6 +184,16 @@ class ArchivoProyecto(BaseModel):
 class Solicitud(BaseModel):
     mensaje: str = Field(min_length=3, max_length=6000000)
     modo: Literal["auto", "texto", "imagen", "audio", "ejecutar", "multimedia"] = "auto"
+    carril: Literal[
+        "auto",
+        "cloud_run_job",
+        "vertex_sandbox",
+        "colab_mcp",
+        "modal_gpu",
+        "kaggle_gpu",
+        "kaggle_tpu",
+        "e2b_sandbox",
+    ] = "auto"
     preferencia: str = Field(default="", max_length=150)
     archivos: list[ArchivoProyecto] = Field(default_factory=list, max_length=500)
     modo_finops: Literal["", "simulacion_paralela", "aplicacion_activa"] = ""
@@ -214,6 +243,164 @@ class KaggleStagingDatasetSolicitud(BaseModel):
     subir_a_gcs: bool = True
 
 
+class AuditoriaScaOsvSolicitud(BaseModel):
+    archivos: list[ArchivoProyecto] = Field(min_length=1, max_length=200)
+
+
+class ModalSandboxSolicitud(BaseModel):
+    codigo: str = Field(min_length=3, max_length=500000)
+    gpu: str = Field(default="T4", max_length=24)
+    paquetes_pip: list[str] = Field(default_factory=list, max_length=30)
+    timeout_s: int = Field(default=300, ge=10, le=1800)
+    task_id: str = Field(default="", max_length=80)
+
+
+class NeonRamaEfimeraSolicitud(BaseModel):
+    task_id: str = Field(min_length=2, max_length=80)
+    ttl_horas: int = Field(default=24, ge=1, le=168)
+    schema_only: bool = True
+
+
+class UpstashRedisComandoSolicitud(BaseModel):
+    comando: list[str] = Field(min_length=1, max_length=32)
+    solo_lectura: bool = False
+
+
+class UpstashQStashPublicarSolicitud(BaseModel):
+    destino_url: str = Field(min_length=10, max_length=512)
+    payload: dict | list | str
+    delay_segundos: int = Field(default=0, ge=0, le=604800)
+    reintentos: int = Field(default=3, ge=0, le=3)
+
+
+class DeepgramTtsSolicitud(BaseModel):
+    texto: str = Field(min_length=1, max_length=2000)
+    modelo: str = Field(default="aura-2-selena-es", max_length=48)
+    formato: Literal["mp3", "wav"] = "mp3"
+    sample_rate: int = Field(default=24000, ge=8000, le=48000)
+    task_id: str = Field(default="", max_length=80)
+    descargar_binario: bool = False
+
+
+class WolframConsultaSolicitud(BaseModel):
+    consulta: str = Field(min_length=1, max_length=1200)
+    max_chars: int = Field(default=4000, ge=300, le=6800)
+    unidades: Literal["metric", "nonmetric"] = "metric"
+    task_id: str = Field(default="", max_length=80)
+
+
+class WolframVerificacionG2Solicitud(BaseModel):
+    expresion: str = Field(min_length=1, max_length=1200)
+    valor_propuesto: str = Field(default="", max_length=400)
+    task_id: str = Field(default="", max_length=80)
+
+
+class GroqPromptGuardSolicitud(BaseModel):
+    texto: str = Field(min_length=1, max_length=24000)
+    modelo: Literal["meta-llama/llama-prompt-guard-2-86m", "meta-llama/llama-prompt-guard-2-22m"] = (
+        "meta-llama/llama-prompt-guard-2-86m"
+    )
+    umbral_bloqueo: float = Field(default=0.85, ge=0.1, le=0.99)
+    task_id: str = Field(default="", max_length=80)
+
+
+class GroqTriajeSolicitud(BaseModel):
+    instruccion_sistema: str = Field(default="Clasifica o responde con concisión y exactitud.", max_length=4000)
+    entrada_usuario: str = Field(min_length=1, max_length=12000)
+    modelo: Literal[
+        "openai/gpt-oss-safeguard-20b",
+        "openai/gpt-oss-20b",
+        "openai/gpt-oss-120b",
+        "qwen/qwen3.8-27b",
+        "qwen/qwen3.6-27b",
+    ] = "openai/gpt-oss-20b"
+    max_tokens: int = Field(default=512, ge=32, le=2048)
+    forzar_json: bool = False
+    task_id: str = Field(default="", max_length=80)
+
+
+class CerebrasInferenciaSolicitud(BaseModel):
+    instruccion_sistema: str = Field(default="Responde con concisión y exactitud.", max_length=4000)
+    entrada_usuario: str = Field(min_length=1, max_length=16000)
+    modelo: Literal["gpt-oss-120b", "qwen-3.8-27b", "inkling-2-small"] = "qwen-3.8-27b"
+    max_tokens: int = Field(default=512, ge=32, le=4096)
+    forzar_json: bool = False
+    task_id: str = Field(default="", max_length=80)
+
+
+class AsicDualSubtareaSolicitud(BaseModel):
+    instruccion_sistema: str = Field(default="Responde con concisión y exactitud.", max_length=4000)
+    entrada_usuario: str = Field(min_length=1, max_length=12000)
+    nivel: Literal["120b", "27b", "ligero"] = "27b"
+    max_tokens: int = Field(default=512, ge=32, le=2048)
+    forzar_json: bool = False
+    task_id: str = Field(default="", max_length=80)
+
+
+class TavilyBusquedaSolicitud(BaseModel):
+    consulta: str = Field(min_length=1, max_length=1000)
+    search_depth: Literal["basic", "advanced"] = "basic"
+    topic: Literal["general", "news", "finance"] = "general"
+    max_results: int = Field(default=5, ge=1, le=15)
+    include_answer: bool = True
+    rerank_cohere: bool = False
+    task_id: str = Field(default="", max_length=80)
+
+
+class TavilyExtraccionSolicitud(BaseModel):
+    urls: list[str] = Field(min_length=1, max_length=20)
+    extract_depth: Literal["basic", "advanced"] = "basic"
+    task_id: str = Field(default="", max_length=80)
+
+
+class CohereRerankSolicitud(BaseModel):
+    consulta: str = Field(min_length=1, max_length=2000)
+    documentos: list[str] = Field(min_length=1, max_length=100)
+    modelo: Literal[
+        "rerank-v5.0-pro",
+        "rerank-v5.0-fast",
+        "rerank-v4.0-pro",
+        "rerank-v4.0-fast",
+        "rerank-v3.5",
+        "rerank-multilingual-v3.0",
+        "rerank-english-v3.0",
+    ] = "rerank-v5.0-pro"
+    top_n: int | None = Field(default=None, ge=1, le=100)
+    task_id: str = Field(default="", max_length=80)
+
+
+class NvidiaNimInferenciaSolicitud(BaseModel):
+    entrada_usuario: str = Field(min_length=1, max_length=16000)
+    instruccion_sistema: str = Field(default="Responde con precisión técnica y concisión.", max_length=4000)
+    modelo: str = Field(default="nvidia/nemotron-3.5-lightning-30b-a3b", max_length=120)
+    max_tokens: int = Field(default=512, ge=32, le=4096)
+    permitir_failover: bool = True
+    task_id: str = Field(default="", max_length=80)
+
+
+class NvidiaNimVrpSolicitud(BaseModel):
+    matriz_costos: list[list[float]] = Field(min_length=2, max_length=60)
+    demandas: list[float] | None = None
+    capacidad_vehiculo: float | None = None
+    intentar_cuopt_remoto: bool = True
+    task_id: str = Field(default="", max_length=80)
+
+
+class E2bEjecucionSolicitud(BaseModel):
+    codigo: str = Field(min_length=1, max_length=40000)
+    lenguaje: Literal["python", "node", "bash"] = "python"
+    timeout_s: int = Field(default=120, ge=10, le=600)
+    task_id: str = Field(default="", max_length=80)
+
+
+class E2bDesktopCapturaSolicitud(BaseModel):
+    comando_gui: str = Field(default="", max_length=4000)
+    ancho: int = Field(default=1280, ge=640, le=1920)
+    alto: int = Field(default=720, ge=480, le=1080)
+    espera_ms: int = Field(default=800, ge=0, le=5000)
+    task_id: str = Field(default="", max_length=80)
+
+
 def validar_solicitud(mensaje, preferencia):
     mensaje = (mensaje or "").strip()
     if not 3 <= len(mensaje) <= 12000 or "\0" in mensaje:
@@ -225,10 +412,12 @@ def validar_solicitud(mensaje, preferencia):
 
 def _ruta_excluida_seguridad(nombre: str) -> bool:
     partes = nombre.split("/")
+    base_low = partes[-1].lower()
     return (
         any(p in (".git", ".venv", "node_modules", "__pycache__") for p in partes)
-        or partes[-1].lower() in (".env", "id_rsa", "id_ed25519")
-        or partes[-1].lower().endswith((".pem", ".key", ".dpapi"))
+        or base_low in (".env", ".neon", "id_rsa", "id_ed25519")
+        or base_low.startswith(".env.")
+        or base_low.endswith((".pem", ".key", ".dpapi"))
     )
 
 
@@ -340,7 +529,7 @@ def _resumen_cloud_y_telemetria() -> dict:
 
 @app.get("/api/sesion")
 def sesion():
-    return {"csrf_token": _SESSION_CSRF, "telemetria": _resumen_cloud_y_telemetria()}
+    return {"csrf_token": token_csrf_actual(), "telemetria": _resumen_cloud_y_telemetria()}
 
 
 @app.get("/api/salud")
@@ -567,6 +756,389 @@ def kaggle_estado_endpoint():
     return kaggle_integracion.estado_kaggle()
 
 
+@app.get("/api/modal/estado")
+def modal_estado_endpoint():
+    return modal_integracion.estado_modal()
+
+
+@app.get("/api/neon/estado")
+def neon_estado_endpoint(remoto: bool = False):
+    return neon_integracion.estado_neon(consultar_remoto=bool(remoto))
+
+
+@app.post("/api/neon/ramas")
+def neon_crear_rama_endpoint(body: NeonRamaEfimeraSolicitud):
+    if compuertas.evaluar_g0(body.task_id)["contiene_sensibles"]:
+        raise HTTPException(400, "Identificador bloqueado por G0 (contiene PII o secreto).")
+    try:
+        creada = neon_integracion.aprovisionar_rama_efimera_app(
+            body.task_id,
+            ttl_horas=body.ttl_horas,
+            schema_only=body.schema_only,
+        )
+        # Jamás devolver connection_uri_interna con contraseña por HTTP
+        return {k: v for k, v in creada.items() if k != "connection_uri_interna"}
+    except neon_integracion.ErrorSeguridadNeon as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except neon_integracion.ErrorNeonOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.delete("/api/neon/ramas/{branch_id}")
+def neon_eliminar_rama_endpoint(branch_id: str):
+    try:
+        return neon_integracion.eliminar_rama_efimera_app(branch_id)
+    except neon_integracion.ErrorSeguridadNeon as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except neon_integracion.ErrorNeonOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/upstash/estado")
+def upstash_estado_endpoint():
+    return upstash_integracion.estado_upstash()
+
+
+@app.post("/api/upstash/redis/comando")
+def upstash_redis_comando_endpoint(body: UpstashRedisComandoSolicitud):
+    muestra = " ".join(body.comando)[:4000]
+    if len(muestra) >= 3 and compuertas.evaluar_g0(muestra)["contiene_sensibles"]:
+        raise HTTPException(400, "Comando bloqueado por G0 (contiene PII o secreto).")
+    try:
+        return upstash_integracion.ejecutar_comando_redis(body.comando, solo_lectura=body.solo_lectura)
+    except upstash_integracion.ErrorSeguridadUpstash as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except upstash_integracion.ErrorUpstashOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.post("/api/upstash/qstash/publicar")
+def upstash_qstash_publicar_endpoint(body: UpstashQStashPublicarSolicitud):
+    try:
+        return upstash_integracion.publicar_mensaje_qstash(
+            body.destino_url,
+            body.payload,
+            delay_segundos=body.delay_segundos,
+            reintentos=body.reintentos,
+        )
+    except upstash_integracion.ErrorSeguridadUpstash as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except upstash_integracion.ErrorUpstashOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/deepgram/estado")
+def deepgram_estado_endpoint(remoto: bool = False):
+    return deepgram_integracion.estado_deepgram(consultar_remoto=bool(remoto))
+
+
+@app.post("/api/deepgram/transcribir")
+def deepgram_transcribir_endpoint(
+    archivo: UploadFile = File(...),
+    idioma: str = Form(""),
+    diarizar: bool = Form(True),
+    task_id: str = Form(""),
+):
+    ext = Path(archivo.filename or "").suffix.lower()
+    if ext not in audio.EXTENSIONES:
+        raise HTTPException(415, "Formato no admitido. Usa MP3, WAV, FLAC, M4A, AAC, OGG, Opus o WebM.")
+    datos = _leer_upload_streaming(archivo, deepgram_integracion.MAX_BYTES_DEEPGRAM)
+    if not datos:
+        raise HTTPException(400, "El archivo de audio está vacío.")
+    mime = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".aac": "audio/aac", ".m4a": "audio/mp4", ".webm": "audio/webm"}.get(ext, "audio/wav")
+    try:
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="or27-dg-http-") as tmp_dir:
+            ruta_tmp = Path(tmp_dir) / f"entrada{ext}"
+            ruta_tmp.write_bytes(datos)
+            return deepgram_integracion.transcribir_audio_nova3(
+                ruta_tmp,
+                mime_type=mime,
+                idioma=idioma,
+                diarizar=bool(diarizar),
+                task_id=task_id,
+                carpeta_trabajo=Path(tmp_dir),
+            )
+    except (deepgram_integracion.ErrorSeguridadDeepgram, deepgram_integracion.ErrorCuotaDeepgramPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except deepgram_integracion.ErrorDeepgramOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.post("/api/deepgram/tts")
+def deepgram_tts_endpoint(body: DeepgramTtsSolicitud):
+    try:
+        res = deepgram_integracion.sintetizar_voz_aura(
+            body.texto,
+            modelo=body.modelo,
+            formato=body.formato,
+            sample_rate=body.sample_rate,
+            task_id=body.task_id,
+        )
+    except (deepgram_integracion.ErrorSeguridadDeepgram, deepgram_integracion.ErrorCuotaDeepgramPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except deepgram_integracion.ErrorDeepgramOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+    raw = res.pop("audio_bytes")
+    if body.descargar_binario:
+        return Response(
+            content=raw,
+            media_type=res["mime_type"],
+            headers={"X-OR27-Audio-SHA256": res["sha256"]},
+        )
+    import base64
+
+    return {**res, "audio_base64": base64.b64encode(raw).decode("ascii")}
+
+
+@app.get("/api/wolfram/estado")
+def wolfram_estado_endpoint():
+    return wolfram_integracion.estado_wolfram()
+
+
+@app.post("/api/wolfram/consultar")
+def wolfram_consultar_endpoint(body: WolframConsultaSolicitud):
+    try:
+        return wolfram_integracion.consultar_oraculo_wolfram(
+            body.consulta,
+            max_chars=body.max_chars,
+            unidades=body.unidades,
+            task_id=body.task_id,
+        )
+    except (wolfram_integracion.ErrorSeguridadWolfram, wolfram_integracion.ErrorCuotaWolframPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except wolfram_integracion.ErrorWolframOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.post("/api/wolfram/verificar")
+def wolfram_verificar_g2_endpoint(body: WolframVerificacionG2Solicitud):
+    try:
+        return wolfram_integracion.verificar_afirmacion_matematica_g2(
+            body.expresion,
+            body.valor_propuesto,
+            task_id=body.task_id,
+        )
+    except (wolfram_integracion.ErrorSeguridadWolfram, wolfram_integracion.ErrorCuotaWolframPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except wolfram_integracion.ErrorWolframOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/groq/estado")
+def groq_estado_endpoint():
+    return groq_integracion.estado_groq()
+
+
+@app.post("/api/groq/prompt-guard")
+def groq_prompt_guard_endpoint(body: GroqPromptGuardSolicitud):
+    try:
+        return groq_integracion.clasificar_inyeccion_prompt_guard2(
+            body.texto,
+            modelo=body.modelo,
+            umbral_bloqueo=body.umbral_bloqueo,
+            task_id=body.task_id,
+        )
+    except (groq_integracion.ErrorSeguridadGroq, groq_integracion.ErrorCuotaGroqPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except groq_integracion.ErrorGroqOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.post("/api/groq/transcribir")
+def groq_whisper_transcribir_endpoint(
+    archivo: UploadFile = File(...),
+    idioma: str = Form(""),
+    modelo: str = Form("whisper-large-v3-turbo"),
+    task_id: str = Form(""),
+):
+    ext = Path(archivo.filename or "").suffix.lower()
+    if ext not in audio.EXTENSIONES:
+        raise HTTPException(415, "Formato no admitido. Usa MP3, WAV, FLAC, M4A, OGG, Opus o WebM.")
+    datos = _leer_upload_streaming(archivo, groq_integracion.MAX_BYTES_WHISPER_GROQ)
+    if not datos:
+        raise HTTPException(400, "El archivo de audio está vacío.")
+    try:
+        return groq_integracion.transcribir_audio_whisper_groq(
+            datos,
+            nombre_archivo=archivo.filename or f"audio{ext}",
+            modelo=modelo,
+            idioma=idioma,
+            task_id=task_id,
+        )
+    except (groq_integracion.ErrorSeguridadGroq, groq_integracion.ErrorCuotaGroqPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except groq_integracion.ErrorGroqOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.post("/api/groq/triaje")
+def groq_triaje_endpoint(body: GroqTriajeSolicitud):
+    try:
+        return groq_integracion.ejecutar_triaje_rapido_lpu(
+            body.instruccion_sistema,
+            body.entrada_usuario,
+            modelo=body.modelo,
+            max_tokens=body.max_tokens,
+            forzar_json=body.forzar_json,
+            task_id=body.task_id,
+        )
+    except (groq_integracion.ErrorSeguridadGroq, groq_integracion.ErrorCuotaGroqPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except groq_integracion.ErrorGroqOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/cerebras/estado")
+def cerebras_estado_endpoint():
+    return cerebras_integracion.estado_cerebras()
+
+
+@app.post("/api/cerebras/inferencia")
+def cerebras_inferencia_endpoint(body: CerebrasInferenciaSolicitud):
+    try:
+        return cerebras_integracion.ejecutar_inferencia_cerebras_cs3(
+            body.instruccion_sistema,
+            body.entrada_usuario,
+            modelo=body.modelo,
+            max_tokens=body.max_tokens,
+            forzar_json=body.forzar_json,
+            task_id=body.task_id,
+        )
+    except (cerebras_integracion.ErrorSeguridadCerebras, cerebras_integracion.ErrorCuotaCerebrasPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except cerebras_integracion.ErrorCerebrasOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.post("/api/cerebras/asic-dual")
+def cerebras_asic_dual_endpoint(body: AsicDualSubtareaSolicitud):
+    try:
+        return cerebras_integracion.ejecutar_subtarea_asic_dual(
+            body.instruccion_sistema,
+            body.entrada_usuario,
+            nivel=body.nivel,
+            max_tokens=body.max_tokens,
+            forzar_json=body.forzar_json,
+            task_id=body.task_id,
+        )
+    except (
+        cerebras_integracion.ErrorSeguridadCerebras,
+        cerebras_integracion.ErrorCuotaCerebrasPreventiva,
+        groq_integracion.ErrorSeguridadGroq,
+        groq_integracion.ErrorCuotaGroqPreventiva,
+    ) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except (cerebras_integracion.ErrorCerebrasOR27, groq_integracion.ErrorGroqOR27) as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/tavily/estado")
+def tavily_estado_endpoint():
+    return tavily_integracion.estado_tavily()
+
+
+@app.post("/api/tavily/buscar")
+def tavily_buscar_endpoint(body: TavilyBusquedaSolicitud):
+    try:
+        return tavily_integracion.buscar_web_tavily(
+            body.consulta,
+            search_depth=body.search_depth,
+            topic=body.topic,
+            max_results=body.max_results,
+            include_answer=body.include_answer,
+            rerank_cohere=body.rerank_cohere,
+            task_id=body.task_id,
+        )
+    except (tavily_integracion.ErrorSeguridadTavily, tavily_integracion.ErrorCuotaTavilyPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except tavily_integracion.ErrorTavilyOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.post("/api/tavily/extraer")
+def tavily_extraer_endpoint(body: TavilyExtraccionSolicitud):
+    try:
+        return tavily_integracion.extraer_urls_tavily(
+            body.urls,
+            extract_depth=body.extract_depth,
+            task_id=body.task_id,
+        )
+    except (tavily_integracion.ErrorSeguridadTavily, tavily_integracion.ErrorCuotaTavilyPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except tavily_integracion.ErrorTavilyOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/cohere/estado")
+def cohere_estado_endpoint():
+    return cohere_integracion.estado_cohere()
+
+
+@app.post("/api/cohere/rerank")
+def cohere_rerank_endpoint(body: CohereRerankSolicitud):
+    try:
+        return cohere_integracion.reordenar_documentos_cohere(
+            body.consulta,
+            body.documentos,
+            modelo=body.modelo,
+            top_n=body.top_n,
+            task_id=body.task_id,
+        )
+    except (cohere_integracion.ErrorSeguridadCohere, cohere_integracion.ErrorCuotaCoherePreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except cohere_integracion.ErrorCohereOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.post("/api/modal/ejecutar")
+def modal_ejecutar_sandbox_endpoint(body: ModalSandboxSolicitud):
+    try:
+        return modal_integracion.ejecutar_sandbox_modal(
+            body.codigo,
+            gpu=body.gpu,
+            paquetes_pip=body.paquetes_pip,
+            timeout_s=body.timeout_s,
+            task_id=body.task_id,
+        )
+    except (modal_integracion.ErrorSeguridadModal, modal_integracion.ErrorCuotaModalPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except modal_integracion.ErrorModalOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
 @app.post("/api/kaggle/datasets/staging")
 def kaggle_staging_dataset_endpoint(body: KaggleStagingDatasetSolicitud):
     if compuertas.evaluar_g0(body.dataset_ref)["contiene_sensibles"] or seguridad_llm.redactar_pii_y_secretos_l1(body.dataset_ref)["total_redacciones"] > 0:
@@ -583,6 +1155,278 @@ def kaggle_staging_dataset_endpoint(body: KaggleStagingDatasetSolicitud):
         raise HTTPException(400, str(exc)) from exc
 
 
+@app.post("/api/seguridad/sca")
+def seguridad_sca_osv_endpoint(body: AuditoriaScaOsvSolicitud):
+    archivos_raw = [{"ruta": a.ruta, "contenido": a.contenido} for a in body.archivos]
+    try:
+        return osv_sca.auditar_dependencias_osv(archivos_raw, permitir_degradacion_offline=False)
+    except osv_sca.ErrorSeguridadOSV as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except osv_sca.ErrorOSV as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/finanzas/estado")
+def finanzas_publicas_estado_endpoint():
+    return finanzas_publicas.estado_proveedores_cero_cuenta()
+
+
+@app.get("/api/finanzas/sec/{ticker_o_cik}")
+def finanzas_sec_estados_endpoint(ticker_o_cik: str, periodos: int = 8):
+    try:
+        return finanzas_publicas.obtener_estados_financieros_sec(
+            ticker_o_cik,
+            periodos=max(1, min(40, int(periodos))),
+        )
+    except finanzas_publicas.ErrorSeguridadFinanzasPublicas as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except finanzas_publicas.ErrorFinanzasPublicas as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/finanzas/sec/{ticker_o_cik}/reportes")
+def finanzas_sec_reportes_endpoint(ticker_o_cik: str, limite: int = 10):
+    try:
+        return finanzas_publicas.obtener_reportes_recientes_sec(
+            ticker_o_cik,
+            limite=max(1, min(50, int(limite))),
+        )
+    except finanzas_publicas.ErrorSeguridadFinanzasPublicas as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except finanzas_publicas.ErrorFinanzasPublicas as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/finanzas/macro")
+def finanzas_macro_banco_mundial_endpoint(pais: str = "MEX", indicador: str = "gdp_usd", anios: int = 10):
+    try:
+        return finanzas_publicas.obtener_indicador_banco_mundial(
+            pais=pais,
+            indicador=indicador,
+            anios=max(1, min(60, int(anios))),
+        )
+    except finanzas_publicas.ErrorSeguridadFinanzasPublicas as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except finanzas_publicas.ErrorFinanzasPublicas as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/finanzas/tesoro")
+def finanzas_tesoro_eeuu_endpoint(limite: int = 12):
+    try:
+        return finanzas_publicas.obtener_tasas_tesoro_eeuu(limite=max(1, min(100, int(limite))))
+    except finanzas_publicas.ErrorSeguridadFinanzasPublicas as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except finanzas_publicas.ErrorFinanzasPublicas as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/finanzas/fx")
+def finanzas_fx_bce_endpoint(base: str = "USD", simbolos: str = "MXN,EUR,GBP,JPY,BRL", fecha: str = ""):
+    lista_sim = [s.strip() for s in (simbolos or "").split(",") if s.strip()]
+    try:
+        return finanzas_publicas.obtener_tipo_cambio_bce(base=base, simbolos=lista_sim, fecha=fecha)
+    except finanzas_publicas.ErrorSeguridadFinanzasPublicas as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except finanzas_publicas.ErrorFinanzasPublicas as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/fred/estado")
+def fred_estado_endpoint():
+    return fred_integracion.estado_fred()
+
+
+@app.get("/api/fred/serie/{series_id}")
+def fred_serie_endpoint(
+    series_id: str,
+    limite: int = 24,
+    unidades: str = "lin",
+    frecuencia: str = "",
+    fecha_inicio: str = "",
+    fecha_fin: str = "",
+):
+    try:
+        return fred_integracion.obtener_serie_fred(
+            series_id,
+            limite=max(1, min(500, int(limite))),
+            unidades=unidades,
+            frecuencia=frecuencia,
+            fecha_inicio=fecha_inicio,
+            fecha_fin=fecha_fin,
+        )
+    except (fred_integracion.ErrorSeguridadFred, fred_integracion.ErrorCuotaFredPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except fred_integracion.ErrorFredOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/fred/buscar")
+def fred_buscar_endpoint(q: str, limite: int = 10):
+    try:
+        return fred_integracion.buscar_series_fred(q, limite=max(1, min(50, int(limite))))
+    except (fred_integracion.ErrorSeguridadFred, fred_integracion.ErrorCuotaFredPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except fred_integracion.ErrorFredOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/tiingo/estado")
+def tiingo_estado_endpoint():
+    return tiingo_integracion.estado_tiingo()
+
+
+@app.get("/api/tiingo/precios/{ticker}")
+def tiingo_precios_endpoint(
+    ticker: str,
+    fecha_inicio: str = "",
+    fecha_fin: str = "",
+    frecuencia: str = "daily",
+    limite: int = 30,
+):
+    try:
+        return tiingo_integracion.obtener_precios_diarios_tiingo(
+            ticker,
+            fecha_inicio=fecha_inicio,
+            fecha_fin=fecha_fin,
+            frecuencia=frecuencia,
+            limite=max(1, min(365, int(limite))),
+        )
+    except (tiingo_integracion.ErrorSeguridadTiingo, tiingo_integracion.ErrorCuotaTiingoPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except tiingo_integracion.ErrorTiingoOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/tiingo/cotizacion/{tickers}")
+def tiingo_cotizacion_iex_endpoint(tickers: str):
+    try:
+        return tiingo_integracion.obtener_cotizacion_iex_tiingo(tickers)
+    except (tiingo_integracion.ErrorSeguridadTiingo, tiingo_integracion.ErrorCuotaTiingoPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except tiingo_integracion.ErrorTiingoOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/tiingo/cripto/{par_cripto}")
+def tiingo_cripto_endpoint(par_cripto: str, frecuencia: str = "1day", limite: int = 30):
+    try:
+        return tiingo_integracion.obtener_precios_cripto_tiingo(
+            par_cripto,
+            frecuencia=frecuencia,
+            limite=max(1, min(120, int(limite))),
+        )
+    except (tiingo_integracion.ErrorSeguridadTiingo, tiingo_integracion.ErrorCuotaTiingoPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except tiingo_integracion.ErrorTiingoOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/nvidia-nim/estado")
+def nvidia_nim_estado_endpoint():
+    return nvidia_nim_integracion.estado_nvidia_nim()
+
+
+@app.post("/api/nvidia-nim/inferencia")
+def nvidia_nim_inferencia_endpoint(body: NvidiaNimInferenciaSolicitud):
+    try:
+        return nvidia_nim_integracion.ejecutar_nim_especializado(
+            body.entrada_usuario,
+            instruccion_sistema=body.instruccion_sistema,
+            modelo=body.modelo,
+            max_tokens=body.max_tokens,
+            permitir_failover=body.permitir_failover,
+            task_id=body.task_id,
+        )
+    except (nvidia_nim_integracion.ErrorSeguridadNvidiaNim, nvidia_nim_integracion.ErrorCuotaNvidiaNimPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except nvidia_nim_integracion.ErrorNvidiaNimOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.post("/api/nvidia-nim/optimizar-rutas")
+def nvidia_nim_vrp_endpoint(body: NvidiaNimVrpSolicitud):
+    try:
+        return nvidia_nim_integracion.resolver_ruteo_vrp_nim(
+            body.matriz_costos,
+            demandas=body.demandas,
+            capacidad_vehiculo=body.capacidad_vehiculo,
+            intentar_cuopt_remoto=body.intentar_cuopt_remoto,
+            task_id=body.task_id,
+        )
+    except (nvidia_nim_integracion.ErrorSeguridadNvidiaNim, nvidia_nim_integracion.ErrorCuotaNvidiaNimPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except nvidia_nim_integracion.ErrorNvidiaNimOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/e2b/estado")
+def e2b_estado_endpoint():
+    return e2b_integracion.estado_e2b()
+
+
+@app.post("/api/e2b/ejecutar")
+def e2b_ejecutar_sandbox_endpoint(body: E2bEjecucionSolicitud):
+    try:
+        return e2b_integracion.ejecutar_sandbox_e2b(
+            body.codigo,
+            lenguaje=body.lenguaje,
+            permitir_red=False,
+            timeout_s=body.timeout_s,
+            task_id=body.task_id,
+        )
+    except (e2b_integracion.ErrorSeguridadE2B, e2b_integracion.ErrorCuotaE2BPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except e2b_integracion.ErrorE2BOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.post("/api/e2b/desktop/captura")
+def e2b_desktop_captura_endpoint(body: E2bDesktopCapturaSolicitud):
+    try:
+        return e2b_integracion.ejecutar_desktop_gui_e2b(
+            body.comando_gui,
+            resolucion=(body.ancho, body.alto),
+            espera_ms=body.espera_ms,
+            permitir_red=False,
+            task_id=body.task_id,
+        )
+    except (e2b_integracion.ErrorSeguridadE2B, e2b_integracion.ErrorCuotaE2BPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except e2b_integracion.ErrorE2BOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
 @app.get("/api/capacidades")
 def capacidades():
     return dict(
@@ -590,7 +1434,21 @@ def capacidades():
         audio=audio.disponible(),
         ejecutar=ejecucion.disponible(),
         kaggle=kaggle_integracion.estado_kaggle(),
-        csrf_token=_SESSION_CSRF,
+        modal=modal_integracion.estado_modal(),
+        neon=neon_integracion.estado_neon(),
+        upstash=upstash_integracion.estado_upstash(),
+        deepgram=deepgram_integracion.estado_deepgram(),
+        wolfram=wolfram_integracion.estado_wolfram(),
+        groq=groq_integracion.estado_groq(),
+        cerebras=cerebras_integracion.estado_cerebras(),
+        tavily=tavily_integracion.estado_tavily(),
+        cohere=cohere_integracion.estado_cohere(),
+        fred=fred_integracion.estado_fred(),
+        tiingo=tiingo_integracion.estado_tiingo(),
+        nvidia_nim=nvidia_nim_integracion.estado_nvidia_nim(),
+        e2b=e2b_integracion.estado_e2b(),
+        conectores_cero_cuenta=finanzas_publicas.estado_proveedores_cero_cuenta(),
+        csrf_token=token_csrf_actual(),
         cloud=_resumen_cloud_y_telemetria(),
     )
 
@@ -661,12 +1519,24 @@ def crear(request: Request, body: Solicitud):
         raise HTTPException(400, "Los proyectos de archivos usan el modo Texto.")
     if body.perfil_mcp == "P1" and compuertas.evaluar_g0(mensaje)["contiene_sensibles"]:
         raise HTTPException(400, "El perfil P1 (búsqueda externa) se bloquea automáticamente cuando la solicitud contiene PII o datos sensibles.")
+    if body.carril in ("modal_gpu", "kaggle_gpu", "kaggle_tpu", "e2b_sandbox") and (
+        compuertas.evaluar_g0(mensaje)["contiene_sensibles"]
+        or seguridad_llm.redactar_pii_y_secretos_l1(mensaje)["total_redacciones"] > 0
+    ):
+        raise HTTPException(
+            400,
+            "Los carriles externos Modal/Kaggle/E2B están bloqueados cuando G0 o DLP L1 detectan PII o datos sensibles (ejecución confinada a GCP Enterprise).",
+        )
     tid = db.crear(
         mensaje,
         modo=modo,
         preferencia=body.preferencia if modo != "imagen" else "",
         archivos=archivos,
     )
+    if body.carril != "auto":
+        t_creada = db.obtener(tid)
+        t_creada["flujo"]["carril_preferido"] = body.carril
+        db.actualizar(t_creada)
     _vincular_clave_virtual_a_tarea(
         tid,
         vk,
@@ -688,11 +1558,13 @@ def subir_audio(
     ext = Path(archivo.filename or "").suffix.lower()
     if ext not in audio.EXTENSIONES:
         raise HTTPException(415, "Formato no admitido. Usa MP3, WAV, FLAC, M4A, AAC, OGG, Opus o WebM.")
-    if archivo.size and archivo.size > audio.MAX_BYTES:
-        raise HTTPException(413, "El archivo excede 50 MiB.")
-    contenido = archivo.file.read(audio.MAX_BYTES + 1)
-    if not contenido or len(contenido) > audio.MAX_BYTES:
-        raise HTTPException(400, "El audio está vacío o excede 50 MiB.")
+    lim_audio = audio.limite_bytes_audio()
+    lim_mib = lim_audio // (1024 * 1024)
+    if archivo.size and archivo.size > lim_audio:
+        raise HTTPException(413, f"El archivo excede {lim_mib} MiB.")
+    contenido = archivo.file.read(lim_audio + 1)
+    if not contenido or len(contenido) > lim_audio:
+        raise HTTPException(400, f"El audio está vacío o excede {lim_mib} MiB.")
     return encolar(db.crear(mensaje, modo="audio", preferencia=preferencia, adjunto=(ext, contenido)))
 
 
@@ -733,15 +1605,15 @@ def crear_universal(
         raise HTTPException(400, "Perfil MCP inválido.")
     if perfil_mcp == "P1" and compuertas.evaluar_g0(mensaje)["contiene_sensibles"]:
         raise HTTPException(400, "El perfil P1 está bloqueado cuando la solicitud contiene PII o datos sensibles.")
-    if carril not in ("auto", "cloud_run_job", "vertex_sandbox", "colab_mcp", "kaggle_gpu", "kaggle_tpu"):
+    if carril not in ("auto", "cloud_run_job", "vertex_sandbox", "colab_mcp", "modal_gpu", "kaggle_gpu", "kaggle_tpu", "e2b_sandbox"):
         raise HTTPException(400, "Carril Cloud inválido.")
-    if carril in ("kaggle_gpu", "kaggle_tpu") and (
+    if carril in ("modal_gpu", "kaggle_gpu", "kaggle_tpu", "e2b_sandbox") and (
         compuertas.evaluar_g0(mensaje)["contiene_sensibles"]
         or seguridad_llm.redactar_pii_y_secretos_l1(mensaje)["total_redacciones"] > 0
     ):
         raise HTTPException(
             400,
-            "Los carriles Kaggle están bloqueados cuando G0 o DLP L1 detectan PII o datos sensibles (ejecución confinada a GCP Enterprise).",
+            "Los carriles externos Modal/Kaggle/E2B están bloqueados cuando G0 o DLP L1 detectan PII o datos sensibles (ejecución confinada a GCP Enterprise).",
         )
     if modo_finops and modo_finops not in finops.MODOS_FINOPS_VALIDOS:
         raise HTTPException(400, "Modo FinOps inválido.")
@@ -759,7 +1631,7 @@ def crear_universal(
     if len(archivos) == 1:
         ext_unico = Path(archivos[0].filename or "").suffix.lower()
         if ext_unico in audio.EXTENSIONES and modo in ("auto", "audio"):
-            datos_audio = _leer_upload_streaming(archivos[0], audio.MAX_BYTES)
+            datos_audio = _leer_upload_streaming(archivos[0], audio.limite_bytes_audio())
             if not datos_audio:
                 raise HTTPException(400, "El archivo de audio adjunto está vacío.")
             return encolar(db.crear(mensaje, modo="audio", preferencia=preferencia, adjunto=(ext_unico, datos_audio)))
@@ -934,7 +1806,9 @@ def vista(tid: str):
 
 
 @app.post("/api/tareas/{tid}/mensajes")
-def continuar(tid: str, body: Solicitud):
+def continuar(request: Request, tid: str, body: Solicitud):
+    vk = _resolver_contexto_clave_virtual(request, preferencia_modelo=body.preferencia)
+    _aplicar_cuota_rpm_tpm(vk, body.mensaje)
     with lock:
         t = tarea(tid)
         if t["status"] in ("pendiente", "ejecutando"):
@@ -942,6 +1816,14 @@ def continuar(tid: str, body: Solicitud):
         if not t["flujo"]:
             raise HTTPException(409, "Esta tarea antigua no tiene un flujo compatible con el chat.")
         mensaje = validar_solicitud(body.mensaje, body.preferencia)
+        g0_turno = compuertas.evaluar_g0(mensaje)
+        if body.perfil_mcp == "P1" and g0_turno["contiene_sensibles"]:
+            raise HTTPException(400, "El perfil P1 está bloqueado cuando el mensaje contiene PII o datos sensibles.")
+        if body.carril in ("modal_gpu", "kaggle_gpu", "kaggle_tpu", "e2b_sandbox") and (
+            g0_turno["contiene_sensibles"]
+            or seguridad_llm.redactar_pii_y_secretos_l1(mensaje)["total_redacciones"] > 0
+        ):
+            raise HTTPException(400, "Los carriles externos Modal/Kaggle/E2B están bloqueados ante PII o datos sensibles.")
         if t["flujo"].get("version") != 4:
             t["flujo"].update(
                 version=4,
@@ -951,6 +1833,14 @@ def continuar(tid: str, body: Solicitud):
                 proyecto=uuid.uuid4().hex,
             )
         t["flujo"]["preferencia"] = body.preferencia or t["flujo"].get("preferencia", "")
+        if body.perfil_mcp != "P0":
+            t["flujo"]["perfil_mcp"] = body.perfil_mcp
+        elif t["flujo"].get("perfil_mcp") == "P1" and g0_turno["contiene_sensibles"]:
+            t["flujo"]["perfil_mcp"] = "P0"
+        if body.carril != "auto":
+            t["flujo"]["carril_preferido"] = body.carril
+        if body.modo_finops:
+            t["flujo"]["modo_finops"] = body.modo_finops
         db.nuevo_turno(t, mensaje)
         return encolar(tid)
 
@@ -1201,7 +2091,7 @@ def reiniciar(tid: str):
         entrada = None
         if flow.get("modo") == "audio":
             source = db.TASKS / tid / "entrada" / flow["entrada"]
-            if not source.is_file() or source.is_symlink() or source.stat().st_size > audio.MAX_BYTES:
+            if not source.is_file() or source.is_symlink() or source.stat().st_size > audio.limite_bytes_audio():
                 raise HTTPException(409, "Vuelve a adjuntar el audio original.")
             entrada = source.suffix, source.read_bytes()
         archivos = []
@@ -1276,7 +2166,14 @@ def desplegar_preview_endpoint(tid: str):
     if not gcp_preview.es_proyecto_previsualizable(archivos):
         raise HTTPException(400, "Esta tarea no contiene archivos de aplicación web ni API previsualizables.")
     try:
-        meta = gcp_preview.desplegar_preview(tid, archivos, turno=db.turno_actual(t))
+        g0_t = ((t.get("flujo") or {}).get("g0")) or {}
+        meta = gcp_preview.desplegar_preview(
+            tid,
+            archivos,
+            turno=db.turno_actual(t),
+            contiene_sensibles=bool(g0_t.get("contiene_sensibles")),
+            strict_region=str((t.get("flujo") or {}).get("strict_region_residency") or ""),
+        )
     except gcp_preview.ErrorPreviewGCP as exc:
         raise HTTPException(502, str(exc)) from exc
     with lock:
@@ -1289,8 +2186,16 @@ def desplegar_preview_endpoint(tid: str):
 @app.delete("/api/tareas/{tid}/preview")
 def destruir_preview_endpoint(tid: str):
     t = tarea(tid)
+    prev_meta = ((t.get("flujo") or {}).get("preview")) or {}
+    neon_bid = str((prev_meta.get("neon_branch") or {}).get("branch_id") or "")
+    tiene_upstash = bool(prev_meta.get("upstash_redis"))
     try:
-        res = gcp_preview.destruir_preview(tid, turno=db.turno_actual(t))
+        res = gcp_preview.destruir_preview(
+            tid,
+            turno=db.turno_actual(t),
+            neon_branch_id=neon_bid,
+            limpiar_upstash_redis=tiene_upstash,
+        )
     except gcp_preview.ErrorPreviewGCP as exc:
         raise HTTPException(502, str(exc)) from exc
     with lock:

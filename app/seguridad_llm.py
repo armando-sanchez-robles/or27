@@ -42,6 +42,24 @@ _PATRONES_SECRETOS_Y_TOKENS = (
     ("PRIVATE_KEY", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
     ("API_KEY", re.compile(r"\bor27_vk_[0-9a-f]{8}_[A-Za-z0-9_-]{12,}\b")),
     ("API_KEY", re.compile(r"\bKGAT_[0-9a-fA-F]{24,64}\b")),
+    ("API_KEY", re.compile(r"\ba[ks]-[A-Za-z0-9]{20,32}\b")),
+    ("API_KEY", re.compile(r"\bnapi_[A-Za-z0-9]{32,120}\b")),
+    ("API_KEY", re.compile(r"\bdg_[A-Za-z0-9_-]{24,80}\b")),
+    ("API_KEY", re.compile(r"(?i)\b(?:DEEPGRAM_API_KEY|OR27_DEEPGRAM_API_KEY)\s*[:=]\s*['\"]?[0-9a-fA-F]{32,64}['\"]?")),
+    ("API_KEY", re.compile(r"(?i)\bAuthorization\s*[:=]\s*['\"]?Token\s+[0-9a-fA-F]{32,64}['\"]?")),
+    ("API_KEY", re.compile(r"(?i)\b(?:WOLFRAM_APP_ID|WOLFRAM_ALPHA_APPID|OR27_WOLFRAM_APP_ID)\s*[:=]\s*['\"]?[A-Z0-9]{6,16}(?:-[A-Z0-9]{6,16})?['\"]?")),
+    ("API_KEY", re.compile(r"(?i)[?&]appid=[A-Z0-9]{6,16}(?:-[A-Z0-9]{6,16})?\b")),
+    ("API_KEY", re.compile(r"\bgsk_[A-Za-z0-9]{40,80}\b")),
+    ("API_KEY", re.compile(r"\bcsk-[A-Za-z0-9]{36,80}\b")),
+    ("API_KEY", re.compile(r"\btvly-[A-Za-z0-9_-]{24,120}\b")),
+    ("API_KEY", re.compile(r"(?i)\b(?:COHERE_API_KEY|CO_API_KEY|OR27_COHERE_API_KEY)\s*[:=]\s*['\"]?[A-Za-z0-9_-]{32,128}['\"]?")),
+    ("API_KEY", re.compile(r"(?i)\b(?:FRED_API_KEY|OR27_FRED_API_KEY)\s*[:=]\s*['\"]?[0-9a-fA-F]{32}['\"]?")),
+    ("API_KEY", re.compile(r"(?i)[?&]api_key=[0-9a-fA-F]{32}\b")),
+    ("API_KEY", re.compile(r"(?i)\b(?:TIINGO_API_KEY|TIINGO_TOKEN|OR27_TIINGO_TOKEN)\s*[:=]\s*['\"]?[0-9a-fA-F]{40}['\"]?")),
+    ("API_KEY", re.compile(r"(?i)[?&]token=[0-9a-fA-F]{40}\b")),
+    ("API_KEY", re.compile(r"\bnvapi-[A-Za-z0-9_-]{32,128}\b")),
+    ("API_KEY", re.compile(r"\be2b_[0-9a-fA-F]{32,64}\b")),
+    ("DB_DSN", re.compile(r"\bpostgres(?:ql)?(?:\+[A-Za-z0-9_]+)?://[^\s'\"@]+:[^\s'\"@]+@[A-Za-z0-9.-]*\.neon\.tech[^\s'\"]*")),
     ("API_KEY", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("API_KEY", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b")),
     ("API_KEY", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{24,}\b")),
@@ -135,6 +153,52 @@ def escanear_inyeccion_indirecta(texto: str, *, origen: str = "documento") -> di
         "riesgo": riesgo,
         "hallazgos": hallazgos,
         "texto_neutralizado": neutralizado,
+    }
+
+
+def escanear_inyeccion_con_prompt_guard_l2(
+    texto: str,
+    *,
+    origen: str = "documento",
+    task_id: str = "",
+    strict_region: str = "",
+    umbral_bloqueo: float = 0.85,
+) -> dict:
+    """Combina detección determinista L1 (0 ms) + clasificador neuronal L2 Llama Prompt Guard 2 en Groq LPU (<35 ms)."""
+    base_l1 = escanear_inyeccion_indirecta(texto, origen=origen)
+    if (strict_region or "").strip() or not (texto or "").strip():
+        return {**base_l1, "motor_l2": "omitido_residencia_o_vacio", "probabilidad_l2": 0.0}
+    try:
+        from . import groq_integracion
+
+        if not groq_integracion.groq_disponible():
+            return {**base_l1, "motor_l2": "no_configurado", "probabilidad_l2": 0.0}
+        res_l2 = groq_integracion.clasificar_inyeccion_prompt_guard2(
+            base_l1["texto_neutralizado"],
+            umbral_bloqueo=umbral_bloqueo,
+            task_id=task_id,
+            strict_region=strict_region,
+        )
+    except Exception:
+        return {**base_l1, "motor_l2": "degradado_a_l1", "probabilidad_l2": 0.0}
+
+    hallazgos = list(base_l1["hallazgos"])
+    riesgo = base_l1["riesgo"]
+    if res_l2["bloqueado"]:
+        hallazgos.append("GROQ_PROMPT_GUARD_2_MALICIOUS")
+        riesgo = "alto"
+    elif res_l2["riesgo"] == "medio" and riesgo == "bajo":
+        hallazgos.append("GROQ_PROMPT_GUARD_2_SUSPICIOUS")
+        riesgo = "medio"
+
+    return {
+        **base_l1,
+        "sospechoso": len(hallazgos) > 0,
+        "riesgo": riesgo,
+        "hallazgos": hallazgos,
+        "motor_l2": res_l2["modelo"],
+        "probabilidad_l2": res_l2["probabilidad_malicioso"],
+        "latencia_l2_ms": res_l2["latencia_ms"],
     }
 
 

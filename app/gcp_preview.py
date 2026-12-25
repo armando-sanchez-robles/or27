@@ -145,8 +145,19 @@ def _sondear_salud_preview(service_uri: str) -> str:
     return f"Cloud Run Sandbox ({ultimo_err[:80]})" if ultimo_err else "Cloud Run Sandbox"
 
 
-def desplegar_preview(task_id: str, archivos: list[dict], *, turno: int = 1) -> dict:
-    """Empaqueta los artefactos de la tarea y despliega un Cloud Run Service privado (--no-allow-unauthenticated, scale-to-zero)."""
+def desplegar_preview(
+    task_id: str,
+    archivos: list[dict],
+    *,
+    turno: int = 1,
+    contiene_sensibles: bool = False,
+    strict_region: str = "",
+) -> dict:
+    """Empaqueta los artefactos de la tarea y despliega un Cloud Run Service privado (--no-allow-unauthenticated, scale-to-zero).
+
+    Si la app solicita PostgreSQL y Neon está configurado (sin PII ni strict_region), aprovisiona una rama
+    efímera Copy-on-Write (`<500 ms`, `schema-only`, `expires_at` 24 h) e inyecta `DATABASE_URL` al contenedor.
+    """
     if not archivos:
         raise ErrorPreviewGCP("La tarea no contiene archivos para desplegar en el sandbox.")
     tipo = clasificar_tipo_preview(archivos)
@@ -191,6 +202,66 @@ def desplegar_preview(task_id: str, archivos: list[dict], *, turno: int = 1) -> 
     url_db_get = gcp_storage.url_firmada_v4(blob_db, metodo="GET", minutos=60) if existe_db else ""
     url_db_put = gcp_storage.url_firmada_v4(blob_db, metodo="PUT", minutos=60, content_type="application/octet-stream")
 
+    env_contenedor = [
+        {"name": "OR27_INPUT_URL", "value": url_input},
+        {"name": "OR27_INPUT_SHA256", "value": sha_in},
+        {"name": "OR27_DB_GET_URL", "value": url_db_get},
+        {"name": "OR27_DB_PUT_URL", "value": url_db_put},
+        {"name": "OR27_DEPLOY_NONCE", "value": f"t{turno}-{int(time.time())}"},
+    ]
+    meta_neon_branch = None
+    try:
+        from . import neon_integracion
+
+        if (
+            not contiene_sensibles
+            and not (strict_region or "").strip()
+            and neon_integracion.proyecto_requiere_postgres(archivos)
+            and neon_integracion.neon_disponible()
+        ):
+            rama = neon_integracion.aprovisionar_rama_efimera_app(task_id, ttl_horas=24, schema_only=True)
+            env_contenedor.append({"name": "DATABASE_URL", "value": rama["connection_uri_interna"]})
+            meta_neon_branch = {
+                "branch_id": rama["branch_id"],
+                "branch_name": rama["branch_name"],
+                "expires_at": rama["expires_at"],
+                "dsn_enmascarado": rama["dsn_enmascarado"],
+                "latencia_creacion_ms": rama["latencia_creacion_ms"],
+                "scale_to_zero": True,
+            }
+    except Exception:
+        meta_neon_branch = None
+
+    meta_upstash = None
+    try:
+        from . import upstash_integracion
+        import urllib.parse as _uparse
+
+        if (
+            not contiene_sensibles
+            and not (strict_region or "").strip()
+            and upstash_integracion.proyecto_requiere_upstash(archivos)
+            and upstash_integracion.upstash_disponible()
+        ):
+            cred_up = upstash_integracion.obtener_credencial_upstash()
+            ns_up = upstash_integracion.namespace_redis_tarea(task_id)
+            env_contenedor.extend(
+                [
+                    {"name": "UPSTASH_REDIS_REST_URL", "value": cred_up["redis_rest_url"]},
+                    {"name": "UPSTASH_REDIS_REST_TOKEN", "value": cred_up["redis_rest_token"]},
+                    {"name": "UPSTASH_REDIS_NAMESPACE", "value": ns_up},
+                ]
+            )
+            if cred_up.get("qstash_token"):
+                env_contenedor.append({"name": "QSTASH_TOKEN", "value": cred_up["qstash_token"]})
+            meta_upstash = {
+                "namespace": ns_up,
+                "redis_host": _uparse.urlsplit(cred_up["redis_rest_url"]).hostname or "",
+                "qstash_habilitado": bool(cred_up.get("qstash_token")),
+            }
+    except Exception:
+        meta_upstash = None
+
     sesion = gcp_ejecucion._sesion_autorizada()
     parent = f"projects/{cfg.project_id}/locations/{cfg.region}"
     service_full = f"{parent}/services/{service_name}"
@@ -221,13 +292,7 @@ def desplegar_preview(task_id: str, archivos: list[dict], *, turno: int = 1) -> 
                         "cpuIdle": True,
                         "startupCpuBoost": True,
                     },
-                    "env": [
-                        {"name": "OR27_INPUT_URL", "value": url_input},
-                        {"name": "OR27_INPUT_SHA256", "value": sha_in},
-                        {"name": "OR27_DB_GET_URL", "value": url_db_get},
-                        {"name": "OR27_DB_PUT_URL", "value": url_db_put},
-                        {"name": "OR27_DEPLOY_NONCE", "value": f"t{turno}-{int(time.time())}"},
-                    ],
+                    "env": env_contenedor,
                 }
             ],
         },
@@ -285,13 +350,21 @@ def desplegar_preview(task_id: str, archivos: list[dict], *, turno: int = 1) -> 
         "console_url": f"/preview/{task_id}/_or27_console",
         "docs_url": f"/preview/{task_id}/docs",
         "sha256_paquete": sha_in,
+        "neon_branch": meta_neon_branch,
+        "upstash_redis": meta_upstash,
         "turno": int(turno or 1),
         "actualizado": time.time(),
     }
 
 
-def destruir_preview(task_id: str, *, turno: int = 1) -> dict:
-    """Elimina el Cloud Run Service privado y limpia los objetos temporales de GCS."""
+def destruir_preview(
+    task_id: str,
+    *,
+    turno: int = 1,
+    neon_branch_id: str = "",
+    limpiar_upstash_redis: bool = False,
+) -> dict:
+    """Elimina el Cloud Run Service privado, destruye la rama efímera de Neon, limpia claves Redis y borra objetos GCS."""
     ok_cfg, cfg, detalle = gcp_ejecucion.gcp_runner_disponible()
     if not ok_cfg or cfg is None:
         raise ErrorPreviewGCP(detalle)
@@ -316,6 +389,26 @@ def destruir_preview(task_id: str, *, turno: int = 1) -> dict:
         [f"previews/{service_name}/app.zip", f"previews/{service_name}/db.sqlite3"],
     )
 
+    rama_neon_eliminada = False
+    if (neon_branch_id or "").strip():
+        try:
+            from . import neon_integracion
+
+            neon_integracion.eliminar_rama_efimera_app(neon_branch_id)
+            rama_neon_eliminada = True
+        except Exception:
+            rama_neon_eliminada = False
+
+    claves_redis_eliminadas = 0
+    if limpiar_upstash_redis:
+        try:
+            from . import upstash_integracion
+
+            rep_up = upstash_integracion.limpiar_namespace_redis_tarea(task_id)
+            claves_redis_eliminadas = int(rep_up.get("claves_eliminadas") or 0)
+        except Exception:
+            claves_redis_eliminadas = 0
+
     if task_id:
         eventos.BUS.emitir(
             task_id,
@@ -329,6 +422,8 @@ def destruir_preview(task_id: str, *, turno: int = 1) -> dict:
         "estado": "detenido",
         "service_name": service_name,
         "eliminado_cloud_run": eliminado_servicio,
+        "eliminada_rama_neon": rama_neon_eliminada,
+        "claves_upstash_eliminadas": claves_redis_eliminadas,
         "actualizado": time.time(),
     }
 

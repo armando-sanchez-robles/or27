@@ -75,8 +75,29 @@ def _motor_resuelto():
     return "local"
 
 
-def disponible():
+def _carril_externo_listo(carril: str) -> dict | None:
+    c = (carril or "").strip().casefold()
+    if not c:
+        return None
+    from . import gcp_ejecucion
+
+    if c in ("e2b_sandbox", "e2b_firecracker") and gcp_ejecucion.e2b_ejecucion_lista():
+        return {"disponible": True, "motor": "E2B Firecracker MicroVM (<150ms)", "detalle": "MicroVM Firecracker aislada sin red."}
+    if c in ("modal_gpu", "modal_sandbox") and gcp_ejecucion.modal_ejecucion_lista():
+        return {"disponible": True, "motor": "Modal Serverless GPU (<2s)", "detalle": "Sandbox microVM gVisor sin red en Modal."}
+    if c in ("kaggle_gpu", "kaggle_tpu") and gcp_ejecucion.kaggle_ejecucion_lista():
+        return {"disponible": True, "motor": f"Kaggle Batch ({c})", "detalle": "Kernel privado sin red en Kaggle."}
+    if c == "colab_mcp" and gcp_ejecucion.colab_configurado():
+        return {"disponible": True, "motor": "Google Colab MCP GPU", "detalle": "Runtime GPU efímero en Google Colab."}
+    return None
+
+
+def disponible(carril_preferido: str = ""):
     modo = (os.getenv("OR27_MOTOR_PRUEBAS") or "auto").strip().casefold()
+    if modo in ("gcp", "auto") and carril_preferido:
+        ext = _carril_externo_listo(carril_preferido)
+        if ext is not None:
+            return ext
     if modo in ("gcp", "auto"):
         from . import gcp_ejecucion
         estado_gcp = gcp_ejecucion.disponible()
@@ -254,6 +275,11 @@ def ejecutar(codigo, *, task_id="", turno=1, runtime_spec=None):
     modo = (os.getenv("OR27_MOTOR_PRUEBAS") or "auto").strip().casefold()
     if modo in ("gcp", "auto"):
         from . import gcp_ejecucion
+
+        rt_solicitado = str((runtime_spec or {}).get("runtime") or "").strip().casefold()
+        bloqueado_ext = bool((runtime_spec or {}).get("contiene_sensibles") or (runtime_spec or {}).get("strict_region"))
+        if rt_solicitado and not bloqueado_ext and _carril_externo_listo(rt_solicitado) is not None:
+            return gcp_ejecucion.ejecutar_programa(codigo, task_id=task_id, turno=turno, runtime_spec=runtime_spec)
         if gcp_ejecucion.gcp_runner_disponible()[0]:
             return gcp_ejecucion.ejecutar_programa(codigo, task_id=task_id, turno=turno, runtime_spec=runtime_spec)
     with TURNO:

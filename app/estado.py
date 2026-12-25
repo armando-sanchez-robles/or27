@@ -319,7 +319,16 @@ def nuevo_turno(t, mensaje):
     guardar_mensaje(t["id"], turno, "user", mensaje, now)
     flow.update(turno=turno, ronda=1, actual=mensaje, turno_creado=now,
                 dictamenes=[], pruebas=[], correccion=None)
-    flow.pop("correccion", None)
+    for clave_efimera in (
+        "correccion",
+        "no_convergencia",
+        "abstencion_estructurada",
+        "g2_sec",
+        "g2_ui",
+        "g2_plus_quadruple",
+        "carril_degradado_por_pii",
+    ):
+        flow.pop(clave_efimera, None)
     db_t = obtener(t["id"])
     db_t["flujo"] = flow
     actualizar(db_t, status="pendiente", stage="Nuevo mensaje en espera", plan=[],

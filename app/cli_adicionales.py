@@ -81,7 +81,7 @@ def comando(cli, version):
     return ()
 
 
-def _preparar(ruta, prompt, esquema, carpeta):
+def _preparar(ruta, prompt, esquema, carpeta, *, cfg_mcp: dict | None = None):
     from .proveedores import Fallo
 
     args = list(ruta.binario)
@@ -99,6 +99,8 @@ def _preparar(ruta, prompt, esquema, carpeta):
             OPENCODE_DISABLE_AUTOUPDATE="1",
             OPENCODE_DISABLE_DEFAULT_PLUGINS="1",
         )
+        if (cfg_mcp or {}).get("perfil") in ("P1", "P3") and (cfg_mcp or {}).get("env_extra"):
+            env.update(cfg_mcp["env_extra"])
         args.extend(["run", "--pure", "--format", "json", "--variant", variante, "-m", ruta.modelo])
     elif ruta.cli == "codebuddy":
         env["DISABLE_AUTOUPDATER"] = "1"
@@ -125,7 +127,7 @@ def _preparar(ruta, prompt, esquema, carpeta):
 
 
 
-def _leer(cli, stdout):
+def _leer(cli, stdout, *, permitir_herramientas: bool = False):
     from .proveedores import Fallo, diagnostico
 
     if cli == "codebuddy":
@@ -152,7 +154,8 @@ def _leer(cli, stdout):
         return terminal["payload"]["text"], None, None
     if any(e.get("type") in ("error", "session.error", "turn.failed") for e in eventos):
         raise diagnostico(stdout)
-    if any(e.get("type", "").startswith(("tool", "permission")) for e in eventos):
+    prefijos_prohibidos = ("permission",) if (permitir_herramientas and cli == "opencode") else ("tool", "permission")
+    if any(e.get("type", "").startswith(prefijos_prohibidos) for e in eventos):
         raise Fallo("herramientas", "Se recibió una solicitud de herramienta inesperada.")
     if cli == "opencode":
         from .proveedores import guardar_uso_ultima_llamada
@@ -188,9 +191,11 @@ def _leer(cli, stdout):
 def invocar(ruta, prompt, esquema):
     from .proveedores import (
         Fallo,
+        _ULTIMA_LLAMADA,
         diagnostico,
         ejecutar_proceso_cli,
         obtener_contexto_llamada,
+        resolver_perfil_mcp_llamada,
         ruta_usa_argv_prompt,
     )
 
@@ -202,7 +207,18 @@ def invocar(ruta, prompt, esquema):
     plazo = ruta.plazo(plazo)
     try:
         with tempfile.TemporaryDirectory(prefix="or27-cli-", ignore_cleanup_errors=True) as temporal:
-            args, entrada, env = _preparar(ruta, prompt, esquema, Path(temporal))
+            tmp_dir = Path(temporal)
+            cfg_mcp = (
+                resolver_perfil_mcp_llamada(ruta.cli, tmp_dir)
+                if ruta.cli == "opencode"
+                else {"perfil": "P0", "conectores_montados": [], "flags_extra": [], "env_extra": {}}
+            )
+            meta_act = getattr(_ULTIMA_LLAMADA, "meta", None)
+            if isinstance(meta_act, dict) and isinstance(meta_act.get("accepted_params"), dict):
+                meta_act["accepted_params"]["perfil_mcp"] = cfg_mcp.get("perfil", "P0")
+                if cfg_mcp.get("conectores_montados"):
+                    meta_act["accepted_params"]["mcp_conectores"] = list(cfg_mcp["conectores_montados"])
+            args, entrada, env = _preparar(ruta, prompt, esquema, tmp_dir, cfg_mcp=cfg_mcp)
             try:
                 res = ejecutar_proceso_cli(
                     subprocess,
@@ -218,7 +234,11 @@ def invocar(ruta, prompt, esquema):
             out, err = res.stdout, res.stderr
             if res.returncode or not out.strip():
                 raise diagnostico((err + out).decode("utf-8", "replace"))
-            datos, coste, modelo = _leer(ruta.cli, out.decode("utf-8-sig"))
+            datos, coste, modelo = _leer(
+                ruta.cli,
+                out.decode("utf-8-sig"),
+                permitir_herramientas=cfg_mcp.get("perfil") in ("P1", "P3"),
+            )
             if isinstance(datos, str):
                 datos = json.loads(datos)
             if not isinstance(datos, dict):

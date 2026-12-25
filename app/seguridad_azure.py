@@ -115,7 +115,13 @@ def entorno_modelo(base=None, config_dir=None):
                 "pg", "postgres", "database_url", "or27_db_",
                 "google_application_credentials", "google_cloud_", "google_api_key",
                 "gcloud_", "cloudsdk_", "gemini_api_key", "vertex_", "or27_gcp_", "or27_google_",
-                "kaggle_", "or27_kaggle_")
+                "kaggle_", "or27_kaggle_", "modal_", "or27_modal_", "neon_", "or27_neon_", "aws_",
+                "upstash_", "qstash_", "or27_upstash_", "deepgram_", "or27_deepgram_",
+                "wolfram_", "or27_wolfram_", "groq_", "or27_groq_",
+                "cerebras_", "or27_cerebras_", "tavily_", "or27_tavily_",
+                "cohere_", "co_api_", "or27_cohere_", "fred_", "or27_fred_",
+                "tiingo_", "or27_tiingo_", "nvidia_", "ngc_", "nim_", "or27_nvidia_",
+                "e2b_", "or27_e2b_")
     for clave in list(entorno):
         if clave.casefold().startswith(prefijos):
             entorno.pop(clave, None)

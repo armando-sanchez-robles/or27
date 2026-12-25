@@ -12,6 +12,7 @@ Cumple `ADR-015` Regla 4:
 import json
 from pathlib import Path
 import re
+import sys
 
 from . import estado as db, seguridad_llm
 
@@ -28,6 +29,9 @@ MCPS_CIENTIFICOS_8 = (
 )
 URL_ZREAD_MCP = "https://api.z.ai/api/mcp/zread/mcp"
 URL_KAGGLE_MCP = "https://www.kaggle.com/mcp"
+URL_NEON_MCP = "https://mcp.neon.tech/mcp"
+URL_UPSTASH_MCP = "https://mcp.upstash.com/mcp"
+URL_TAVILY_MCP = "https://mcp.tavily.com/mcp/"
 URL_GOOGLE_DEV_KNOWLEDGE_MCP = "https://developerknowledge.googleapis.com/mcp"
 _SQL_MUTACION_PROHIBIDA_RE = re.compile(
     r"\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|GRANT|REVOKE|CREATE|COPY|CALL|EXECUTE)\b",
@@ -68,6 +72,30 @@ def seleccionar_buscador_especialista_p1(solicitud: str) -> dict:
             "conectores": ["vibe_web_search_afp_ap"],
         }
     if re.search(
+        r"\b(?:sec\s+edgar|edgar|10-k|10-q|8-k|20-f|xbrl|\bcik\b|estados?\s+financieros?(?:\s+auditados?)?|"
+        r"balance\s+general|flujo\s+de\s+caja|estado\s+de\s+resultados|banco\s+mundial|world\s+bank|"
+        r"tesoro\s+de\s+ee\.?\s*uu\.?|treasury\s+rates?|tipo\s+de\s+cambio\s+bce|indicador(?:es)?\s+macro|"
+        r"\bfred\b|st\.?\s*louis\s+fed|reserva\s+federal|fedfunds|cpiaucsl|pcepilfe|\bdgs10\b|\bsofr\b|curva\s+de\s+rendimiento|"
+        r"\btiingo\b|\bohlcv\b|adjclose|cotizacion(?:es)?\s+bursatil(?:es)?|precio(?:s)?\s+historico(?:s)?\s+de\s+accion(?:es)?|backtest(?:ing)?\s+bursatil|\biex\b|sharpe\s+ratio)\b",
+        texto,
+    ):
+        return {
+            "intencion": "finanzas_y_macro_auditada",
+            "motor_titular": "or27_public_finance_mcp",
+            "cli_recomendado": "claude",
+            "conectores": ["or27-public-finance", "or27-fred-macro", "or27-tiingo-market", "markitdown-mcp"],
+        }
+    if re.search(
+        r"\b(?:osv\.dev|auditoria\s+sca|vulnerabilidad(?:es)?\s+(?:de\s+)?dependencias|cve\s+en\s+(?:requirements|package\.json|lockfile))\b",
+        texto,
+    ):
+        return {
+            "intencion": "seguridad_dependencias_osv",
+            "motor_titular": "or27_osv_sca_mcp",
+            "cli_recomendado": "claude",
+            "conectores": ["or27-osv-sca", "context7"],
+        }
+    if re.search(
         r"\b(?:kaggle|kagglehub|dataset(?:s)?\s+(?:real(?:es)?|publico(?:s)?|tabular(?:es)?|de\s+kaggle)|"
         r"conjunto(?:s)?\s+de\s+datos|leaderboard\s+(?:de\s+)?(?:ml|kaggle)|competencia(?:s)?\s+(?:de\s+)?(?:ml|kaggle))\b",
         texto,
@@ -77,6 +105,29 @@ def seleccionar_buscador_especialista_p1(solicitud: str) -> dict:
             "motor_titular": "kaggle_official_mcp",
             "cli_recomendado": "claude",
             "conectores": ["kaggle_mcp", "markitdown-mcp"],
+        }
+    if re.search(
+        r"\b(?:wolfram(?:\s*alpha)?|computo\s+simbolico|calculo\s+simbolico|integral(?:es)?\s+(?:simbolica|definida|indefinida|impropia)|"
+        r"ecuacion(?:es)?\s+diferencial(?:es)?|\bedo\b|\bedp\b|transformada\s+de\s+(?:laplace|fourier)|"
+        r"autovalores|eigenvalues|serie\s+de\s+taylor|constante(?:s)?\s+fisica(?:s)?|codata|calculo\s+actuarial|verificacion\s+simbolica)\b",
+        texto,
+    ):
+        return {
+            "intencion": "computo_simbolico_y_fisica",
+            "motor_titular": "or27_wolfram_oracle_mcp",
+            "cli_recomendado": "claude",
+            "conectores": ["or27-wolfram-oracle", "context7"],
+        }
+    if re.search(
+        r"\b(?:cuopt|nvidia\s+nim|nemotron|bionemo|ruteo\s+vehicular|\bvrp\b|\btsp\b|\bmilp\b|"
+        r"investigacion\s+de\s+operaciones|optimizacion\s+logistica|laguna-xs)\b",
+        texto,
+    ):
+        return {
+            "intencion": "optimizacion_gpu_y_nim",
+            "motor_titular": "or27_nvidia_nim_mcp",
+            "cli_recomendado": "claude",
+            "conectores": ["or27-nvidia-nim", "context7"],
         }
     if re.search(r"\b(?:doi|paper|arxiv|pubmed|openalex|literatura\s+cientifica|meta-?analisis|ensayo\s+clinico|sdk|documentacion\s+oficial)\b", texto):
         return {
@@ -89,7 +140,7 @@ def seleccionar_buscador_especialista_p1(solicitud: str) -> dict:
         "intencion": "web_general",
         "motor_titular": "buscador_nativo_cli_activo",
         "cli_recomendado": "auto",
-        "conectores": ["native_single_search", "markitdown-mcp"],
+        "conectores": ["tavily_mcp", "native_single_search", "markitdown-mcp"],
     }
 
 
@@ -131,12 +182,56 @@ def generar_config_perfil_cli(
             if tok_kaggle:
                 cfg_kg_http["headers"] = {"Authorization": f"Bearer {tok_kaggle}"}
             servidores_mcp["kaggle"] = cfg_kg_http
+        tok_tavily = ""
+        if "tavily_mcp" in conectores:
+            try:
+                from . import tavily_integracion
+
+                tok_tavily = tavily_integracion.obtener_credencial_tavily()["api_key"]
+            except Exception:
+                tok_tavily = ""
+            cfg_tv_http: dict = {"type": "http", "url": URL_TAVILY_MCP}
+            if tok_tavily:
+                cfg_tv_http["headers"] = {"Authorization": f"Bearer {tok_tavily}"}
+            else:
+                cfg_tv_http["headers"] = {"X-Tavily-Access-Mode": "keyless"}
+            servidores_mcp["tavily"] = cfg_tv_http
         if "zread" in conectores:
             servidores_mcp["zread"] = {"type": "http", "url": URL_ZREAD_MCP}
         if "context7" in conectores:
             servidores_mcp["context7"] = {"command": "npx", "args": ["-y", "@upstash/context7-mcp"]}
         if "markitdown-mcp" in conectores:
             servidores_mcp["markitdown-mcp"] = {"command": "markitdown-mcp", "args": []}
+        if "or27-public-finance" in conectores:
+            servidores_mcp["or27-public-finance"] = {
+                "command": sys.executable,
+                "args": ["-X", "utf8", "-B", "-m", "app.finanzas_publicas", "--mcp-stdio"],
+            }
+        if "or27-fred-macro" in conectores:
+            servidores_mcp["or27-fred-macro"] = {
+                "command": sys.executable,
+                "args": ["-X", "utf8", "-B", "-m", "app.fred_integracion", "--mcp-stdio"],
+            }
+        if "or27-tiingo-market" in conectores:
+            servidores_mcp["or27-tiingo-market"] = {
+                "command": sys.executable,
+                "args": ["-X", "utf8", "-B", "-m", "app.tiingo_integracion", "--mcp-stdio"],
+            }
+        if "or27-osv-sca" in conectores:
+            servidores_mcp["or27-osv-sca"] = {
+                "command": sys.executable,
+                "args": ["-X", "utf8", "-B", "-m", "app.osv_sca", "--mcp-stdio"],
+            }
+        if "or27-wolfram-oracle" in conectores:
+            servidores_mcp["or27-wolfram-oracle"] = {
+                "command": sys.executable,
+                "args": ["-X", "utf8", "-B", "-m", "app.wolfram_integracion", "--mcp-stdio"],
+            }
+        if "or27-nvidia-nim" in conectores:
+            servidores_mcp["or27-nvidia-nim"] = {
+                "command": sys.executable,
+                "args": ["-X", "utf8", "-B", "-m", "app.nvidia_nim_integracion", "--mcp-stdio"],
+            }
 
         if cli_norm in ("claude", "qwen"):
             arch = base / "mcp_p1.json"
@@ -157,6 +252,24 @@ def generar_config_perfil_cli(
                 if tok_kaggle:
                     lineas.append('bearer_token_env_var = "KAGGLE_API_TOKEN"')
                     env_codex["KAGGLE_API_TOKEN"] = tok_kaggle
+            if "tavily" in servidores_mcp:
+                lineas.append(f'\n[mcp_servers.tavily]\nurl = "{URL_TAVILY_MCP}"')
+                if tok_tavily:
+                    lineas.append('bearer_token_env_var = "TAVILY_API_KEY"')
+                    env_codex["TAVILY_API_KEY"] = tok_tavily
+            for srv_local, mod_py in (
+                ("or27-public-finance", "app.finanzas_publicas"),
+                ("or27-fred-macro", "app.fred_integracion"),
+                ("or27-tiingo-market", "app.tiingo_integracion"),
+                ("or27-osv-sca", "app.osv_sca"),
+                ("or27-wolfram-oracle", "app.wolfram_integracion"),
+                ("or27-nvidia-nim", "app.nvidia_nim_integracion"),
+            ):
+                if srv_local in servidores_mcp:
+                    py_esc = sys.executable.replace("\\", "\\\\")
+                    lineas.append(
+                        f'\n[mcp_servers.{srv_local}]\ncommand = "{py_esc}"\nargs = ["-X", "utf8", "-B", "-m", "{mod_py}", "--mcp-stdio"]'
+                    )
             arch.write_text("\n".join(lineas) + "\n", encoding="utf-8")
             return {"cli": cli_norm, "perfil": "P1", "intencion": ruta_esp["intencion"], "conectores_montados": conectores, "archivos_generados": [str(arch)], "flags_extra": ["-c", f"config_file={arch}"], "env_extra": env_codex}
 
@@ -177,6 +290,26 @@ def generar_config_perfil_cli(
                 if tok_kaggle:
                     cfg_oc_kg["headers"] = {"Authorization": f"Bearer {tok_kaggle}"}
                 mcp_oc["kaggle"] = cfg_oc_kg
+            if "tavily" in servidores_mcp:
+                cfg_oc_tv: dict = {"type": "remote", "url": URL_TAVILY_MCP}
+                if tok_tavily:
+                    cfg_oc_tv["headers"] = {"Authorization": f"Bearer {tok_tavily}"}
+                else:
+                    cfg_oc_tv["headers"] = {"X-Tavily-Access-Mode": "keyless"}
+                mcp_oc["tavily"] = cfg_oc_tv
+            for srv_local, mod_py in (
+                ("or27-public-finance", "app.finanzas_publicas"),
+                ("or27-fred-macro", "app.fred_integracion"),
+                ("or27-tiingo-market", "app.tiingo_integracion"),
+                ("or27-osv-sca", "app.osv_sca"),
+                ("or27-wolfram-oracle", "app.wolfram_integracion"),
+                ("or27-nvidia-nim", "app.nvidia_nim_integracion"),
+            ):
+                if srv_local in servidores_mcp:
+                    mcp_oc[srv_local] = {
+                        "type": "local",
+                        "command": [sys.executable, "-X", "utf8", "-B", "-m", mod_py, "--mcp-stdio"],
+                    }
             cfg_oc = {
                 "permission": {"*": "deny", "webfetch": "allow", "mcp": "allow"},
                 "mcp": mcp_oc,
@@ -230,16 +363,82 @@ def generar_config_perfil_cli(
             "or27-gcp-mcp-toolbox": {"command": "toolbox", "args": ["--tools-file", str(ruta_yaml), "--stdio"]},
             "terraform-registry": {"command": "npx", "args": ["-y", "@hashicorp/terraform-mcp-server"]},
             "github-readonly": {"command": "github-mcp-server", "args": ["stdio", "--read-only"]},
+            "or27-osv-sca": {
+                "command": sys.executable,
+                "args": ["-X", "utf8", "-B", "-m", "app.osv_sca", "--mcp-stdio"],
+            },
         }
+        try:
+            from . import neon_integracion
+
+            cred_n = neon_integracion.obtener_credencial_neon()
+            servidores_p3["neon-mcp"] = {
+                "type": "http",
+                "url": URL_NEON_MCP,
+                "headers": {"Authorization": f"Bearer {cred_n['api_key']}"},
+            }
+        except Exception:
+            servidores_p3["neon-mcp"] = {"type": "http", "url": URL_NEON_MCP}
+        try:
+            from . import upstash_integracion
+
+            cred_u = upstash_integracion.obtener_credencial_upstash()
+            servidores_p3["upstash-mcp"] = {
+                "type": "http",
+                "url": URL_UPSTASH_MCP,
+                "headers": {"Authorization": f"Bearer {cred_u['email']}:{cred_u['api_key']}"},
+            }
+        except Exception:
+            servidores_p3["upstash-mcp"] = {"type": "http", "url": URL_UPSTASH_MCP}
         arch = base / "mcp_p3_gcp.json"
         arch.write_text(json.dumps({"mcpServers": servidores_p3}, indent=2), encoding="utf-8")
+        if cli_norm == "claude":
+            flags_p3 = ["--strict-mcp-config", "--mcp-config", str(arch)]
+            env_p3: dict[str, str] = {}
+        elif cli_norm == "qwen":
+            flags_p3 = ["--mcp-config", str(arch), "--allowed-mcp-server-names", ",".join(sorted(servidores_p3))]
+            env_p3 = {}
+        elif cli_norm == "codex":
+            arch_toml = base / "p3_gcp.config.toml"
+            py_esc = sys.executable.replace("\\", "\\\\")
+            lineas_p3 = [
+                "mcp_lazy_stdio_startup = true",
+                'sandbox_mode = "read-only"',
+                f'\n[mcp_servers.google-developer-knowledge]\nurl = "{URL_GOOGLE_DEV_KNOWLEDGE_MCP}"',
+                f'\n[mcp_servers.or27-osv-sca]\ncommand = "{py_esc}"\nargs = ["-X", "utf8", "-B", "-m", "app.osv_sca", "--mcp-stdio"]',
+            ]
+            arch_toml.write_text("\n".join(lineas_p3) + "\n", encoding="utf-8")
+            flags_p3 = ["-c", f"config_file={arch_toml}"]
+            env_p3 = {}
+        elif cli_norm == "opencode":
+            mcp_oc_p3 = {
+                "google-developer-knowledge": {"type": "remote", "url": URL_GOOGLE_DEV_KNOWLEDGE_MCP},
+                "or27-osv-sca": {
+                    "type": "local",
+                    "command": [sys.executable, "-X", "utf8", "-B", "-m", "app.osv_sca", "--mcp-stdio"],
+                },
+            }
+            if "headers" in servidores_p3.get("neon-mcp", {}):
+                mcp_oc_p3["neon-mcp"] = {"type": "remote", "url": URL_NEON_MCP, "headers": servidores_p3["neon-mcp"]["headers"]}
+            if "headers" in servidores_p3.get("upstash-mcp", {}):
+                mcp_oc_p3["upstash-mcp"] = {"type": "remote", "url": URL_UPSTASH_MCP, "headers": servidores_p3["upstash-mcp"]["headers"]}
+            flags_p3 = []
+            env_p3 = {
+                "OPENCODE_CONFIG_CONTENT": json.dumps(
+                    {"permission": {"*": "deny", "mcp": "allow"}, "mcp": mcp_oc_p3},
+                    separators=(",", ":"),
+                )
+            }
+        else:
+            flags_p3 = []
+            env_p3 = {}
         return {
             "cli": cli_norm,
             "perfil": "P3",
             "conectores_montados": list(servidores_p3),
             "archivos_generados": [str(arch)],
-            "flags_extra": ["--strict-mcp-config", "--mcp-config", str(arch)] if cli_norm == "claude" else ["--mcp-config", str(arch)],
-            "env_extra": {},
+            "flags_extra": flags_p3,
+            "env_extra": env_p3,
         }
 
     return {"cli": cli_norm, "perfil": p, "conectores_montados": [], "archivos_generados": [], "flags_extra": [], "env_extra": {}}

@@ -1,5 +1,6 @@
 """Compuertas deterministas G0 (pre-LLM), G1 (post-plan + privilegio mínimo) y G2 (evidencia y veto mecánico)."""
 from dataclasses import dataclass
+import os
 import re
 
 from . import artefactos
@@ -14,6 +15,8 @@ RUNTIMES_VALIDOS = frozenset({
     "colab_gpu",
     "kaggle_gpu",
     "kaggle_tpu",
+    "modal_gpu",
+    "e2b_sandbox",
 })
 
 # Catálogo cerrado de comandos: el modelo elige un comando_id, jamás inyecta shell arbitrario libre
@@ -35,6 +38,19 @@ PATRONES_SECRETOS = (
     ("openai_key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{24,}\b")),
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("kaggle_token", re.compile(r"\bKGAT_[0-9a-fA-F]{24,64}\b")),
+    ("modal_token", re.compile(r"\ba[ks]-[A-Za-z0-9]{20,32}\b")),
+    ("neon_api_key", re.compile(r"\bnapi_[A-Za-z0-9]{32,120}\b")),
+    ("deepgram_api_key", re.compile(r"(?i)(?:\bdg_[A-Za-z0-9_-]{24,80}\b|\b(?:DEEPGRAM_API_KEY|OR27_DEEPGRAM_API_KEY)\s*[:=]\s*['\"]?[0-9a-fA-F]{32,64}['\"]?|\bAuthorization\s*[:=]\s*['\"]?Token\s+[0-9a-fA-F]{32,64}['\"]?)")),
+    ("wolfram_appid", re.compile(r"(?i)(?:\b(?:WOLFRAM_APP_ID|WOLFRAM_ALPHA_APPID|OR27_WOLFRAM_APP_ID)\s*[:=]\s*['\"]?[A-Z0-9]{6,16}(?:-[A-Z0-9]{6,16})?['\"]?|[?&]appid=[A-Z0-9]{6,16}(?:-[A-Z0-9]{6,16})?\b)")),
+    ("groq_api_key", re.compile(r"\bgsk_[A-Za-z0-9]{40,80}\b")),
+    ("cerebras_api_key", re.compile(r"\bcsk-[A-Za-z0-9]{36,80}\b")),
+    ("tavily_api_key", re.compile(r"\btvly-[A-Za-z0-9_-]{24,120}\b")),
+    ("cohere_api_key", re.compile(r"(?i)\b(?:COHERE_API_KEY|CO_API_KEY|OR27_COHERE_API_KEY)\s*[:=]\s*['\"]?[A-Za-z0-9_-]{32,128}['\"]?")),
+    ("fred_api_key", re.compile(r"(?i)(?:\b(?:FRED_API_KEY|OR27_FRED_API_KEY)\s*[:=]\s*['\"]?[0-9a-fA-F]{32}['\"]?|[?&]api_key=[0-9a-fA-F]{32}\b)")),
+    ("tiingo_api_token", re.compile(r"(?i)(?:\b(?:TIINGO_API_KEY|TIINGO_TOKEN|OR27_TIINGO_TOKEN)\s*[:=]\s*['\"]?[0-9a-fA-F]{40}['\"]?|[?&]token=[0-9a-fA-F]{40}\b)")),
+    ("nvidia_nim_api_key", re.compile(r"\bnvapi-[A-Za-z0-9_-]{32,128}\b")),
+    ("e2b_api_key", re.compile(r"\be2b_[0-9a-fA-F]{32,64}\b")),
+    ("neon_postgres_dsn", re.compile(r"\bpostgres(?:ql)?(?:\+[A-Za-z0-9_]+)?://[^\s'\"@]+:[^\s'\"@]+@[A-Za-z0-9.-]*\.neon\.tech[^\s'\"]*")),
 )
 
 PATRONES_PII = (
@@ -177,6 +193,24 @@ def evaluar_g0(solicitud: str, adjuntos: list[dict] | None = None) -> dict:
         )
 
     contiene_sensibles = bool(pii_detectada or secretos_detectados or any(s.startswith("adjunto_sensible:") for s in senales))
+    if not contiene_sensibles and (os.getenv("OR27_G0_PROMPT_GUARD_L2") or "").strip() in ("1", "true", "True"):
+        try:
+            from . import seguridad_llm
+
+            esc_l2 = seguridad_llm.escanear_inyeccion_con_prompt_guard_l2(texto)
+            if esc_l2.get("bloqueado"):
+                senales.append("prompt_injection_l2_groq")
+                if (os.getenv("OR27_G0_BLOQUEAR_INYECCION_L2") or "").strip() in ("1", "true", "True"):
+                    errores.append(
+                        error_estructurado(
+                            "PROMPT_INJECTION_L2_DETECTED",
+                            "solicitud",
+                            "instrucción benigna sin jailbreak ni prompt injection",
+                            round(float(esc_l2.get("max_probabilidad_malicioso") or 0.0), 4),
+                        )
+                    )
+        except Exception:
+            pass
     return {
         "permitido": len(errores) == 0,
         "estado": "OK" if not errores else "RECHAZADO_G0",
@@ -192,7 +226,14 @@ def asignar_privilegios_minimos(solicitud: str, rutas_adjuntas: list[str] | None
     texto = (solicitud or "").casefold()
     extensiones = {("." + r.rsplit(".", 1)[-1].casefold()) for r in (rutas_adjuntas or []) if "." in r}
 
-    pide_gpu = bool(re.search(r"\b(?:gpu|cuda|pytorch|entrenar modelo|fine-?tuning|l4|a100|t4x2|tpu\s*v5e|kaggle\s*(?:gpu|tpu|kernel)|colab|tensor)\b", texto))
+    pide_gpu = bool(
+        re.search(
+            r"\b(?:gpu|cuda|pytorch|entrenar modelo|fine-?tuning|l4|a10g|l40s|a100|h100|h200|b200|t4x2|tpu\s*v5e|"
+            r"kaggle\s*(?:gpu|tpu|kernel)|modal(?:\s*gpu)?|colab|tensor)\b",
+            texto,
+        )
+    )
+    pide_e2b = bool(re.search(r"\b(?:e2b|firecracker|microvm)\b", texto))
     pide_node = bool(re.search(r"\b(?:node\.?js|typescript|javascript|npm|tsx|react|vite)\b", texto)) or bool(
         extensiones & {".js", ".mjs", ".ts", ".tsx", ".jsx"}
     )
@@ -208,10 +249,12 @@ def asignar_privilegios_minimos(solicitud: str, rutas_adjuntas: list[str] | None
         runtimes.append("sql")
     if pide_media:
         runtimes.append("shell")
+    if pide_e2b and not contiene_sensibles:
+        runtimes.append("e2b_sandbox")
     if pide_gpu:
         runtimes.extend(["cloud_run_l4", "colab_gpu"])
         if not contiene_sensibles:
-            runtimes.extend(["kaggle_gpu", "kaggle_tpu"])
+            runtimes.extend(["modal_gpu", "kaggle_gpu", "kaggle_tpu"])
 
     comandos = [cid for cid, meta in CATALOGO_COMANDOS.items() if meta["runtime"] in runtimes or (pide_gpu and meta["runtime"] == "python")]
     return PoliticaPrivilegios(

@@ -25,11 +25,15 @@ def ruta_spool() -> Path:
 
 
 class PoolCloudSQL:
-    """Pool ligero y thread-safe sobre Cloud SQL Python Connector (IAM Auth) o DSN directo."""
+    """Pool ligero y thread-safe sobre Cloud SQL Python Connector (IAM Auth) o DSN directo con tope activo."""
 
-    def __init__(self, max_size: int = 6):
-        self.max_size = max_size
-        self._libres = LifoQueue(maxsize=max_size)
+    def __init__(self, max_size: int | None = None, max_active: int | None = None):
+        tam = max(1, int(max_size if max_size is not None else (os.getenv("OR27_PG_POOL_SIZE") or "6")))
+        tope = max(tam, int(max_active if max_active is not None else (os.getenv("OR27_PG_MAX_ACTIVE") or str(tam * 2))))
+        self.max_size = tam
+        self.max_active = tope
+        self._semaforo = threading.BoundedSemaphore(tope)
+        self._libres = LifoQueue(maxsize=tam)
         self._connector = None
         self._dsn = os.getenv("OR27_DB_DSN", "").strip()
         self._cfg = None if self._dsn else seguridad_gcp.cargar_config_gcp()
@@ -69,32 +73,44 @@ class PoolCloudSQL:
         return conn
 
     def obtener(self):
-        while True:
+        if not self._semaforo.acquire(timeout=30.0):
+            raise TimeoutError("Se alcanzó el límite de conexiones PostgreSQL activas (OR27_PG_MAX_ACTIVE).")
+        try:
+            while True:
+                try:
+                    conn = self._libres.get_nowait()
+                except Empty:
+                    return self._crear_conexion()
+                try:
+                    if not conn.closed:
+                        conn.execute("SELECT 1")
+                        conn.rollback()
+                        return conn
+                except Exception:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        except Exception:
+            self._semaforo.release()
+            raise
+
+    def devolver(self, conn) -> None:
+        try:
+            if conn is None or getattr(conn, "closed", True):
+                return
             try:
-                conn = self._libres.get_nowait()
-            except Empty:
-                return self._crear_conexion()
-            try:
-                if not conn.closed:
-                    conn.execute("SELECT 1")
-                    conn.rollback()
-                    return conn
+                conn.rollback()
+                self._libres.put_nowait(conn)
             except Exception:
                 try:
                     conn.close()
                 except Exception:
                     pass
-
-    def devolver(self, conn) -> None:
-        if conn is None or getattr(conn, "closed", True):
-            return
-        try:
-            conn.rollback()
-            self._libres.put_nowait(conn)
-        except Exception:
+        finally:
             try:
-                conn.close()
-            except Exception:
+                self._semaforo.release()
+            except ValueError:
                 pass
 
     def cerrar(self) -> None:
@@ -146,6 +162,7 @@ def conexion_pg():
             conn.close()
         except Exception:
             pass
+        pool.devolver(None)
         conn = None
         raise
     finally:

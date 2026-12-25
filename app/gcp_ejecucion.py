@@ -43,6 +43,24 @@ def kaggle_ejecucion_lista() -> bool:
         return False
 
 
+def modal_ejecucion_lista() -> bool:
+    try:
+        from . import modal_integracion
+
+        return bool(modal_integracion.estado_modal().get("listo"))
+    except Exception:
+        return False
+
+
+def e2b_ejecucion_lista() -> bool:
+    try:
+        from . import e2b_integracion
+
+        return bool(e2b_integracion.estado_e2b().get("listo"))
+    except Exception:
+        return False
+
+
 def gcp_runner_disponible() -> tuple[bool, seguridad_gcp.ConfiguracionGCP | None, str]:
     try:
         cfg = seguridad_gcp.cargar_config_gcp()
@@ -61,8 +79,12 @@ def disponible() -> dict:
         carriles = ["Cloud Run Jobs", "Vertex Sandbox"]
         if colab_configurado():
             carriles.append("Colab MCP GPU")
+        if modal_ejecucion_lista():
+            carriles.append("Modal Serverless GPU (<2s)")
         if kaggle_ejecucion_lista():
             carriles.append("Kaggle Batch GPU/TPU (30h/20h)")
+        if e2b_ejecucion_lista():
+            carriles.append("E2B Firecracker (<150ms) + Desktop GUI")
         return {
             "disponible": True,
             "motor": "GCP · " + " + ".join(carriles),
@@ -71,7 +93,9 @@ def disponible() -> dict:
             "region": cfg.region,
             "cloud_run_job": cfg.cloud_run_job,
             "colab_mcp": colab_configurado(),
+            "modal_gpu": modal_ejecucion_lista(),
             "kaggle_batch": kaggle_ejecucion_lista(),
+            "e2b_sandbox": e2b_ejecucion_lista(),
         }
     return {"disponible": False, "motor": "GCP Cloud Run", "detalle": detalle}
 
@@ -82,11 +106,32 @@ def seleccionar_carril(
     *,
     codigo_inline: str = "",
 ) -> str:
-    """Enrutador determinista entre los carriles de ejecución aislada de Google Cloud + Kaggle Batch Headless."""
+    """Enrutador determinista entre los carriles de ejecución aislada de Google Cloud + Modal Serverless GPU + Kaggle Batch."""
     spec = runtime_spec or {}
     rt = (spec.get("runtime") or "").casefold()
     gpu = (spec.get("gpu") or "").casefold()
     bloqueado_kaggle = bool(spec.get("contiene_sensibles") or spec.get("strict_region"))
+
+    if rt in ("e2b_sandbox", "e2b_firecracker"):
+        if not bloqueado_kaggle and e2b_ejecucion_lista():
+            return "e2b_sandbox"
+        return "cloud_run_job"
+
+    if rt in ("modal_gpu", "modal_sandbox") or gpu in (
+        "h100",
+        "h200",
+        "b200",
+        "l40s",
+        "a10g",
+        "a100-80gb",
+        "a100_80gb",
+        "modal_t4",
+        "modal_l4",
+        "modal_gpu",
+    ):
+        if not bloqueado_kaggle and modal_ejecucion_lista():
+            return "modal_gpu"
+        return "colab_mcp" if colab_configurado() else "cloud_run_job"
 
     if rt in ("kaggle_tpu",) or gpu in ("tpu_v5e", "tpuv5e8", "kaggle_tpu"):
         if not bloqueado_kaggle and kaggle_ejecucion_lista():
@@ -96,11 +141,16 @@ def seleccionar_carril(
     if rt in ("kaggle_gpu", "kaggle_kernel") or gpu in ("t4x2", "kaggle_t4", "kaggle_gpu", "kaggle"):
         if not bloqueado_kaggle and kaggle_ejecucion_lista():
             return "kaggle_gpu"
+        if not bloqueado_kaggle and modal_ejecucion_lista():
+            return "modal_gpu"
         return "colab_mcp" if colab_configurado() else "cloud_run_job"
 
-    if rt == "colab_gpu" or gpu in ("a100", "t4", "tpu", "colab"):
+    if rt == "colab_gpu" or gpu in ("a100", "l4", "t4", "tpu", "colab"):
         if colab_configurado():
             return "colab_mcp"
+        plazo_est = int(spec.get("timeout_s", 300) or 300)
+        if rt != "colab_gpu" and gpu in ("a100", "l4", "t4") and plazo_est <= 900 and not bloqueado_kaggle and modal_ejecucion_lista():
+            return "modal_gpu"
         if rt != "colab_gpu" and gpu in ("t4", "tpu") and not bloqueado_kaggle and kaggle_ejecucion_lista():
             return "kaggle_tpu" if gpu == "tpu" else "kaggle_gpu"
         return "cloud_run_job"
@@ -614,8 +664,36 @@ def ejecutar_colab_gpu(
 
 
 def ejecutar_programa(codigo: str, *, task_id: str = "", turno: int = 1, runtime_spec: dict | None = None) -> dict:
-    """Ejecuta un único programa Python usando el carril óptimo de GCP (Vertex Sandbox, Cloud Run, Colab o Kaggle Batch)."""
+    """Ejecuta un único programa Python usando el carril óptimo (Vertex Sandbox, Cloud Run, Colab, Modal GPU, Kaggle Batch o E2B Firecracker)."""
     carril = seleccionar_carril(runtime_spec, None, codigo_inline=codigo)
+    if carril == "e2b_sandbox":
+        from . import e2b_integracion
+
+        spec_e = runtime_spec or {}
+        return e2b_integracion.ejecutar_sandbox_e2b(
+            codigo,
+            lenguaje="python",
+            permitir_red=False,
+            timeout_s=int(spec_e.get("timeout_s", 120)),
+            task_id=task_id,
+            turno=turno,
+            contiene_sensibles=bool(spec_e.get("contiene_sensibles")),
+            strict_region=str(spec_e.get("strict_region") or ""),
+        )
+    if carril == "modal_gpu":
+        from . import modal_integracion
+
+        spec_m = runtime_spec or {}
+        return modal_integracion.ejecutar_sandbox_modal(
+            codigo,
+            gpu=str(spec_m.get("gpu") or "T4"),
+            paquetes_pip=spec_m.get("paquetes_pip") or (),
+            task_id=task_id,
+            turno=turno,
+            timeout_s=int(spec_m.get("timeout_s", 300)),
+            contiene_sensibles=bool(spec_m.get("contiene_sensibles")),
+            strict_region=str(spec_m.get("strict_region") or ""),
+        )
     if carril in ("kaggle_gpu", "kaggle_tpu"):
         from . import kaggle_integracion
 

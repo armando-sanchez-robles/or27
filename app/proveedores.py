@@ -61,13 +61,25 @@ def suscripcion_id_ruta(ruta) -> str:
 
 
 @contextmanager
-def contexto_llamada(*, task_id: str = "", turno: int = 1, etapa: str = "", permitir_cli_argv: bool = True):
+def contexto_llamada(
+    *,
+    task_id: str = "",
+    turno: int = 1,
+    etapa: str = "",
+    permitir_cli_argv: bool = True,
+    perfil_mcp: str = "P0",
+    solicitud: str = "",
+    contiene_sensibles: bool = False,
+):
     previo = getattr(_CONTEXTO_LLAMADA, "actual", None)
     _CONTEXTO_LLAMADA.actual = {
         "task_id": task_id,
         "turno": turno,
         "etapa": etapa,
         "permitir_cli_argv": permitir_cli_argv,
+        "perfil_mcp": (perfil_mcp or "P0").strip().upper(),
+        "solicitud": solicitud or "",
+        "contiene_sensibles": bool(contiene_sensibles),
     }
     try:
         yield _CONTEXTO_LLAMADA.actual
@@ -78,7 +90,41 @@ def contexto_llamada(*, task_id: str = "", turno: int = 1, etapa: str = "", perm
 def obtener_contexto_llamada() -> dict:
     return dict(
         getattr(_CONTEXTO_LLAMADA, "actual", None)
-        or {"task_id": "", "turno": 1, "etapa": "", "permitir_cli_argv": True}
+        or {
+            "task_id": "",
+            "turno": 1,
+            "etapa": "",
+            "permitir_cli_argv": True,
+            "perfil_mcp": "P0",
+            "solicitud": "",
+            "contiene_sensibles": False,
+        }
+    )
+
+
+def resolver_perfil_mcp_llamada(cli: str, carpeta_temporal: Path) -> dict:
+    """Resuelve la configuración efímera `P0/P1/P3` del contexto actual con confinamiento automático ante PII."""
+    ctx = obtener_contexto_llamada()
+    perfil = str(ctx.get("perfil_mcp") or "P0").strip().upper()
+    if perfil not in ("P1", "P3"):
+        return {"cli": cli, "perfil": "P0", "conectores_montados": [], "flags_extra": [], "env_extra": {}}
+    if perfil == "P1" and bool(ctx.get("contiene_sensibles")):
+        return {
+            "cli": cli,
+            "perfil": "P0",
+            "degradado_por_pii": True,
+            "conectores_montados": [],
+            "flags_extra": [],
+            "env_extra": {},
+        }
+    from . import perfiles_mcp
+
+    return perfiles_mcp.generar_config_perfil_cli(
+        cli,
+        perfil,
+        Path(carpeta_temporal) / "mcp_perfil",
+        solicitud=str(ctx.get("solicitud") or ""),
+        contiene_sensibles=bool(ctx.get("contiene_sensibles")),
     )
 
 
@@ -463,25 +509,43 @@ for key in ("claude", "qwen", "agy", "vibe", *PUENTES):
         RUTAS[ruta.clave] = ruta
 
 
-def preparar(ruta, prompt, schema, tmp, timeout):
+def preparar(ruta, prompt, schema, tmp, timeout, *, cfg_mcp: dict | None = None):
     args = list(ruta.binario)
     formato = json.dumps(schema, separators=(",", ":"))
+    perfil_mcp = (cfg_mcp or {}).get("perfil", "P0")
+    flags_mcp = list((cfg_mcp or {}).get("flags_extra") or [])
     if ruta.cli == "claude":
         esfuerzo_claude = "high" if ruta.complejo else "low"
-        args += ["-p", "--model", ruta.modelo, "--effort", esfuerzo_claude, "--safe-mode", "--tools", "",
-                 "--strict-mcp-config", "--no-session-persistence",
-                 "--exclude-dynamic-system-prompt-sections", "--output-format", "json",
-                 "--json-schema", formato, "--permission-prompts", "none"]
+        if perfil_mcp in ("P1", "P3") and flags_mcp:
+            flags_sin_dup = [f for f in flags_mcp if f != "--strict-mcp-config"]
+            args += ["-p", "--model", ruta.modelo, "--effort", esfuerzo_claude, "--safe-mode",
+                     "--disallowedTools", "Bash,Edit,Write,NotebookEdit",
+                     "--strict-mcp-config", *flags_sin_dup, "--no-session-persistence",
+                     "--exclude-dynamic-system-prompt-sections", "--output-format", "json",
+                     "--json-schema", formato, "--permission-prompts", "none"]
+        else:
+            args += ["-p", "--model", ruta.modelo, "--effort", esfuerzo_claude, "--safe-mode", "--tools", "",
+                     "--strict-mcp-config", "--no-session-persistence",
+                     "--exclude-dynamic-system-prompt-sections", "--output-format", "json",
+                     "--json-schema", formato, "--permission-prompts", "none"]
     elif ruta.cli == "qwen":
         path = tmp / "schema.json"
         path.write_text(formato, encoding="utf-8")
-        # --approval-mode plan + --core-tools structured_output evita el error rc=55 (FatalBudgetExceededError) en qwen4-max / qwen3.8-max
-        args += ["-m", ruta.modelo, "--safe-mode", "--approval-mode", "plan",
-                 "--core-tools", "structured_output",
-                 "--chat-recording=false", "--max-tool-calls", "0", "--max-session-turns", "2",
-                 "--max-wall-time", str(timeout), "--output-format", "json",
-                 "--json-schema", "@" + str(path), "--system-prompt",
-                 "Return structured data using structured_output only. You do not perform any external actions."]
+        if perfil_mcp in ("P1", "P3") and flags_mcp:
+            args += ["-m", ruta.modelo, "--safe-mode", "--approval-mode", "plan",
+                     *flags_mcp,
+                     "--chat-recording=false", "--max-tool-calls", "6", "--max-session-turns", "6",
+                     "--max-wall-time", str(timeout), "--output-format", "json",
+                     "--json-schema", "@" + str(path), "--system-prompt",
+                     "Use only allowed read-only MCP tools when required, then return structured data using structured_output."]
+        else:
+            # --approval-mode plan + --core-tools structured_output evita el error rc=55 (FatalBudgetExceededError) en qwen4-max / qwen3.8-max
+            args += ["-m", ruta.modelo, "--safe-mode", "--approval-mode", "plan",
+                     "--core-tools", "structured_output",
+                     "--chat-recording=false", "--max-tool-calls", "0", "--max-session-turns", "2",
+                     "--max-wall-time", str(timeout), "--output-format", "json",
+                     "--json-schema", "@" + str(path), "--system-prompt",
+                     "Return structured data using structured_output only. You do not perform any external actions."]
         respaldo_qwen = _FALLBACK_QWEN.get(ruta.modelo)
         if respaldo_qwen:
             args += ["--fallback-model", respaldo_qwen]
@@ -498,9 +562,14 @@ def preparar(ruta, prompt, schema, tmp, timeout):
         export_dir = tmp / "vibe_export"
         export_dir.mkdir(parents=True, exist_ok=True)
         pensamiento_vibe = "high" if ruta.complejo else "low"
-        args += ["--model", ruta.modelo, "--thinking", pensamiento_vibe, "--disabled-tools", "*",
-                 "--approval-policy", "ask", "--max-turns", "1", "--time-limit", str(timeout),
-                 "--output", "json", "--output-dir", str(export_dir), "-p"]
+        if perfil_mcp in ("P1", "P3") and flags_mcp:
+            args += ["--model", ruta.modelo, "--thinking", pensamiento_vibe, *flags_mcp,
+                     "--approval-policy", "ask", "--max-turns", "4", "--time-limit", str(timeout),
+                     "--output", "json", "--output-dir", str(export_dir), "-p"]
+        else:
+            args += ["--model", ruta.modelo, "--thinking", pensamiento_vibe, "--disabled-tools", "*",
+                     "--approval-policy", "ask", "--max-turns", "1", "--time-limit", str(timeout),
+                     "--output", "json", "--output-dir", str(export_dir), "-p"]
         prompt += "\nDevuelve solo un objeto JSON válido, sin bloques Markdown. Esquema JSON obligatorio:\n" + formato
     else:
         raise Fallo("perfil", "No hay adaptador para este perfil.")
@@ -526,7 +595,7 @@ def diagnostico(mensaje):
     return Fallo("proveedor", "El CLI no devolvió un resultado satisfactorio.")
 
 
-def leer(ruta, stdout, *, export_dir: Path | None = None):
+def leer(ruta, stdout, *, export_dir: Path | None = None, permitir_herramientas: bool = False):
     """Devuelve solo la salida terminal. Nunca recuperar un objeto anidado de una respuesta rota."""
     try:
         if ruta.cli == "agy":
@@ -540,9 +609,9 @@ def leer(ruta, stdout, *, export_dir: Path | None = None):
             real, costo = ruta.modelo, None
         elif ruta.cli == "vibe":
             mensajes = json.loads(stdout)
-            if any(m.get("tool_calls") for m in mensajes):
+            if not permitir_herramientas and any(m.get("tool_calls") for m in mensajes):
                 raise Fallo("herramientas", "La respuesta contiene una llamada de herramienta inesperada.")
-            texto = [m["content"] for m in mensajes if m.get("role") == "assistant"][-1]
+            texto = [m["content"] for m in mensajes if m.get("role") == "assistant" and m.get("content")][-1]
             if isinstance(texto, list):
                 texto = "".join(x["text"] for x in texto if x.get("type") == "text")
             texto_limpio = str(texto).strip()
@@ -616,17 +685,28 @@ def invocar(ruta, prompt, esquema):
     limite = ruta.plazo(tiempos[ruta.cli])
     with tempfile.TemporaryDirectory(prefix="or27-", ignore_cleanup_errors=True) as tmp:
         tmp_path = Path(tmp)
-        args, datos = preparar(ruta, prompt, esquema, tmp_path, limite)
+        cfg_mcp = (
+            resolver_perfil_mcp_llamada(ruta.cli, tmp_path)
+            if ruta.cli in ("claude", "qwen", "vibe")
+            else {"perfil": "P0", "conectores_montados": [], "flags_extra": [], "env_extra": {}}
+        )
+        _ULTIMA_LLAMADA.meta["accepted_params"]["perfil_mcp"] = cfg_mcp.get("perfil", "P0")
+        if cfg_mcp.get("conectores_montados"):
+            _ULTIMA_LLAMADA.meta["accepted_params"]["mcp_conectores"] = list(cfg_mcp["conectores_montados"])
+        args, datos = preparar(ruta, prompt, esquema, tmp_path, limite, cfg_mcp=cfg_mcp)
         env = entorno_modelo(config_dir=tmp_path / "azure-sin-sesion")
+        if cfg_mcp.get("env_extra"):
+            env.update(cfg_mcp["env_extra"])
         if ruta.cli == "vibe":
             # Elimina la lectura lenta (~4.5s) del Windows Keyring cuando la llave está en Secret Manager en memoria
             llave_vibe = _obtener_secreto_opcional_en_cache("or27-mistral-vibe-key")
             if llave_vibe:
                 env["MISTRAL_API_KEY"] = llave_vibe
-                vibe_home = tmp_path / "vibe_home"
-                vibe_home.mkdir(parents=True, exist_ok=True)
-                (vibe_home / "config.toml").write_text('enabled_tools = []\nauto_approve = false\n', encoding="utf-8")
-                env["VIBE_HOME"] = str(vibe_home)
+                if "VIBE_HOME" not in env:
+                    vibe_home = tmp_path / "vibe_home"
+                    vibe_home.mkdir(parents=True, exist_ok=True)
+                    (vibe_home / "config.toml").write_text('enabled_tools = []\nauto_approve = false\n', encoding="utf-8")
+                    env["VIBE_HOME"] = str(vibe_home)
         try:
             result = ejecutar_proceso_cli(
                 subprocess,
@@ -660,7 +740,12 @@ def invocar(ruta, prompt, esquema):
         if result.returncode:
             raise diagnostico((result.stderr + result.stdout).decode("utf-8", "replace"))
         try:
-            return leer(ruta, result.stdout.decode("utf-8-sig"), export_dir=tmp_path / "vibe_export")
+            return leer(
+                ruta,
+                result.stdout.decode("utf-8-sig"),
+                export_dir=tmp_path / "vibe_export",
+                permitir_herramientas=cfg_mcp.get("perfil") in ("P1", "P3"),
+            )
         except UnicodeError as exc:
             raise Fallo("formato", "El resultado no es UTF-8 válido.") from exc
 
@@ -710,17 +795,27 @@ SKILLS_CROSS_AGENT_ESPERADOS = ("or27-contracts", "sec-review", "or27-3d-web", "
 CLIS_CODIGO_CROSS_SKILL = ("claude", "codex", "kimi", "qwen", "opencode", "grok", "vibe")
 
 
-def validar_repositorio_skills_unificado(raiz: Path | None = None) -> dict:
-    """Valida que `.agents/skills/*/SKILL.md` cumpla frontmatter YAML, presupuesto de contexto y cero secretos."""
+def validar_repositorio_skills_unificado(raiz: Path | None = None, *, incluir_todos: bool = False) -> dict:
+    """Valida que todos los `.agents/skills/*/SKILL.md` cumplan frontmatter YAML, presupuesto <= 8 KiB y cero secretos."""
     base = (Path(raiz) if raiz is not None else Path(__file__).resolve().parent.parent) / ".agents" / "skills"
-    validados: list[dict] = []
+    validados_nucleo: list[dict] = []
+    todos_los_skills: list[dict] = []
     errores: list[str] = []
-    patron_secreto = re.compile(r"(?:sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|xai-[A-Za-z0-9_-]{20,})")
+    patron_secreto = re.compile(
+        r"(?:sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|xai-[A-Za-z0-9_-]{20,}|"
+        r"KGAT_[0-9a-fA-F]{24,64}|ak-[A-Za-z0-9]{20,32}|as-[A-Za-z0-9]{20,32}|"
+        r"napi_[A-Za-z0-9]{32,120}|gsk_[A-Za-z0-9]{40,80}|csk-[A-Za-z0-9]{36,80}|"
+        r"tvly-[A-Za-z0-9_-]{24,120}|nvapi-[A-Za-z0-9_-]{32,128}|e2b_[0-9a-fA-F]{32,64})"
+    )
 
-    for slug in SKILLS_CROSS_AGENT_ESPERADOS:
+    existentes = sorted(p.name for p in base.iterdir() if p.is_dir()) if base.is_dir() else []
+    slugs_a_revisar = list(dict.fromkeys([*SKILLS_CROSS_AGENT_ESPERADOS, *existentes]))
+
+    for slug in slugs_a_revisar:
         archivo = base / slug / "SKILL.md"
         if not archivo.is_file():
-            errores.append(f"Falta SKILL.md obligatorio: {slug}")
+            if slug in SKILLS_CROSS_AGENT_ESPERADOS:
+                errores.append(f"Falta SKILL.md obligatorio: {slug}")
             continue
         texto = archivo.read_text(encoding="utf-8")
         if not texto.startswith("---\n") or "\n---\n" not in texto[4:]:
@@ -729,16 +824,22 @@ def validar_repositorio_skills_unificado(raiz: Path | None = None) -> dict:
         cabecera = texto[4:].split("\n---\n", 1)[0]
         if "name:" not in cabecera or "description:" not in cabecera:
             errores.append(f"Frontmatter sin name/description en {slug}/SKILL.md")
-        if len(texto.encode("utf-8")) > 8192:
-            errores.append(f"Skill {slug} excede el presupuesto Zero-Bloat de 8 KiB.")
+        tam_bytes = len(texto.encode("utf-8"))
+        if tam_bytes > 8192:
+            errores.append(f"Skill {slug} excede el presupuesto Zero-Bloat de 8 KiB ({tam_bytes} B).")
         if patron_secreto.search(texto):
             errores.append(f"Posible secreto detectado en {slug}/SKILL.md")
-        validados.append({"skill": slug, "bytes": len(texto.encode("utf-8")), "clis_compatibles": list(CLIS_CODIGO_CROSS_SKILL)})
+        meta_s = {"skill": slug, "bytes": tam_bytes, "clis_compatibles": list(CLIS_CODIGO_CROSS_SKILL)}
+        todos_los_skills.append(meta_s)
+        if slug in SKILLS_CROSS_AGENT_ESPERADOS:
+            validados_nucleo.append(meta_s)
 
     return {
         "valido": len(errores) == 0,
         "directorio": str(base),
         "clis_compatibles": list(CLIS_CODIGO_CROSS_SKILL),
-        "skills": validados,
+        "skills": todos_los_skills if incluir_todos else validados_nucleo,
+        "todos_los_skills": todos_los_skills,
+        "total_skills_ecosistema": len(todos_los_skills),
         "errores": errores,
     }

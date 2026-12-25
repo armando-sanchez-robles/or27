@@ -150,8 +150,19 @@ class Selector:
             inicio = time.monotonic()
             error = costo = None
             real = ""
-            digest = hashlib.sha256(estado.serializar(
-                {"prompt": prompt, "schema": schema, "perfil": ruta.clave}).encode("utf-8")).hexdigest()
+            flujo_t = self.tarea.get("flujo") or {}
+            contiene_sensibles = bool((flujo_t.get("g0") or {}).get("contiene_sensibles"))
+            perfil_raw = str(flujo_t.get("perfil_mcp") or "P0").strip().upper()
+            if rol == "revision" or (perfil_raw == "P1" and contiene_sensibles):
+                perfil_efectivo = "P0"
+            elif perfil_raw in ("P1", "P3"):
+                perfil_efectivo = perfil_raw
+            else:
+                perfil_efectivo = "P0"
+            material_digest = {"prompt": prompt, "schema": schema, "perfil": ruta.clave}
+            if perfil_efectivo != "P0":
+                material_digest["perfil_mcp"] = perfil_efectivo
+            digest = hashlib.sha256(estado.serializar(material_digest).encode("utf-8")).hexdigest()
             existente = estado.captura(self.tarea["id"], etapa, ruta.clave, digest)
             turno_act = estado.turno_actual(self.tarea)
             ev_inicio = eventos.BUS.emitir(
@@ -167,11 +178,15 @@ class Selector:
                     datos, real, costo = existente["datos"], existente["real"], existente["cost"]
                     manifiesto = existente.get("manifest") or {}
                 else:
+                    solicitud_ctx = str(flujo_t.get("actual") or self.tarea.get("request") or "")
                     with proveedores.contexto_llamada(
                         task_id=self.tarea["id"],
                         turno=turno_act,
                         etapa=etapa,
                         permitir_cli_argv=self.permitir_cli_argv,
+                        perfil_mcp=perfil_efectivo,
+                        solicitud=solicitud_ctx,
+                        contiene_sensibles=contiene_sensibles,
                     ):
                         proveedores.limpiar_metadatos_llamada()
                         datos, real, costo = proveedores.invocar(ruta, prompt, schema)

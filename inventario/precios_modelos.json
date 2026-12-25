@@ -1,6 +1,6 @@
 {
-  "version_catalogo": "2026.12.3",
-  "fecha_vigencia": "2026-12-23",
+  "version_catalogo": "2026.12.98",
+  "fecha_vigencia": "2026-12-24",
   "moneda": "USD",
   "tipo_cambio_referencial_mxn": 19.65,
   "fuente_oficial_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
@@ -16,7 +16,25 @@
     "https://platform.minimax.io/docs/pricing",
     "https://docs.x.ai/docs/models",
     "https://mistral.ai/pricing",
-    "https://www.kaggle.com/docs/api"
+    "https://www.kaggle.com/docs/api",
+    "https://osv.dev/docs/",
+    "https://www.sec.gov/search-filings/edgar-application-programming-interfaces",
+    "https://datahelpdesk.worldbank.org/knowledgebase/articles/889392",
+    "https://fiscaldata.treasury.gov/api-documentation/",
+    "https://frankfurter.dev/",
+    "https://modal.com/pricing",
+    "https://neon.com/pricing",
+    "https://upstash.com/pricing",
+    "https://deepgram.com/pricing",
+    "https://products.wolframalpha.com/llm-api/documentation",
+    "https://groq.com/pricing/",
+    "https://www.cerebras.ai/pricing",
+    "https://docs.tavily.com/documentation/api-credits",
+    "https://cohere.com/pricing",
+    "https://fred.stlouisfed.org/docs/api/fred/",
+    "https://www.tiingo.com/about/pricing",
+    "https://build.nvidia.com/",
+    "https://e2b.dev/pricing"
   ],
   "multiplicadores_region": {
     "global": 1.0,
@@ -66,7 +84,125 @@
     "kaggle_ai_models_diario_tope_preventivo_usd": 9.5,
     "kaggle_ai_models_mensual_usd": 100.0,
     "kaggle_ai_models_mensual_tope_preventivo_usd": 95.0,
+    "modal_starter_creditos_mensuales_usd": 30.0,
+    "modal_starter_tope_preventivo_usd": 28.0,
+    "deepgram_creditos_sin_caducidad_usd": 200.0,
+    "deepgram_tope_preventivo_usd": 190.0,
+    "e2b_hobby_creditos_unicos_usd": 100.0,
+    "e2b_hobby_tope_preventivo_usd": 90.0,
     "descuento_batch_api_ratio": 0.5
+  },
+  "cuotas_modal": {
+    "creditos_mensuales_usd": 30.0,
+    "tope_preventivo_usd": 28.0,
+    "t4_segundo_usd": 0.000164,
+    "l4_segundo_usd": 0.000222,
+    "a10g_segundo_usd": 0.000306,
+    "l40s_segundo_usd": 0.000542,
+    "a100_40gb_segundo_usd": 0.000583,
+    "a100_80gb_segundo_usd": 0.000694,
+    "h100_segundo_usd": 0.001097,
+    "h200_segundo_usd": 0.001261,
+    "b200_segundo_usd": 0.001736,
+    "vcpu_segundo_usd": 0.0000131,
+    "gib_segundo_usd": 0.00000222
+  },
+  "cuotas_neon": {
+    "plan_mensual_usd": 0.0,
+    "proyectos_free_max": 100,
+    "cu_horas_mes_free": 100.0,
+    "cu_horas_tope_preventivo": 85.0,
+    "ramas_por_proyecto_free": 10,
+    "ramas_activas_guarda_max": 8
+  },
+  "cuotas_upstash": {
+    "plan_mensual_usd": 0.0,
+    "sin_tarjeta_obligatorio": true,
+    "redis_comandos_mes_free": 500000,
+    "redis_comandos_tope_preventivo": 450000,
+    "qstash_mensajes_dia_free": 1000,
+    "qstash_mensajes_tope_preventivo": 900
+  },
+  "cuotas_deepgram": {
+    "creditos_sin_caducidad_usd": 200.0,
+    "tope_preventivo_usd": 190.0,
+    "sin_tarjeta_obligatorio": true,
+    "max_audio_bytes": 262144000,
+    "max_audio_segundos": 14400,
+    "nova_3_monolingue_minuto_usd": 0.0043,
+    "nova_3_multilingue_minuto_usd": 0.0052,
+    "diarizacion_addon_minuto_usd": 0.002,
+    "aura_2_tts_por_1k_chars_usd": 0.03,
+    "aura_1_tts_por_1k_chars_usd": 0.015
+  },
+  "cuotas_wolfram": {
+    "plan_mensual_usd": 0.0,
+    "licencia": "non_commercial_prototyping",
+    "llamadas_mes_free": 2000,
+    "llamadas_tope_preventivo": 1850
+  },
+  "cuotas_groq": {
+    "plan_mensual_usd": 0.0,
+    "sin_tarjeta_obligatorio": true,
+    "prompt_guard_req_dia_free": 14400,
+    "prompt_guard_req_dia_tope_preventivo": 12500,
+    "whisper_segundos_dia_free": 28800,
+    "whisper_segundos_dia_tope_preventivo": 25200,
+    "triaje_lpu_req_dia_free": 1000,
+    "triaje_lpu_req_dia_tope_preventivo": 900
+  },
+  "cuotas_cerebras": {
+    "plan_mensual_usd": 0.0,
+    "sin_tarjeta_obligatorio": true,
+    "tokens_dia_free": 1000000,
+    "tokens_dia_tope_preventivo": 900000,
+    "req_dia_free": 14400,
+    "req_dia_tope_preventivo": 12500
+  },
+  "cuotas_tavily": {
+    "plan_mensual_usd": 0.0,
+    "sin_tarjeta_obligatorio": true,
+    "creditos_mes_free": 1000,
+    "creditos_mes_tope_preventivo": 900
+  },
+  "cuotas_cohere": {
+    "plan_mensual_usd": 0.0,
+    "sin_tarjeta_obligatorio": true,
+    "llamadas_mes_free": 1000,
+    "llamadas_tope_preventivo": 900
+  },
+  "cuotas_fred": {
+    "plan_mensual_usd": 0.0,
+    "sin_tarjeta_obligatorio": true,
+    "max_rpm_cortesia": 90,
+    "llamadas_mes_free": 50000,
+    "llamadas_tope_preventivo": 45000
+  },
+  "cuotas_tiingo": {
+    "plan_mensual_usd": 0.0,
+    "sin_tarjeta_obligatorio": true,
+    "req_hora_free": 50,
+    "req_hora_tope_preventivo": 45,
+    "req_dia_free": 1000,
+    "req_dia_tope_preventivo": 900,
+    "simbolos_mes_free": 500,
+    "simbolos_mes_tope_preventivo": 450
+  },
+  "cuotas_nvidia_nim": {
+    "plan_mensual_usd": 0.0,
+    "sin_tarjeta_obligatorio": true,
+    "max_rpm_free": 40,
+    "max_rpm_cortesia": 36,
+    "llamadas_mes_free": 1000,
+    "llamadas_tope_preventivo": 900
+  },
+  "cuotas_e2b": {
+    "plan_mensual_usd": 0.0,
+    "sin_tarjeta_obligatorio": true,
+    "creditos_iniciales_hobby_usd": 100.0,
+    "tope_preventivo_usd": 90.0,
+    "firecracker_2vcpu_1gib_segundo_usd": 0.000037,
+    "desktop_gui_2vcpu_4gib_segundo_usd": 0.000074
   },
   "cuotas_kaggle": {
     "gpu_t4x2_horas_semana": 30.0,
@@ -85,6 +221,14 @@
     "vibe_api_key_mensual_max_api_eq_usd": 25.0,
     "mistral_ocr_por_1000_paginas_usd": 4.0,
     "mistral_ocr_tope_paginas_mes": 1000
+  },
+  "conectores_cero_cuenta_fase1": {
+    "google_osv_dev_sca_usd": 0.0,
+    "sec_edgar_xbrl_usd": 0.0,
+    "sec_edgar_max_rps": 8,
+    "world_bank_open_data_usd": 0.0,
+    "us_treasury_fiscal_data_usd": 0.0,
+    "ecb_frankfurter_fx_usd": 0.0
   },
   "rutas_facturadas_gcp_creditos": [
     "vertex",
@@ -220,6 +364,136 @@
       "cache_read_por_1m_usd": 0.07,
       "cache_write_por_1m_usd": 0.7,
       "reasoning_por_1m_usd": 2.1,
+      "imagen_por_unidad_usd": 0.0
+    },
+    "deepgram": {
+      "familia": "deepgram",
+      "tier_economico": "economico",
+      "umbral_contexto_largo_tokens": 200000,
+      "input_por_1m_usd": 0.0,
+      "input_largo_por_1m_usd": 0.0,
+      "output_por_1m_usd": 0.0,
+      "output_largo_por_1m_usd": 0.0,
+      "cache_read_por_1m_usd": 0.0,
+      "cache_write_por_1m_usd": 0.0,
+      "reasoning_por_1m_usd": 0.0,
+      "imagen_por_unidad_usd": 0.0
+    },
+    "wolfram": {
+      "familia": "wolfram",
+      "tier_economico": "economico",
+      "umbral_contexto_largo_tokens": 200000,
+      "input_por_1m_usd": 0.0,
+      "input_largo_por_1m_usd": 0.0,
+      "output_por_1m_usd": 0.0,
+      "output_largo_por_1m_usd": 0.0,
+      "cache_read_por_1m_usd": 0.0,
+      "cache_write_por_1m_usd": 0.0,
+      "reasoning_por_1m_usd": 0.0,
+      "imagen_por_unidad_usd": 0.0
+    },
+    "groq_lpu": {
+      "familia": "groq_lpu",
+      "tier_economico": "economico",
+      "umbral_contexto_largo_tokens": 200000,
+      "input_por_1m_usd": 0.0,
+      "input_largo_por_1m_usd": 0.0,
+      "output_por_1m_usd": 0.0,
+      "output_largo_por_1m_usd": 0.0,
+      "cache_read_por_1m_usd": 0.0,
+      "cache_write_por_1m_usd": 0.0,
+      "reasoning_por_1m_usd": 0.0,
+      "imagen_por_unidad_usd": 0.0
+    },
+    "cerebras_cs3": {
+      "familia": "cerebras_cs3",
+      "tier_economico": "economico",
+      "umbral_contexto_largo_tokens": 200000,
+      "input_por_1m_usd": 0.0,
+      "input_largo_por_1m_usd": 0.0,
+      "output_por_1m_usd": 0.0,
+      "output_largo_por_1m_usd": 0.0,
+      "cache_read_por_1m_usd": 0.0,
+      "cache_write_por_1m_usd": 0.0,
+      "reasoning_por_1m_usd": 0.0,
+      "imagen_por_unidad_usd": 0.0
+    },
+    "tavily": {
+      "familia": "tavily",
+      "tier_economico": "economico",
+      "umbral_contexto_largo_tokens": 200000,
+      "input_por_1m_usd": 0.0,
+      "input_largo_por_1m_usd": 0.0,
+      "output_por_1m_usd": 0.0,
+      "output_largo_por_1m_usd": 0.0,
+      "cache_read_por_1m_usd": 0.0,
+      "cache_write_por_1m_usd": 0.0,
+      "reasoning_por_1m_usd": 0.0,
+      "imagen_por_unidad_usd": 0.0
+    },
+    "cohere": {
+      "familia": "cohere",
+      "tier_economico": "economico",
+      "umbral_contexto_largo_tokens": 200000,
+      "input_por_1m_usd": 0.0,
+      "input_largo_por_1m_usd": 0.0,
+      "output_por_1m_usd": 0.0,
+      "output_largo_por_1m_usd": 0.0,
+      "cache_read_por_1m_usd": 0.0,
+      "cache_write_por_1m_usd": 0.0,
+      "reasoning_por_1m_usd": 0.0,
+      "imagen_por_unidad_usd": 0.0
+    },
+    "fred": {
+      "familia": "fred",
+      "tier_economico": "economico",
+      "umbral_contexto_largo_tokens": 200000,
+      "input_por_1m_usd": 0.0,
+      "input_largo_por_1m_usd": 0.0,
+      "output_por_1m_usd": 0.0,
+      "output_largo_por_1m_usd": 0.0,
+      "cache_read_por_1m_usd": 0.0,
+      "cache_write_por_1m_usd": 0.0,
+      "reasoning_por_1m_usd": 0.0,
+      "imagen_por_unidad_usd": 0.0
+    },
+    "tiingo": {
+      "familia": "tiingo",
+      "tier_economico": "economico",
+      "umbral_contexto_largo_tokens": 200000,
+      "input_por_1m_usd": 0.0,
+      "input_largo_por_1m_usd": 0.0,
+      "output_por_1m_usd": 0.0,
+      "output_largo_por_1m_usd": 0.0,
+      "cache_read_por_1m_usd": 0.0,
+      "cache_write_por_1m_usd": 0.0,
+      "reasoning_por_1m_usd": 0.0,
+      "imagen_por_unidad_usd": 0.0
+    },
+    "nvidia_nim": {
+      "familia": "nvidia_nim",
+      "tier_economico": "economico",
+      "umbral_contexto_largo_tokens": 200000,
+      "input_por_1m_usd": 0.0,
+      "input_largo_por_1m_usd": 0.0,
+      "output_por_1m_usd": 0.0,
+      "output_largo_por_1m_usd": 0.0,
+      "cache_read_por_1m_usd": 0.0,
+      "cache_write_por_1m_usd": 0.0,
+      "reasoning_por_1m_usd": 0.0,
+      "imagen_por_unidad_usd": 0.0
+    },
+    "e2b": {
+      "familia": "e2b",
+      "tier_economico": "economico",
+      "umbral_contexto_largo_tokens": 200000,
+      "input_por_1m_usd": 0.0,
+      "input_largo_por_1m_usd": 0.0,
+      "output_por_1m_usd": 0.0,
+      "output_largo_por_1m_usd": 0.0,
+      "cache_read_por_1m_usd": 0.0,
+      "cache_write_por_1m_usd": 0.0,
+      "reasoning_por_1m_usd": 0.0,
       "imagen_por_unidad_usd": 0.0
     }
   },

@@ -1,6 +1,7 @@
 """Límites multi-tenant (RPM/TPM/concurrencia), Exponential Backoff con Full Jitter (Retry-After) y Circuit Breakers compartidos."""
 from collections import deque
 import math
+import os
 import random
 import re
 import threading
@@ -80,6 +81,12 @@ class LimitadorCuotasTenant:
         rpm_max = max(1, int(rpm_limit))
         tpm_max = max(100, int(tpm_limit))
         tok_req = max(1, int(tokens_estimados))
+
+        if (os.getenv("OR27_DISTRIBUTED_RATELIMIT") or "").strip().casefold() == "upstash":
+            dist = self._verificar_upstash_distribuido(scope, rpm_max=rpm_max, tpm_max=tpm_max, tok_req=tok_req)
+            if dist is not None:
+                return dist
+
         ahora = float(self._clock())
 
         with self._lock:
@@ -140,6 +147,47 @@ class LimitadorCuotasTenant:
                 "motivo": "ok",
                 "headers": headers,
             }
+
+    def _verificar_upstash_distribuido(self, scope: str, *, rpm_max: int, tpm_max: int, tok_req: int) -> dict | None:
+        """Ventana distribuida multi-réplica vía Upstash Redis HTTPS (degrada limpio a memoria local si no está disponible)."""
+        try:
+            from . import upstash_integracion
+
+            if not upstash_integracion.upstash_disponible():
+                return None
+            minuto = int(time.time() // max(1, int(self._ventana_s)))
+            ttl = str(max(2, int(self._ventana_s) + 5))
+            scope_limpio = re.sub(r"[^A-Za-z0-9_:-]", "_", scope)[:64]
+            k_req = f"or27:rl:req:{scope_limpio}:{minuto}"
+            k_tok = f"or27:rl:tok:{scope_limpio}:{minuto}"
+            usadas_req = int(upstash_integracion.ejecutar_comando_redis(["INCR", k_req]).get("result") or 0)
+            if usadas_req == 1:
+                upstash_integracion.ejecutar_comando_redis(["EXPIRE", k_req, ttl])
+            usados_tok = int(upstash_integracion.ejecutar_comando_redis(["INCRBY", k_tok, str(tok_req)]).get("result") or 0)
+            if usados_tok <= tok_req:
+                upstash_integracion.ejecutar_comando_redis(["EXPIRE", k_tok, ttl])
+            retry_s = max(1, int(self._ventana_s - (time.time() % self._ventana_s)))
+            rem_req = max(0, rpm_max - usadas_req)
+            rem_tok = max(0, tpm_max - usados_tok)
+            headers = {
+                "X-RateLimit-Limit-Requests": str(rpm_max),
+                "X-RateLimit-Remaining-Requests": str(rem_req),
+                "X-RateLimit-Limit-Tokens": str(tpm_max),
+                "X-RateLimit-Remaining-Tokens": str(rem_tok),
+            }
+            if usadas_req > rpm_max or (usados_tok > tpm_max and usados_tok > tok_req):
+                with self._lock:
+                    self._rechazos_429 += 1
+                headers["Retry-After"] = str(retry_s)
+                motivo = (
+                    f"Rate limit distribuido RPM excedido para {scope} ({usadas_req}/{rpm_max} req/min)."
+                    if usadas_req > rpm_max
+                    else f"Cuota distribuida TPM excedida para {scope} ({usados_tok}/{tpm_max} tokens/min)."
+                )
+                return {"permitido": False, "scope": scope, "retry_after_s": retry_s, "motivo": motivo, "headers": headers}
+            return {"permitido": True, "scope": scope, "retry_after_s": 0, "motivo": "ok_upstash", "headers": headers}
+        except Exception:
+            return None
 
     def adquirir_concurrencia(self, scope_key: str) -> int:
         scope = (scope_key or "tenant:personal").strip()

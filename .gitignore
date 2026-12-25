@@ -5,3 +5,7 @@ tareas/
 evaluacion/resultados/
 respaldos/
 *.pyc
+.env
+.env.*
+.neon
+node_modules/

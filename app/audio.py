@@ -11,11 +11,20 @@ import threading
 
 MAX_BYTES = 50 * 1024 * 1024
 MAX_SEGUNDOS = 600
+MAX_BYTES_MASIVO = 250 * 1024 * 1024
+MAX_SEGUNDOS_MASIVO = 4 * 3600
 FRECUENCIA = 16000
 EXTENSIONES = {".wav", ".mp3", ".flac", ".ogg", ".opus", ".aac", ".m4a", ".webm"}
 FORMATOS = "wav,mp3,flac,ogg,aac,mov,matroska"
 OCULTO = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _TURNO = threading.BoundedSemaphore(1)
+
+
+def limite_bytes_audio() -> int:
+    """Devuelve 250 MiB cuando Deepgram Nova-3 está activo en DPAPI, o 50 MiB en modo local/GCP."""
+    from . import deepgram_integracion
+
+    return MAX_BYTES_MASIVO if deepgram_integracion.deepgram_disponible() else MAX_BYTES
 
 
 def _modelo():
@@ -44,12 +53,32 @@ def disponible():
     if faltan:
         return dict(disponible=False, motor="FFmpeg", transcripcion=False,
                     detalle="Falta instalar " + ", ".join(faltan) + ".")
+    from . import deepgram_integracion, groq_integracion, multimodal_gcp
+
+    dg_activo = deepgram_integracion.deepgram_disponible()
+    gq_activo = groq_integracion.groq_disponible()
     modelo = _modelo()
     if modelo:
-        return dict(disponible=True, motor=f"FFmpeg + faster-whisper {modelo[0]}",
+        extra_dg = " + Deepgram Nova-3 (hasta 250 MiB / 4 h con diarización)" if dg_activo else ""
+        return dict(disponible=True, motor=f"FFmpeg + faster-whisper {modelo[0]}{extra_dg}",
                     transcripcion=True,
-                    detalle="Análisis técnico y transcripción local. Hasta 10 minutos y 50 MiB.")
-    from . import multimodal_gcp
+                    detalle="Análisis técnico y transcripción local"
+                    + (" + carril masivo Deepgram Nova-3 / Aura-2." if dg_activo else ". Hasta 10 minutos y 50 MiB."))
+    if dg_activo:
+        extra_gq = " + Respaldo LPU Whisper v3 Turbo" if gq_activo else ""
+        return dict(
+            disponible=True,
+            motor=f"FFmpeg + Deepgram Nova-3 (Diarización) + Aura-2 TTS{extra_gq}",
+            transcripcion=True,
+            detalle="Análisis DSP, transcripción masiva diarizada Nova-3 (hasta 4 horas y 250 MiB) y voz Aura-2 (<300 ms).",
+        )
+    if gq_activo:
+        return dict(
+            disponible=True,
+            motor="FFmpeg + Groq LPU Whisper Large v3 Turbo",
+            transcripcion=True,
+            detalle="Análisis DSP y transcripción ultrarrápida >200x en Groq LPU ($0). Hasta 25 MiB.",
+        )
     ok_gcp, detalle_gcp = multimodal_gcp.gcp_multimodal_disponible()
     if ok_gcp:
         return dict(disponible=True, motor="FFmpeg + Vertex AI Gemini Audio",
@@ -139,31 +168,211 @@ def _transcribir(pcm, modelo, duracion):
                 transcripcion=" ".join(x["texto"] for x in segmentos))
 
 
-def analizar(entrada: Path, carpeta: Path):
-    """Analiza la primera pista. No envía el fichero, los metadatos o el texto fuera del equipo."""
+def _medir_streaming_masivo(entrada: Path, carpeta: Path, max_segundos: int) -> dict:
+    """Decodifica y mide audio masivo (hasta 4 horas / 250 MiB) en bloques de 10 s (<2 MiB RAM constante)."""
+    import numpy as np
+
+    opciones = ["-v", "error", "-max_alloc", "67108864", "-threads", "1",
+                "-protocol_whitelist", "file", "-format_whitelist", FORMATOS]
+    try:
+        salida = _llamar([shutil.which("ffprobe"), *opciones, "-select_streams", "a:0",
+                          "-show_entries", "stream=codec_name,sample_rate,channels",
+                          "-of", "json", "-i", str(entrada)], 30, carpeta)
+        info = json.loads(salida)["streams"][0]
+        frecuencia = int(info["sample_rate"])
+        canales = int(info["channels"])
+        if not 0 < frecuencia <= 384000 or not 0 < canales <= 8:
+            raise ValueError
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Se agotó el tiempo de lectura del audio.") from exc
+    except (IndexError, KeyError, OSError, TypeError, ValueError) as exc:
+        raise ValueError("Audio ilegible, dañado o sin una pista compatible. Prueba con WAV o MP3.") from exc
+
+    env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    cmd = [shutil.which("ffmpeg"), "-nostdin", "-xerror", *opciones,
+           "-i", str(entrada), "-map", "0:a:0", "-vn", "-sn", "-dn",
+           "-t", str(max_segundos + 1), "-ac", "1", "-ar", str(FRECUENCIA),
+           "-f", "s16le", "pipe:1"]
+    paso = FRECUENCIA // 10  # ventana 100 ms = 1600 muestras
+    bytes_bloque = paso * 2 * 100  # 10 s por lectura = 320 KiB
+    umbral_bajo = 10 ** (-45 / 10)
+    max_muestras = max_segundos * FRECUENCIA
+    total_muestras = 0
+    pico_global = 0.0
+    suma_cuadrados = 0.0
+    muestras_bajas = 0
+    sobrante = b""
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd=carpeta, creationflags=OCULTO)
+    try:
+        assert proc.stdout is not None
+        while True:
+            trozo = proc.stdout.read(bytes_bloque)
+            if not trozo:
+                break
+            buf = sobrante + trozo
+            util = (len(buf) // 2) * 2
+            sobrante = buf[util:]
+            if not util:
+                continue
+            arr = np.frombuffer(buf[:util], dtype="<i2").astype(np.float32) / 32768
+            total_muestras += int(arr.size)
+            if total_muestras > max_muestras:
+                proc.kill()
+                raise ValueError("El audio supera las 4 horas permitidas.")
+            pico_local = float(np.abs(arr).max())
+            if pico_local > pico_global:
+                pico_global = pico_local
+            cuad = np.square(arr)
+            suma_cuadrados += float(np.sum(cuad, dtype=np.float64))
+            indices = np.arange(0, arr.size, paso)
+            longs = np.diff(np.append(indices, arr.size))
+            pots = np.add.reduceat(cuad, indices) / longs
+            muestras_bajas += int(longs[pots < umbral_bajo].sum())
+        rc = proc.wait(timeout=30)
+    except subprocess.TimeoutExpired as exc:
+        proc.kill()
+        raise ValueError("Se agotó el tiempo de lectura del audio.") from exc
+    finally:
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+    if rc != 0:
+        raise ValueError("Audio ilegible, dañado o sin una pista compatible. Prueba con WAV o MP3.")
+    if total_muestras < 1:
+        raise ValueError("El archivo no contiene muestras de audio.")
+    rms = math.sqrt(suma_cuadrados / total_muestras)
+    return {
+        "codec": info.get("codec_name", "desconocido"),
+        "frecuencia_hz": frecuencia,
+        "canales": canales,
+        "duracion": round(total_muestras / FRECUENCIA, 4),
+        "pico_dbfs": round(20 * math.log10(pico_global), 2) if pico_global else None,
+        "rms_dbfs": round(20 * math.log10(rms), 2) if rms else None,
+        "porcentaje_bajo_menos_45_dbfs": round(muestras_bajas * 100 / total_muestras, 2),
+    }
+
+
+def analizar(
+    entrada: Path,
+    carpeta: Path,
+    *,
+    permitir_masivo_deepgram: bool = False,
+    contiene_sensibles: bool = False,
+    strict_region: str = "",
+    task_id: str = "",
+    turno: int = 1,
+):
+    """Analiza la primera pista. En modo estándar local conserva frontera offline 50 MiB/10 min; con Deepgram habilita 250 MiB/4 h + diarización."""
+    from . import deepgram_integracion
+
     entrada = Path(entrada)
     if entrada.is_symlink() or not entrada.is_file():
         raise ValueError("Adjunta un archivo de audio local.")
     if entrada.suffix.lower() not in EXTENSIONES:
         raise ValueError("Elige audio WAV, MP3, M4A, FLAC, AAC, OGG, Opus o WebM.")
-    if not 0 < entrada.stat().st_size <= MAX_BYTES:
-        raise ValueError("El archivo está vacío o supera los 50 MiB.")
+
+    usar_deepgram = bool(
+        permitir_masivo_deepgram
+        and not contiene_sensibles
+        and not (strict_region or "").strip()
+        and deepgram_integracion.deepgram_disponible()
+    )
+    max_bytes_efectivo = MAX_BYTES_MASIVO if usar_deepgram else MAX_BYTES
+    tam_archivo = entrada.stat().st_size
+    if not 0 < tam_archivo <= max_bytes_efectivo:
+        lim_mib = max_bytes_efectivo // (1024 * 1024)
+        raise ValueError(f"El archivo está vacío o supera los {lim_mib} MiB.")
+
     perfil = disponible()
     if not perfil["disponible"]:
         raise ValueError(perfil["detalle"])
     carpeta = Path(carpeta).resolve()
     carpeta.mkdir(parents=True, exist_ok=True)
-    pcm, info = _decodificar(entrada.resolve(), carpeta)
-    info.update(_mediciones(pcm))
+
+    pcm: bytes | None = None
+    if usar_deepgram:
+        info = _medir_streaming_masivo(entrada.resolve(), carpeta, MAX_SEGUNDOS_MASIVO)
+    else:
+        pcm, info = _decodificar(entrada.resolve(), carpeta)
+        info.update(_mediciones(pcm))
+
     notas = ["Niveles medidos sobre la primera pista convertida a mono y 16 kHz.",
              "El porcentaje de bajo nivel usa ventanas de 100 ms por debajo de −45 dBFS. Puede incluir pausas o sonido tenue."]
     info.update(motor=perfil["motor"], observaciones=notas, transcripcion="",
-                idioma=None, segmentos=[], estado_transcripcion="no_disponible")
+                idioma=None, segmentos=[], hablantes_detectados=0, estado_transcripcion="no_disponible")
     modelo = _modelo()
     if info["pico_dbfs"] is None:
         info["estado_transcripcion"] = "sin_senal"
         notas.append("La señal decodificada contiene solo ceros.")
-    elif modelo is None:
+        return info
+
+    if usar_deepgram:
+        try:
+            dg_res = deepgram_integracion.transcribir_audio_nova3(
+                entrada.resolve(),
+                duracion_estimada_s=info["duracion"],
+                diarizar=True,
+                task_id=task_id,
+                turno=turno,
+                contiene_sensibles=contiene_sensibles,
+                strict_region=strict_region,
+                carpeta_trabajo=carpeta,
+            )
+            info.update(
+                transcripcion=dg_res["transcripcion"],
+                transcripcion_diarizada=dg_res["transcripcion_diarizada"],
+                segmentos=dg_res["segmentos"],
+                hablantes_detectados=dg_res["hablantes_detectados"],
+                idioma=dg_res["idioma"],
+                probabilidad_idioma=dg_res["probabilidad_idioma"],
+                motor="FFmpeg + Deepgram Nova-3 (Diarización)",
+            )
+            if info["transcripcion"]:
+                info["estado_transcripcion"] = "completa"
+                notas.append(
+                    f"Transcripción automática vía Deepgram Nova-3 ({info['hablantes_detectados']} hablante(s) detectado(s)). "
+                    "Las palabras o marcas de tiempo pueden contener errores."
+                )
+            else:
+                info["estado_transcripcion"] = "sin_voz_detectada"
+                notas.append("Deepgram Nova-3 no identificó voz transcribible. No deduzcas el contenido del audio.")
+            return info
+        except (deepgram_integracion.ErrorDeepgramOR27, deepgram_integracion.ErrorCuotaDeepgramPreventiva):
+            from . import groq_integracion
+
+            if tam_archivo <= groq_integracion.MAX_BYTES_WHISPER_GROQ and groq_integracion.groq_disponible():
+                try:
+                    gq_res = groq_integracion.transcribir_audio_whisper_groq(
+                        entrada.resolve(),
+                        duracion_estimada_s=info["duracion"],
+                        task_id=task_id,
+                        turno=turno,
+                        contiene_sensibles=contiene_sensibles,
+                        strict_region=strict_region,
+                    )
+                    info.update(
+                        transcripcion=gq_res["transcripcion"],
+                        segmentos=gq_res["segmentos"],
+                        idioma=gq_res["idioma"],
+                        motor="FFmpeg + Groq LPU Whisper Large v3 Turbo",
+                        estado_transcripcion="completa" if gq_res["transcripcion"] else "sin_voz_detectada",
+                    )
+                    notas.append("Transcripción automática vía respaldo Groq LPU Whisper Large v3 Turbo ($0).")
+                    return info
+                except (groq_integracion.ErrorGroqOR27, groq_integracion.ErrorCuotaGroqPreventiva):
+                    pass
+            if tam_archivo > MAX_BYTES or info["duracion"] > MAX_SEGUNDOS:
+                info["estado_transcripcion"] = "error"
+                notas.append("Falló la transcripción masiva en Deepgram Nova-3 y el audio supera el límite local de 10 min / 50 MiB.")
+                return info
+            pcm, _ = _decodificar(entrada.resolve(), carpeta)
+
+    assert pcm is not None
+    if modelo is None:
         from . import multimodal_gcp
         if multimodal_gcp.gcp_multimodal_disponible()[0]:
             try:

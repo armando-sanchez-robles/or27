@@ -289,7 +289,7 @@ def calcular_costo_operacion(
 
     calculado_lista = costo_in + costo_out + costo_cr + costo_cw + costo_rs + costo_img + costo_compute
     cli_norm = (proveedor_cli or "").strip().casefold()
-    if cli_norm in ("kaggle-ai-models", "kaggle-compute") and costo_reportado_proveedor_usd is not None and costo_reportado_proveedor_usd > 0:
+    if cli_norm in ("kaggle-ai-models", "kaggle-compute", "modal-compute", "deepgram-api", "e2b-sandbox") and costo_reportado_proveedor_usd is not None and costo_reportado_proveedor_usd > 0:
         api_equivalente = max(calculado_lista, float(costo_reportado_proveedor_usd))
     elif costo_reportado_proveedor_usd is not None and costo_reportado_proveedor_usd > 0 and calculado_lista == 0.0:
         api_equivalente = float(costo_reportado_proveedor_usd)
@@ -323,6 +323,50 @@ def calcular_costo_operacion(
         gcp_bruto = costo_compute
         desembolso_neto = 0.0
         modalidad_cobertura = "kaggle_computo_gratuito"
+    elif cli_norm == "modal-compute":
+        gcp_bruto = costo_compute
+        desembolso_neto = 0.0
+        modalidad_cobertura = "modal_starter_30usd"
+    elif cli_norm == "deepgram-api":
+        gcp_bruto = costo_compute
+        desembolso_neto = 0.0
+        modalidad_cobertura = "deepgram_creditos_200usd"
+    elif cli_norm == "wolfram-alpha":
+        gcp_bruto = costo_compute
+        desembolso_neto = 0.0
+        modalidad_cobertura = "wolfram_alpha_free_2000_mes"
+    elif cli_norm == "groq-lpu":
+        gcp_bruto = costo_compute
+        desembolso_neto = 0.0
+        modalidad_cobertura = "groq_lpu_free_sin_tarjeta"
+    elif cli_norm == "cerebras-cs3":
+        gcp_bruto = costo_compute
+        desembolso_neto = 0.0
+        modalidad_cobertura = "cerebras_cs3_free_1m_dia"
+    elif cli_norm == "tavily-search":
+        gcp_bruto = costo_compute
+        desembolso_neto = 0.0
+        modalidad_cobertura = "tavily_researcher_free_1000_mes"
+    elif cli_norm == "cohere-rerank":
+        gcp_bruto = costo_compute
+        desembolso_neto = 0.0
+        modalidad_cobertura = "cohere_trial_free_1000_mes"
+    elif cli_norm == "fred-macro":
+        gcp_bruto = costo_compute
+        desembolso_neto = 0.0
+        modalidad_cobertura = "fred_stlouisfed_free_sin_tarjeta"
+    elif cli_norm == "tiingo-market":
+        gcp_bruto = costo_compute
+        desembolso_neto = 0.0
+        modalidad_cobertura = "tiingo_starter_free_sin_tarjeta"
+    elif cli_norm == "nvidia-nim":
+        gcp_bruto = costo_compute
+        desembolso_neto = 0.0
+        modalidad_cobertura = "nvidia_nim_developer_free_40rpm"
+    elif cli_norm == "e2b-sandbox":
+        gcp_bruto = costo_compute
+        desembolso_neto = 0.0
+        modalidad_cobertura = "e2b_hobby_creditos_100usd"
     else:
         gcp_bruto = costo_compute
         desembolso_neto = float(costo_reportado_proveedor_usd) if costo_reportado_proveedor_usd is not None else 0.0
@@ -1311,9 +1355,10 @@ def verificar_tope_bolsa_creditos_api(
     cat = catalogo or cargar_catalogo_precios()
     bolsas = cat.get("bolsas_creditos_api") if isinstance(cat.get("bolsas_creditos_api"), dict) else {}
     ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
-    filas = _consultar_filas_ledger_ventana(inicio_mes_utc_ts(ts_ref), ts_ref + 60)
-
     prov_norm = (proveedor_api or "").strip().casefold()
+    desde_ventana = 0.0 if prov_norm == "deepgram-api" else inicio_mes_utc_ts(ts_ref)
+    filas = _consultar_filas_ledger_ventana(desde_ventana, ts_ref + 60)
+
     if prov_norm == "anthropic-api":
         tope = float(bolsas["anthropic_api_tope_preventivo_usd"])
         credito_total = float(bolsas["anthropic_api_creditos_mensuales_usd"])
@@ -1323,6 +1368,12 @@ def verificar_tope_bolsa_creditos_api(
     elif prov_norm == "kaggle-ai-models":
         tope = float(bolsas["kaggle_ai_models_mensual_tope_preventivo_usd"])
         credito_total = float(bolsas["kaggle_ai_models_mensual_usd"])
+    elif prov_norm == "modal-compute":
+        tope = float(bolsas["modal_starter_tope_preventivo_usd"])
+        credito_total = float(bolsas["modal_starter_creditos_mensuales_usd"])
+    elif prov_norm == "deepgram-api":
+        tope = float(bolsas["deepgram_tope_preventivo_usd"])
+        credito_total = float(bolsas["deepgram_creditos_sin_caducidad_usd"])
     else:
         raise ValueError(f"Bolsa de créditos API desconocida: {proveedor_api!r}")
 
@@ -1435,9 +1486,43 @@ def estado_suscripciones_y_guardas(
         ),
         8,
     )
-    from . import kaggle_integracion
+    gasto_modal_mes = round(
+        sum(float(f.get("api_equivalente_usd") or 0.0) for f in filas if str(f.get("provider") or "").casefold() == "modal-compute"),
+        8,
+    )
+    filas_acum = filas if filas_mes is not None else _consultar_filas_ledger_ventana(0.0, ts_ref + 60)
+    gasto_deepgram_acum = round(
+        sum(float(f.get("api_equivalente_usd") or 0.0) for f in filas_acum if str(f.get("provider") or "").casefold() == "deepgram-api"),
+        8,
+    )
+    gasto_e2b_acum = round(
+        sum(float(f.get("api_equivalente_usd") or 0.0) for f in filas_acum if str(f.get("provider") or "").casefold() == "e2b-sandbox"),
+        8,
+    )
+    wolfram_cfg = cat.get("cuotas_wolfram") if isinstance(cat.get("cuotas_wolfram"), dict) else {}
+    llamadas_wolfram_mes = sum(1 for f in filas if str(f.get("provider") or "").casefold() == "wolfram-alpha")
+    tope_wolfram_mes = int(wolfram_cfg.get("llamadas_tope_preventivo", 1850))
+    limite_wolfram_free = int(wolfram_cfg.get("llamadas_mes_free", 2000))
+    from . import (
+        cerebras_integracion,
+        cohere_integracion,
+        fred_integracion,
+        groq_integracion,
+        kaggle_integracion,
+        nvidia_nim_integracion,
+        tavily_integracion,
+        tiingo_integracion,
+    )
 
     estado_kg = kaggle_integracion.resumen_cuotas_computo_kaggle(ahora_ts=ts_ref)
+    estado_gq = groq_integracion.resumen_cuotas_diarias_groq(ahora_ts=ts_ref, catalogo=cat)
+    estado_cb = cerebras_integracion.resumen_cuota_diaria_cerebras(ahora_ts=ts_ref, catalogo=cat)
+    estado_tv = tavily_integracion.estado_cuota_mensual_tavily(ahora_ts=ts_ref, catalogo=cat)
+    estado_ch = cohere_integracion.estado_cuota_mensual_cohere(ahora_ts=ts_ref, catalogo=cat)
+    estado_fr = fred_integracion.estado_cuota_mensual_fred(ahora_ts=ts_ref, catalogo=cat)
+    estado_ti_raw = tiingo_integracion.estado_cuota_tiingo(ahora_ts=ts_ref, catalogo=cat)
+    estado_ti = {k: v for k, v in estado_ti_raw.items() if k != "lista_simbolos_mes"}
+    estado_nv = nvidia_nim_integracion.estado_cuota_mensual_nvidia_nim(ahora_ts=ts_ref, catalogo=cat)
 
     return {
         "total_suscripciones_registradas": len(catalogo_subs),
@@ -1465,6 +1550,21 @@ def estado_suscripciones_y_guardas(
                 "consumido_hoy_usd": gasto_kaggle_dia,
                 "consumido_usd": gasto_kaggle_mes,
             },
+            "modal_starter_30usd": {
+                "credito_usd": float(bolsas_cfg.get("modal_starter_creditos_mensuales_usd", 1.0)),
+                "tope_preventivo_usd": float(bolsas_cfg.get("modal_starter_tope_preventivo_usd", 1.0)),
+                "consumido_usd": gasto_modal_mes,
+            },
+            "deepgram_200usd_sin_caducidad": {
+                "credito_usd": float(bolsas_cfg.get("deepgram_creditos_sin_caducidad_usd", 1.0)),
+                "tope_preventivo_usd": float(bolsas_cfg.get("deepgram_tope_preventivo_usd", 1.0)),
+                "consumido_acumulado_usd": gasto_deepgram_acum,
+            },
+            "e2b_hobby_100usd_unico": {
+                "credito_usd": float(bolsas_cfg.get("e2b_hobby_creditos_unicos_usd", 1.0)),
+                "tope_preventivo_usd": float(bolsas_cfg.get("e2b_hobby_tope_preventivo_usd", 1.0)),
+                "consumido_acumulado_usd": gasto_e2b_acum,
+            },
         },
         "guardas": {
             "grok_semanal": {
@@ -1480,6 +1580,19 @@ def estado_suscripciones_y_guardas(
             },
             "minimax_explore": cuota_mmx,
             "kaggle_computo": estado_kg,
+            "wolfram_alpha": {
+                "usadas_mes": llamadas_wolfram_mes,
+                "tope_preventivo_mes": tope_wolfram_mes,
+                "limite_free_mes": limite_wolfram_free,
+                "en_guarda_preventiva": llamadas_wolfram_mes >= tope_wolfram_mes,
+            },
+            "groq_lpu": estado_gq,
+            "cerebras_cs3": estado_cb,
+            "tavily_search": estado_tv,
+            "cohere_rerank": estado_ch,
+            "fred_macro": estado_fr,
+            "tiingo_market": estado_ti,
+            "nvidia_nim": estado_nv,
         },
     }
 

@@ -268,11 +268,98 @@ def vector_consulta(consulta):
     return datos
 
 
-def recuperar(proyecto, consulta, limite=8):
+def reordenar_fragmentos_con_cohere(
+    consulta: str,
+    fragmentos: list[dict],
+    *,
+    limite: int = 8,
+    modelo: str = "rerank-v5.0-pro",
+    contiene_sensibles: bool = False,
+    strict_region: str = "",
+    task_id: str = "",
+    turno: int = 1,
+    http_transport=None,
+    ruta_secreto=None,
+) -> list[dict]:
+    """Etapa L3 Cross-Encoder Rerank (`rerank-v5.0-pro` / `rerank-v3.5`) sobre candidatos FTS + pgvector.
+
+    Degrada silenciosamente al orden RRF original si Cohere no está configurado, si hay PII /
+    strict_region_residency o si se alcanza la guarda mensual (900 / 1,000 llamadas).
+    """
+    if not fragmentos or len(fragmentos) <= 1 or contiene_sensibles or (strict_region or "").strip():
+        return list(fragmentos[:limite])
+    from . import cohere_integracion
+
+    if http_transport is None and not cohere_integracion.cohere_disponible(ruta_secreto=ruta_secreto):
+        return list(fragmentos[:limite])
+    textos = [f"{f.get('ruta', '')}\n{f.get('texto') or f.get('contenido') or ''}"[:4000] for f in fragmentos]
+    try:
+        res = cohere_integracion.reordenar_documentos_cohere(
+            consulta,
+            textos,
+            modelo=modelo,
+            top_n=min(len(fragmentos), max(1, int(limite))),
+            task_id=task_id,
+            turno=turno,
+            contiene_sensibles=contiene_sensibles,
+            strict_region=strict_region,
+            ruta_secreto=ruta_secreto,
+            http_transport=http_transport,
+        )
+    except (
+        cohere_integracion.ErrorCohereOR27,
+        cohere_integracion.ErrorSeguridadCohere,
+        cohere_integracion.ErrorCuotaCoherePreventiva,
+        ValueError,
+    ):
+        return list(fragmentos[:limite])
+
+    reordenados: list[dict] = []
+    vistos: set[int] = set()
+    for item in res.get("resultados") or []:
+        idx = int(item.get("index_original", -1))
+        if 0 <= idx < len(fragmentos) and idx not in vistos:
+            vistos.add(idx)
+            orig = dict(fragmentos[idx])
+            origen_prev = str(orig.get("origen") or "hibrido")
+            if "cohere_rerank" not in origen_prev:
+                orig["origen"] = f"{origen_prev}+cohere_rerank"
+            orig["rerank_score"] = item.get("relevance_score", 0.0)
+            reordenados.append(orig)
+    return (reordenados or list(fragmentos))[:limite]
+
+
+def recuperar(
+    proyecto,
+    consulta,
+    limite=8,
+    *,
+    rerank_cohere: bool = False,
+    contiene_sensibles: bool = False,
+    strict_region: str = "",
+    task_id: str = "",
+    turno: int = 1,
+    http_transport_cohere=None,
+    ruta_secreto_cohere=None,
+):
+    limite_candidatos = max(limite, min(24, limite * 3)) if rerank_cohere else limite
     if es_postgres():
         from .almacen import repositorio_pg
 
-        return repositorio_pg.recuperar_pg(proyecto, consulta, limite=limite)
+        frag_pg, dt_pg = repositorio_pg.recuperar_pg(proyecto, consulta, limite=limite_candidatos)
+        if rerank_cohere:
+            frag_pg = reordenar_fragmentos_con_cohere(
+                consulta,
+                frag_pg,
+                limite=limite,
+                contiene_sensibles=contiene_sensibles,
+                strict_region=strict_region,
+                task_id=task_id,
+                turno=turno,
+                http_transport=http_transport_cohere,
+                ruta_secreto=ruta_secreto_cohere,
+            )
+        return frag_pg[:limite], dt_pg
     inicio = time.monotonic()
     candidatos = {}
     palabras = re.findall(r"[\w./-]{2,}", consulta, re.UNICODE)[:10]
@@ -302,14 +389,27 @@ def recuperar(proyecto, consulta, limite=8):
                         candidatos[fila["id"]] = [dict(fila), 1 / (60 + rango), "vector"]
     ordenados = sorted(candidatos.values(), key=lambda x: (-x[1], -x[0]["turno"], x[0]["ruta"]))
     salida, por_ruta = [], {}
+    max_por_ruta = 4 if rerank_cohere else 2
     for fila, _, origen in ordenados:
-        if por_ruta.get(fila["ruta"], 0) >= 2:
+        if por_ruta.get(fila["ruta"], 0) >= max_por_ruta:
             continue
         por_ruta[fila["ruta"]] = por_ruta.get(fila["ruta"], 0) + 1
         salida.append(dict(fila, origen=origen))
-        if len(salida) >= limite:
+        if len(salida) >= limite_candidatos:
             break
-    return salida, round(time.monotonic() - inicio, 4)
+    if rerank_cohere:
+        salida = reordenar_fragmentos_con_cohere(
+            consulta,
+            salida,
+            limite=limite,
+            contiene_sensibles=contiene_sensibles,
+            strict_region=strict_region,
+            task_id=task_id,
+            turno=turno,
+            http_transport=http_transport_cohere,
+            ruta_secreto=ruta_secreto_cohere,
+        )
+    return salida[:limite], round(time.monotonic() - inicio, 4)
 
 
 def contexto(t, archivos, consulta, generados=()):
@@ -329,7 +429,17 @@ def contexto(t, archivos, consulta, generados=()):
             usados += len(a["contenido"])
     if db.turno_actual(t) <= 3 and all(a["ruta"] in incluidas for a in disponibles):
         return salida
-    fragmentos, segundos = recuperar(flow.get("proyecto", t["id"]), consulta)
+    usar_rerank = bool(flow.get("rerank_cohere")) or os.getenv("OR27_COHERE_RERANK_AUTO", "0").lower() in ("1", "true", "si", "on")
+    g0_flow = flow.get("g0") if isinstance(flow.get("g0"), dict) else {}
+    fragmentos, segundos = recuperar(
+        flow.get("proyecto", t["id"]),
+        consulta,
+        rerank_cohere=usar_rerank,
+        contiene_sensibles=bool(g0_flow.get("contiene_sensibles")),
+        strict_region=str(flow.get("strict_region_residency") or ""),
+        task_id=t["id"],
+        turno=db.turno_actual(t),
+    )
     por_ruta = {}
     for f in fragmentos:
         if f["ruta"] in incluidas or f["ruta"] in rutas_entrega or por_ruta.get(f["ruta"], 0) >= 2:
