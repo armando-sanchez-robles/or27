@@ -39,18 +39,19 @@ ESQUEMA_CONCEPTO_COCKPIT: dict[str, Any] = {
 
 
 def _extraer_nombre_vehiculo(objetivo: str) -> str:
-    limpio = corp.limpiar_jerga_texto_comercial(objetivo or "")
+    from . import empresas_taller_comun as tcomun
+
     limpio = re.sub(
-        r"^(?:crea|diseña|disena|construye|produce|desarrolla|haz)\s+(?:un|una)?\s*"
-        r"(?:simulador\s+de\s+|prototipo\s+de\s+|gemelo\s+digital\s+de\s+)?",
+        r"\b(?:simulador\s+de|prototipo\s+de|gemelo\s+digital\s+de)\b",
         "",
-        limpio,
+        objetivo or "",
         flags=re.I,
-    ).strip(" .,:;")
-    if not limpio or len(limpio) < 4:
-        return "Aetherion EV-9 · Digital Cockpit & ADAS Twin"
-    base = limpio[:54].strip()
-    return base[0].upper() + base[1:]
+    )
+    return tcomun.extraer_titulo_encargo(
+        limpio,
+        respaldo="Aetherion EV-9 · Digital Cockpit & ADAS Twin",
+        max_len=54,
+    )
 
 
 def _construir_html_cockpit(concepto: dict[str, Any]) -> str:

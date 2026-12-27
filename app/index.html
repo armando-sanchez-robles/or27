@@ -54,7 +54,7 @@
     <a id="governanceLink" href="#gobierno"><svg aria-hidden="true"><use href="#i-shield"/></svg>Gobierno · Keys &amp; SLOs</a>
     <h2 class="eyebrow">Tareas recientes</h2>
     <nav aria-label="Historial de tareas" id="tasks"></nav>
-    <div class="sidebarFoot">OR27 <span>Google Cloud · v6.1</span></div>
+    <div class="sidebarFoot">OR27 <span>Google Cloud · v7.0</span></div>
   </aside>
 
   <main id="main" tabindex="-1">
@@ -86,7 +86,7 @@
               <span>Streaming directo sin cargar proyectos enteros como JSON en memoria</span>
             </div>
 
-            <textarea id="message" aria-label="Descripción de la tarea" aria-describedby="hint" rows="3" required maxlength="12000" placeholder="Ej. Crea una API REST con pruebas, analiza archivos adjuntos, genera un reporte verificable o transcribe una grabación…"></textarea>
+            <textarea id="message" aria-label="Descripción de la tarea" aria-describedby="hint" rows="3" required maxlength="24000" placeholder="Ej. Crea una API REST con pruebas, analiza archivos adjuntos, genera un reporte verificable o transcribe una grabación…"></textarea>
 
             <div id="attachmentTray" class="attachmentTray" hidden>
               <div class="trayHeader">
@@ -183,7 +183,7 @@
 
           <div class="guideHeroCallout" aria-label="Accesos rápidos a Empresas Gemelas y Guía Maestra de OR27">
             <div class="guideHeroCalloutText">
-              <strong><svg aria-hidden="true"><use href="#i-building"/></svg> Estudios Digitales Vivos y Guía Maestra de 128 Tareas (OR27 v6.0)</strong>
+              <strong><svg aria-hidden="true"><use href="#i-building"/></svg> Estudios Digitales Vivos y Guía Maestra de 128 Tareas (OR27 v7.0)</strong>
               <span>Simula empresas completas con departamentos heterogéneos, estantería científica <code>arXiv / OpenAlex / Libros</code> y campus 2.5D + 3D, o explora el catálogo de 128 flujos.</span>
             </div>
             <div class="heroCalloutActions">
@@ -407,7 +407,7 @@
 
           <form id="chatForm" class="chatForm">
             <label for="chatMessage">Continuar en este espacio de trabajo (siguiente turno)</label>
-            <textarea id="chatMessage" rows="2" maxlength="12000" placeholder="Pide una iteración, nueva funcionalidad, corrección o prueba adicional sobre los artefactos actuales…"></textarea>
+            <textarea id="chatMessage" rows="2" maxlength="24000" placeholder="Pide una iteración, nueva funcionalidad, corrección o prueba adicional sobre los artefactos actuales…"></textarea>
             <div class="toolbar">
               <span id="memoryInfo" class="meta"></span>
               <button id="chatSend" class="action" type="submit" disabled>Enviar turno <svg aria-hidden="true"><use href="#i-up"/></svg></button>
@@ -622,7 +622,7 @@
         <section id="guide" hidden aria-labelledby="guideTitle">
           <div class="guideHeroHeader">
             <div>
-              <div class="heroBadge"><svg aria-hidden="true"><use href="#i-book"/></svg><span>Manual Operativo Interactivo · OR27 v6.0 · Zero-Trust Cloud &amp; Multi-Familia</span></div>
+              <div class="heroBadge"><svg aria-hidden="true"><use href="#i-book"/></svg><span>Manual Operativo Interactivo · OR27 v7.0 · Zero-Trust Cloud &amp; Multi-Familia</span></div>
               <h1 id="guideTitle">Guía Maestra e Inventario Exhaustivo de Tareas Ejecutables</h1>
               <p class="guideLead">Explora todo lo que puedes ejecutar en OR27 combinando las <strong>10 Familias Frontera</strong>, los <strong>8 Carriles Aislados de Cómputo/GPU/TPU/Preview</strong>, los <strong>17 Conectores Zero-Trust</strong> y las compuertas deterministas <code>G0 → G1 → G2 → G2+</code>. Pulsa <strong>Cargar en Componedor</strong> en cualquier tarjeta para preconfigurar su flujo exacto.</p>
             </div>
@@ -699,6 +699,7 @@
               <select id="guideLaneFilter" aria-label="Filtrar por carril de cómputo">
                 <option value="">Todos los carriles</option>
                 <option value="cloud_run_job">Cloud Run Jobs / Preview</option>
+                <option value="axion_arm64">Google Axion Arm64 (G2-HardwareTwin)</option>
                 <option value="vertex_sandbox">Vertex AI Sandbox</option>
                 <option value="modal_gpu">Modal Serverless GPU (&lt;3 s)</option>
                 <option value="e2b_sandbox">E2B Firecracker (&lt;150 ms) / GUI</option>

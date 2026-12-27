@@ -259,16 +259,40 @@ def tablas_faltantes_pg(tablas: tuple[str, ...] | list[str] | None = None, *, co
     return [str(r["nombre"] if isinstance(r, dict) else r[0]) for r in filas]
 
 
-def asegurar_esquema_postgres_completo(*, auto_migrar: bool = True) -> dict:
-    """Verifica todas las tablas de `schema_postgres.sql` y aplica migración admin solo cuando falta alguna."""
+def columnas_faltantes_esquema_pg(*, conn=None) -> list[str]:
+    """Detecta columnas nuevas ausentes en tablas existentes de PostgreSQL (`U-7.3`)."""
+    from . import migraciones
+
+    if conn is not None:
+        return migraciones.columnas_faltantes_pg(conn=conn)
+    if not os.getenv("OR27_PG_DSN") and not os.getenv("OR27_CLOUDSQL_CONNECTION_NAME"):
+        return []
+    try:
+        with conexion_pg() as c:
+            return migraciones.columnas_faltantes_pg(conn=c)
+    except Exception:
+        return []
+
+
+def asegurar_esquema_postgres_completo(*, auto_migrar: bool = True, conn=None) -> dict:
+    """Verifica todas las tablas y columnas versionadas (`schema_migrations`) de PostgreSQL (`U-7.3`)."""
+    from . import migraciones
+
     requeridas = tablas_requeridas_esquema()
-    faltantes = tablas_faltantes_pg(requeridas)
-    if not faltantes:
+    faltantes = tablas_faltantes_pg(requeridas, conn=conn)
+    cols_faltantes = columnas_faltantes_esquema_pg(conn=conn)
+    if not faltantes and not cols_faltantes:
+        if conn is not None:
+            try:
+                migraciones.aplicar_migraciones_postgres(conn)
+            except Exception:
+                pass
         return {
             "completo": True,
             "migracion_ejecutada": False,
             "total_tablas": len(requeridas),
             "faltantes": [],
+            "columnas_faltantes": [],
         }
     if not auto_migrar:
         return {
@@ -276,15 +300,28 @@ def asegurar_esquema_postgres_completo(*, auto_migrar: bool = True) -> dict:
             "migracion_ejecutada": False,
             "total_tablas": len(requeridas),
             "faltantes": faltantes,
+            "columnas_faltantes": cols_faltantes,
         }
-    res_admin = aplicar_esquema_admin_gcp()
-    restantes = tablas_faltantes_pg(requeridas)
+    res_admin = {}
+    if conn is not None and not faltantes and cols_faltantes:
+        migraciones.aplicar_migraciones_postgres(conn)
+    else:
+        res_admin = aplicar_esquema_admin_gcp()
+        try:
+            with conexion_pg() as c_mig:
+                migraciones.aplicar_migraciones_postgres(c_mig)
+        except Exception:
+            pass
+    restantes = tablas_faltantes_pg(requeridas, conn=conn)
+    cols_restantes = columnas_faltantes_esquema_pg(conn=conn)
     return {
-        "completo": len(restantes) == 0,
+        "completo": len(restantes) == 0 and len(cols_restantes) == 0,
         "migracion_ejecutada": True,
         "total_tablas": len(requeridas),
         "migradas": faltantes,
+        "columnas_migradas": cols_faltantes,
         "faltantes": restantes,
+        "columnas_faltantes": cols_restantes,
         "admin_detalle": {"instance": res_admin.get("instance", ""), "database": res_admin.get("database", "")},
     }
 

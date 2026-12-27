@@ -29,17 +29,11 @@ ESQUEMA_DIRECCION_3D: dict[str, Any] = {
 
 
 def _extraer_titulo_limpio_3d(objetivo: str, titulo_dominio: str) -> str:
-    limpio = corp.limpiar_jerga_texto_comercial(objetivo or "")
-    limpio = re.sub(
-        r"^(?:crea|diseña|disena|construye|modela|produce|genera|haz)\s+(?:en\s+blender\s+)?(?:un|una|unos|unas)?\s*",
-        "",
-        limpio,
-        flags=re.I,
-    ).strip(" .,:;\n\t")
-    if not limpio or len(limpio) < 4:
-        return f"Estudio 3D · {titulo_dominio}"
-    primera = limpio.splitlines()[0][:62].strip()
-    return primera[0].upper() + primera[1:]
+    from . import empresas_taller_comun as tcomun
+
+    primera_linea = (objetivo or "").splitlines()[0] if (objetivo or "").strip() else ""
+    primera_linea = re.sub(r"\ben\s+blender\b", "", primera_linea, flags=re.I)
+    return tcomun.extraer_titulo_encargo(primera_linea, respaldo=f"Estudio 3D · {titulo_dominio}", max_len=62)
 
 
 def _construir_visor_web_3d_zero_cdn(

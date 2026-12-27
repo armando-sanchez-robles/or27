@@ -61,10 +61,9 @@ ESQUEMA_PRESENTACION_OFFICE: dict[str, Any] = {
 
 
 def _slug_comercial(titulo: str, sufijo: str) -> str:
-    trans = str.maketrans("áéíóúÁÉÍÓÚñÑüÜ", "aeiouAEIOUnNuU")
-    base = (titulo or "producto_digital").translate(trans).lower()
-    limpio = re.sub(r"[^a-z0-9]+", "_", base).strip("_")[:44] or "producto_digital"
-    return f"{limpio}{sufijo}"
+    from . import empresas_taller_comun as tcomun
+
+    return tcomun.slug_comercial(titulo, sufijo, max_len=44, fallback="producto_digital")
 
 
 def _construir_pptx_ooxml_nativo(titulo: str, subtitulo: str, secciones: list[dict[str, Any]]) -> bytes:

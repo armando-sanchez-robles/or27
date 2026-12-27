@@ -19,6 +19,7 @@ Invariantes de seguridad:
 """
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 import base64
 import hashlib
@@ -37,8 +38,10 @@ _RAIZ_OR27 = str(Path(__file__).resolve().parent.parent)
 if _RAIZ_OR27 not in sys.path:
     sys.path.insert(0, _RAIZ_OR27)
 
+import app as _or27_pkg
+
 NOMBRE_SERVIDOR_MCP = "or27-orchestrator"
-VERSION_SERVIDOR_MCP = "6.0.0"
+VERSION_SERVIDOR_MCP = _or27_pkg.__version__
 PROTOCOLO_MCP_DEFECTO = "2024-11-05"
 URL_API_OR27_DEFECTO = "http://127.0.0.1:8765"
 MAX_BYTES_ARTEFACTO_TEXTO = 512 * 1024
@@ -83,7 +86,7 @@ def _cargar_guia_maestra_local() -> dict:
     """Extrae las 16 categorías y 128 tipos de tareas de `app/guia_datos.js` sin requerir Node.js."""
     ruta = Path(__file__).resolve().parent / "guia_datos.js"
     if not ruta.is_file():
-        return {"version": "OR27 v6.0", "categorias": []}
+        return {"version": _or27_pkg.VERSION_DISPLAY, "categorias": []}
     contenido = ruta.read_text(encoding="utf-8")
     categorias: list[dict] = []
     patron_cat = re.compile(
@@ -513,6 +516,16 @@ class PuenteControlOR27:
             if t.get("status") in _ESTADOS_PAUSA_O_FIN or time.monotonic() >= deadline:
                 return self._resumir_detalle_tarea(t)
             time.sleep(0.6)
+
+    async def obtener_estado_tarea_async(self, task_id: str, *, wait_seconds: int = 0) -> dict:
+        """Polling asíncrono no bloqueante de `wait_seconds` para Streamable HTTP (`/api/mcp` · U-7.8)."""
+        espera = max(0, min(300, int(wait_seconds or 0)))
+        deadline = time.monotonic() + espera
+        while True:
+            est = await asyncio.to_thread(self.obtener_estado_tarea, task_id, wait_seconds=0)
+            if est.get("status") in _ESTADOS_PAUSA_O_FIN or time.monotonic() >= deadline:
+                return est
+            await asyncio.sleep(0.5)
 
     def continuar_tarea(
         self,
@@ -1206,7 +1219,7 @@ def manejar_mensaje_mcp_or27(
                     "version": VERSION_SERVIDOR_MCP,
                 },
                 "instructions": (
-                    "OR27 v6.0 es una plataforma autónoma Zero-Trust con 10 familias de modelos frontera, 8 carriles "
+                    f"{_or27_pkg.VERSION_DISPLAY} es una plataforma autónoma Zero-Trust con 10 familias de modelos frontera, 8 carriles "
                     "aislados de cómputo/GPU/TPU/Preview y compuertas deterministas G0->G1->G2. Usa "
                     "or27_search_task_catalog para descubrir las 128 plantillas verificadas u or27_create_task para delegar."
                 ),
@@ -1326,6 +1339,59 @@ def manejar_lote_o_mensaje_mcp(payload: dict | list, *, puente: PuenteControlOR2
     return manejar_mensaje_mcp_or27(payload, puente=puente)
 
 
+async def _manejar_mensaje_mcp_async(mensaje: dict, *, puente: PuenteControlOR27 | None = None) -> dict | None:
+    """Despacha `tools/call` con `wait_seconds > 0` usando `asyncio.sleep` sin bloquear workers del threadpool (U-7.8)."""
+    if isinstance(mensaje, dict) and mensaje.get("method") == "tools/call":
+        params = mensaje.get("params") if isinstance(mensaje.get("params"), dict) else {}
+        nombre_tool = str(params.get("name") or "")
+        args_tool = dict(params.get("arguments")) if isinstance(params.get("arguments"), dict) else {}
+        wait_s = int(args_tool.get("wait_seconds") or 0)
+        if wait_s > 0 and nombre_tool in ("or27_create_task", "or27_get_task_status", "or27_continue_task"):
+            ctrl = puente or PuenteControlOR27()
+            msg_sin_wait = {
+                **mensaje,
+                "params": {**params, "arguments": {**args_tool, "wait_seconds": 0}},
+            }
+            resp_inicial = await asyncio.to_thread(manejar_mensaje_mcp_or27, msg_sin_wait, puente=ctrl)
+            if not isinstance(resp_inicial, dict):
+                return resp_inicial
+            res_obj = resp_inicial.get("result") or {}
+            if res_obj.get("isError"):
+                return resp_inicial
+            try:
+                primero = json.loads(((res_obj.get("content") or [{}])[0]).get("text") or "{}")
+                tid = str(primero.get("task_id") or args_tool.get("task_id") or "")
+                if tid and primero.get("status") not in _ESTADOS_PAUSA_O_FIN:
+                    final_est = await ctrl.obtener_estado_tarea_async(tid, wait_seconds=wait_s)
+                    texto_seguro = _sanitizar_salida_mcp(json.dumps(final_est, ensure_ascii=False, indent=2))
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": mensaje.get("id"),
+                        "result": {"content": [{"type": "text", "text": texto_seguro}], "isError": False},
+                    }
+            except Exception:
+                return resp_inicial
+            return resp_inicial
+    return await asyncio.to_thread(manejar_mensaje_mcp_or27, mensaje, puente=puente)
+
+
+async def manejar_lote_o_mensaje_mcp_async(
+    payload: dict | list,
+    *,
+    puente: PuenteControlOR27 | None = None,
+) -> dict | list | None:
+    if isinstance(payload, list):
+        if not payload:
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Lote JSON-RPC vacío."}}
+        respuestas = []
+        for item in payload:
+            r = await _manejar_mensaje_mcp_async(item, puente=puente)
+            if r is not None:
+                respuestas.append(r)
+        return respuestas if respuestas else None
+    return await _manejar_mensaje_mcp_async(payload, puente=puente)
+
+
 def generar_configuraciones_clientes_mcp(
     *,
     raiz_proyecto: Path | None = None,
@@ -1411,7 +1477,7 @@ def estado_servidor_mcp() -> dict[str, Any]:
     return {
         "disponible": True,
         "nombre": NOMBRE_SERVIDOR_MCP,
-        "version": "6.1.0",
+        "version": VERSION_SERVIDOR_MCP,
         "protocolos": ["2024-11-05", "2025-03-26"],
         "acp_disponible": True,
         "acp_protocol_version": 1,

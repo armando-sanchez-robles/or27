@@ -866,4 +866,29 @@ Para retomar en cualquier sesión futura basta con consultar **[MEMORIA_DISENO_O
 
 ## Revisión profunda integral · 26 de diciembre de 2026 (noche)
 
-Diagnóstico sin cambios de código. Estado real de la batería en esta máquina: **53/54 suites** (falla `app.verificar_kaggle::test_07`, prueba no hermética que depende de si Modal está configurado). Se confirmaron cuatro problemas críticos (veto de suite anulable por el mismo revisor, ejecución de código generado en el host por cuatro caminos, preview en el mismo origen que la API con CSRF evitable, G0 sin contenido de adjuntos) y varios altos. Detalle en la bitácora del 26-dic (noche) de [MEMORIA_DISENO_OR27.md](MEMORIA_DISENO_OR27.md) y plan de remediación priorizado en su Sección 6. Las iteraciones 8–13 siguen sin commit. Pendiente: que el usuario decida qué bloques de remediación ejecutar.
+Diagnóstico sin cambios de código. Estado real de la batería en esta máquina: **53/54 suites** (falla `app.verificar_kaggle::test_07`, prueba no hermética que depende de si Modal está configurado). Se confirmaron cuatro problemas críticos (veto de suite anulable por el mismo revisor, ejecución de código generado en el host por cuatro caminos, preview en el mismo origen que la API con CSRF evitable, G0 sin contenido de adjuntos) y varios altos. Detalle en la bitácora del 26-dic (noche) de [MEMORIA_DISENO_OR27.md](MEMORIA_DISENO_OR27.md) y plan de remediación priorizado en su Sección 6.
+
+
+## Iteración 14 Completada · Saneamiento Integral Zero-Trust (`66` Mejoras `U-1.1..U-7.9`), `APIRouter` Modulares, `schema_migrations` y Cierre `OR27 v7.0.0` (`ADR-047`) · 27 de diciembre de 2026
+
+- **Fusión y ejecución completa de los 7 bloques ([PLAN_ITERACION_14.md](PLAN_ITERACION_14.md), decisiones `A1`–`A7`, commits atómicos locales por bloque, costo neto incremental `\$0.00`):**
+  1. **Paso Previo + Bloques 1 y 2 (`P0`):** `0` PII en repositorio, `.gitignore` y CI multi-OS endurecidos, `verificar_kaggle::test_07` hermética, `0` ejecución de código generado en el host Windows (`node --test`, `code_agent`, `axion_arm64`, `ecu_controller.py`), listas blancas estrictas de entorno, `/preview/{tid}/` en origen aislado (`127.0.0.1:8766` + `CSP: sandbox allow-scripts allow-forms`), autenticación criptográfica previa de Virtual API Keys + `OR27_REQUIRE_AUTH=1` + rol `admin` + anti-IDOR + anti-recursión HMAC en MCP/ACP, exclusión dura de familia en `verificacion.reparar()` sin reducción de aserciones AST, lectura real de bytes en `G0` (*fail-closed*), `Cancelar -> Reanudar` por `job_id`, liberación `try/finally` de `probe_in_flight`, consenso *fail-closed*, jueces cross-family en `imagen`/`multimedia` y veto determinista Node/TS.
+  2. **Bloques 3 y 4 (`P1`):** `max_costo_usd` activo solo en `aplicacion_activa` desde `inventario/precios_modelos.json` (`simulacion_paralela` intacta para Google AI Ultra 20x), `0` precios/créditos/topes fijos en código en todo `app/` y `evaluacion/`, resta exacta de `cached_tokens`/`reasoning_tokens`, guardas SQL `SUM/COUNT` *fail-closed*, cadena `HMAC-SHA256` con lock transaccional + recálculo en `drenar_spool()` + trigger `BEFORE DELETE OR UPDATE`, reparación de `or27_execute_sandbox` / `#gobierno` UI / pepper `N-1`, preservación de `DATABASE_URL` Neon sin exponer tokens maestros Upstash/QStash al contenedor LLM, activación viva de `PLAN_DAG` / `prompts.json` / `MCPS_CIENTIFICOS_8` / RBAC / `alineacion_defensas` / ocultamiento de `P2`, y paridad `PoolCloudSQL` + `--perfil integracion`.
+  3. **Bloques 5, 6 y 7 (`P2–P3`):** `#empresas` gobernado por `Selector` + `DespachadorDurable`, `modo_degradado: True` devolviendo `INCIERTO` (jamás `APROBADO` en plantillas o WAV senoidal), reparación de los 4 bugs online de Empresa #1, juez LLM cross-family en `Turnover Input Gate` + citas `DOI/arXiv/ISBN` reales, geometría paramétrica Blender auditando el `.stl` real, **`CRC-17`/`CRC-21` ISO 11898-1:2015** para `CAN-FD`, `10/10` semillas negativas rechazadas (`0 %` FPR en `Eval Gate 6/6`), oráculos estructurales `A1–A5`, concurrencia 20 hilos, modularización de `app/server.py` en `app/api/*.py` con `Depends(verificar_acceso_router)`, `app/almacen/migraciones.py` (`schema_migrations`) + reconciliación multi-worker respetando `lease_until > now`, `app.__version__ = "7.0.0"`, bloqueo de egress en `or27-polyglot-runner`, recolector de `or27-prev-*` y script `detener_or27_cloud.ps1`.
+- **Operación diaria y apagado limpio de costos Cloud:**
+  - Iniciar plano de control + Cloud SQL: `.\iniciar_or27_cloud.ps1`
+  - Recolectar previews expirados y apagar `or27-pg-central` (`\$0` en reposo): `.\detener_or27_cloud.ps1`
+- **Verificación integral (`55/55` suites offline + integración + UI + Eval Gate `6/6`):**
+  ```powershell
+  node --check app/ui.js
+  node --check app/empresas_ui.js
+  node --check app/guia_datos.js
+  python -X utf8 -B -m evaluacion.eval_gate
+  python -X utf8 -B -m evaluacion.confiabilidad_mast
+  python -X utf8 -B -m app.ejecutar_pruebas --workers 4
+  python -X utf8 -B -m app.ejecutar_pruebas --perfil integracion
+  ```
+- **Paso *opt-in* bajo confirmación explícita de cuota (`U-6.7` · `15 casos × 4 turnos × k=3`):**
+  ```powershell
+  python -X utf8 -B -m evaluacion.ejecutar --repeticiones 3 --confirmar-inferencia
+  ```

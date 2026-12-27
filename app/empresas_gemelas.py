@@ -2938,6 +2938,52 @@ def ejecutar_flujo_corrida(corrida_id: str, *, reanudando_ceo: bool = False) -> 
         else "Producto terminado y verificado por G2"
     )
 
+    return _cerrar_veredicto_y_publicar_corrida(
+        corrida_id=corrida_id,
+        corrida=corrida,
+        empresa=empresa,
+        deptos=deptos,
+        t_or27=t_or27,
+        paquete=paquete,
+        archivos_texto_sast=archivos_texto_sast,
+        lista_entregables=lista_entregables,
+        reportes_g2=reportes_g2,
+        rep_sec=rep_sec,
+        es_modo_offline=es_modo_offline,
+        modo_degradado=modo_degradado,
+        motivos_degradacion=motivos_degradacion,
+        status_corrida=status_corrida,
+        veredicto_corrida=veredicto_corrida,
+        stage_tarea=stage_tarea,
+        producto_principal=producto_principal,
+        titulo_producto=titulo_producto,
+        g2_producto_meta=g2_producto_meta,
+    )
+
+
+def _cerrar_veredicto_y_publicar_corrida(
+    *,
+    corrida_id: str,
+    corrida: dict[str, Any],
+    empresa: dict[str, Any],
+    deptos: list[dict[str, Any]],
+    t_or27: dict[str, Any],
+    paquete: dict[str, bytes | str],
+    archivos_texto_sast: list[dict[str, str]],
+    lista_entregables: list[dict[str, Any]],
+    reportes_g2: list[dict[str, Any]],
+    rep_sec: dict[str, Any],
+    es_modo_offline: bool,
+    modo_degradado: bool,
+    motivos_degradacion: list[str],
+    status_corrida: str,
+    veredicto_corrida: str,
+    stage_tarea: str,
+    producto_principal: str,
+    titulo_producto: str,
+    g2_producto_meta: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Fase final modularizada de `ejecutar_flujo_corrida`: audita SOP RFC 2119, publica tarea/corrida y sella memoria episódica (U-7.2)."""
     t_or27["flujo"]["g2_sec"] = rep_sec
     t_or27["flujo"]["corrida_empresa_id"] = corrida["id"]
     t_or27["flujo"]["modo_degradado"] = modo_degradado

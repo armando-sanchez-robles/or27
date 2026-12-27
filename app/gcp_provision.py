@@ -326,6 +326,10 @@ def aprovisionar_runner(forzar_build: bool = False) -> dict:
     jobs = _gcloud("run", "jobs", "list", f"--region={cfg.region}", f"--project={cfg.project_id}")
     existe_job = any(j.get("metadata", {}).get("name") == CLOUD_RUN_JOB for j in jobs)
     accion_job = "update" if existe_job else "create"
+    args_red_aislada: list[str] = ["--set-env-vars=OR27_NETWORK_DISABLED=1"]
+    vpc_runner = (os.getenv("OR27_RUNNER_VPC_NETWORK") or getattr(cfg, "vpc_network", "") or "").strip()
+    if vpc_runner:
+        args_red_aislada.extend([f"--network={vpc_runner}", "--vpc-egress=private-ranges-only"])
     _gcloud(
         "run", "jobs", accion_job, CLOUD_RUN_JOB,
         f"--image={imagen_inmutable}",
@@ -336,6 +340,7 @@ def aprovisionar_runner(forzar_build: bool = False) -> dict:
         "--cpu=2",
         "--memory=2Gi",
         "--task-timeout=600s",
+        *args_red_aislada,
         f"--project={cfg.project_id}",
     )
 
@@ -718,9 +723,11 @@ def main(argv=None) -> int:
             "sql-ready",
             "sql-stop",
             "sql-schema",
+            "gc-previews",
         ),
     )
     parser.add_argument("--rebuild", action="store_true", help="Fuerza recompilar la imagen del runner en Cloud Build.")
+    parser.add_argument("--max-edad-s", type=int, default=7200, help="Edad máxima en segundos para recolectar previews or27-prev-* inactivos.")
     args = parser.parse_args(argv)
     try:
         if args.operacion == "aprovisionar":
@@ -743,6 +750,10 @@ def main(argv=None) -> int:
             from .almacen import postgres
 
             salida = postgres.aplicar_esquema_admin_gcp()
+        elif args.operacion == "gc-previews":
+            from . import gcp_preview
+
+            salida = gcp_preview.recolectar_previews_expirados(max_edad_segundos=max(60, int(args.max_edad_s)))
         else:
             salida = controlar_sql(False)
     except (ErrorSeguridadGCP, ErrorAprovisionamientoGCP) as exc:

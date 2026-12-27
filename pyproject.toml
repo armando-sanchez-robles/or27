@@ -1,7 +1,7 @@
 [project]
 name = "or27"
-version = "4.2.0"
-description = "Orquestador local multi-modelo con verificación independiente y ejecución aislada."
+version = "7.0.0"
+description = "Plataforma autónoma de ejecución general multi-familia con verificación determinista G0-G1-G2 y ejecución aislada Zero-Trust en Google Cloud."
 requires-python = ">=3.13"
 
 [tool.or27]
@@ -29,5 +29,40 @@ suites_offline = [
     "app.verificar_resiliencia",
     "app.verificar_seguridad_llm",
     "app.verificar_sre_compliance",
+    "app.verificar_federacion_frontera",
+    "app.verificar_kaggle",
+    "app.verificar_fase1_cero_cuenta",
+    "app.verificar_modal",
+    "app.verificar_neon",
+    "app.verificar_upstash",
+    "app.verificar_deepgram",
+    "app.verificar_wolfram",
+    "app.verificar_groq",
+    "app.verificar_cerebras",
+    "app.verificar_tavily",
+    "app.verificar_cohere",
+    "app.verificar_fred",
+    "app.verificar_tiingo",
+    "app.verificar_nvidia_nim",
+    "app.verificar_e2b",
+    "app.verificar_coherencia_flujo",
+    "app.verificar_mcp_servidor",
+    "app.verificar_empresas_gemelas",
+    "app.verificar_iteracion_8",
+    "app.verificar_empresa_corporativa",
+    "app.verificar_empresa_foresight",
+    "app.verificar_lyria",
+    "app.verificar_physical_ai_axion",
+    "app.verificar_alineacion_entropica",
+    "app.verificar_stanford_pm_empresa2",
+    "app.verificar_empresa1_universal_editorial",
+    "app.verificar_lidr_ai_engineer_empresa2",
+    "app.verificar_blender_estudio",
+    "app.verificar_memoria_episodica_funes",
+    "app.verificar_iteracion_14",
     "evaluacion.verificar_azure",
+]
+
+suites_integracion = [
+    "app.verificar_integracion_viva",
 ]

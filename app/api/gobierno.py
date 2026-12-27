@@ -1,0 +1,136 @@
+"""Router de dominio: Gobierno de Virtual API Keys (`or27_vk_*`), Auditoría Forense y Pre-Filtro GEPA (U-7.1 · ADR-047)."""
+from __future__ import annotations
+
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from .. import gobierno_claves
+from .dependencias import exigir_rol_admin, verificar_acceso_router
+
+router = APIRouter(
+    prefix="/api/gobierno",
+    tags=["gobierno"],
+    dependencies=[Depends(verificar_acceso_router), Depends(exigir_rol_admin)],
+)
+
+router_evaluacion = APIRouter(
+    prefix="/api/evaluacion",
+    tags=["evaluacion"],
+    dependencies=[Depends(verificar_acceso_router)],
+)
+
+
+class EmisionClaveVirtualSolicitud(BaseModel):
+    nombre: str = Field(min_length=2, max_length=120)
+    tenant_id: str = Field(min_length=2, max_length=80)
+    allowed_models: list[str] = Field(default_factory=list, max_length=50)
+    rpm_limit: int = Field(default=60, ge=1, le=10000)
+    tpm_limit: int = Field(default=250000, ge=1000, le=50000000)
+    max_daily_usd: float = Field(default=15.0, gt=0, le=50000)
+    modo_finops: Literal["simulacion_paralela", "aplicacion_activa"] = "simulacion_paralela"
+    ttl_dias: float | None = Field(default=90.0, gt=0, le=3650)
+
+
+class RotacionClaveVirtualSolicitud(BaseModel):
+    ventana_gracia_s: float = Field(default=3600.0, ge=0, le=604800)
+    ttl_dias: float | None = Field(default=90.0, gt=0, le=3650)
+
+
+class GepaEvolucionSolicitud(BaseModel):
+    plantilla_clave: str = Field(default="productor", max_length=48)
+    trazas_fallo: list[dict] | None = None
+    generar_script_kaggle: bool = True
+
+
+@router.get("/claves")
+def gobierno_listar_claves(request: Request, tenant_id: str = ""):
+    return {"claves": gobierno_claves.listar_claves_virtuales(tenant_id=tenant_id)}
+
+
+@router.post("/claves")
+def gobierno_emitir_clave(request: Request, body: EmisionClaveVirtualSolicitud):
+    try:
+        return gobierno_claves.emitir_clave_virtual(
+            nombre=body.nombre,
+            tenant_id=body.tenant_id,
+            allowed_models=body.allowed_models,
+            rpm_limit=body.rpm_limit,
+            tpm_limit=body.tpm_limit,
+            max_daily_usd=body.max_daily_usd,
+            modo_finops=body.modo_finops,
+            ttl_dias=body.ttl_dias,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/claves/{key_id}/rotar")
+def gobierno_rotar_clave(request: Request, key_id: str, body: RotacionClaveVirtualSolicitud):
+    try:
+        return gobierno_claves.rotar_clave_virtual(
+            key_id,
+            ventana_gracia_s=body.ventana_gracia_s,
+            ttl_dias=body.ttl_dias,
+        )
+    except KeyError as exc:
+        raise HTTPException(404, "Virtual API Key no encontrada.") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.delete("/claves/{key_id}")
+def gobierno_revocar_clave(request: Request, key_id: str):
+    try:
+        return gobierno_claves.revocar_clave_virtual(key_id)
+    except KeyError as exc:
+        raise HTTPException(404, "Virtual API Key no encontrada.") from exc
+
+
+@router.get("/gcp-api-keys")
+def gobierno_auditar_gcp_keys(request: Request):
+    return gobierno_claves.auditar_gcp_api_keys()
+
+
+@router.get("/auditoria")
+def gobierno_auditoria_forense(
+    request: Request,
+    tenant_id: str = "",
+    outcome: Literal["", "allow", "deny"] = "",
+    limite: int = 50,
+    cloud_logs: bool = False,
+):
+    return gobierno_claves.auditoria_forense_credenciales(
+        tenant_id=tenant_id,
+        outcome=outcome,
+        limite=max(1, min(200, int(limite))),
+        incluir_cloud_audit_logs=bool(cloud_logs),
+    )
+
+
+@router_evaluacion.get("/gepa")
+def gepa_estado_rapido_endpoint(plantilla_clave: str = "productor"):
+    from evaluacion import optimizar_prompts_gepa
+
+    try:
+        return optimizar_prompts_gepa.ejecutar_ciclo_gepa(
+            plantilla_clave=plantilla_clave,
+            generar_script_kaggle=True,
+        )
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router_evaluacion.post("/gepa/evolucionar")
+def gepa_evolucionar_endpoint(body: GepaEvolucionSolicitud):
+    from evaluacion import optimizar_prompts_gepa
+
+    try:
+        return optimizar_prompts_gepa.ejecutar_ciclo_gepa(
+            plantilla_clave=body.plantilla_clave,
+            trazas_fallo=body.trazas_fallo,
+            generar_script_kaggle=body.generar_script_kaggle,
+        )
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc

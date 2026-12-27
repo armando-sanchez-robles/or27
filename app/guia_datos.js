@@ -1,13 +1,13 @@
 "use strict";
 
 /*
- * OR27 v6.0 · Guía Maestra Interactiva, Diagramas de Arquitectura e Inventario Exhaustivo de Tareas
+ * OR27 v7.0 · Guía Maestra Interactiva, Diagramas de Arquitectura e Inventario Exhaustivo de Tareas
  * 16 Categorías · 128 Tipos de Tareas Ejecutables · 5 Diagramas SVG Interactivos · 8 Flujos Operativos
  * Cero secretos · Cero PII · Sin dependencias ni CDNs externos.
  */
 
 window.OR27_GUIA_MAESTRA = {
-  version: "OR27 v6.0",
+  version: "OR27 v7.0",
   kpis: [
     {etiqueta: "Taxonomía Ejecutable", valor: "16 Categorías · 128 Tareas", detalle: "Plantillas listas para cargar en 1 clic"},
     {etiqueta: "Federación Cognitiva", valor: "10 Familias · 9 Suscripciones", detalle: "$0.00 costo marginal en rutas planas"},
@@ -22,7 +22,7 @@ window.OR27_GUIA_MAESTRA = {
       subtitulo: "Ciclo completo Zero-Trust desde la solicitud hasta el entregable certificado y auditable",
       resumen: "Toda tarea atraviesa cinco barreras deterministas: saneamiento de entrada y DLP/Prompt Guard 2 en G0, planificación DAG con privilegio mínimo en G1, ejecución sin credenciales en uno de los 8 carriles aislados, verificación ciega e inspectores de formato/seguridad en G2 junto a un revisor independiente en P0, y sellado criptográfico SHA-256 con contabilidad FinOps FOCUS 1.1.",
       svg: `<svg viewBox="0 0 980 390" role="img" aria-label="Diagrama del flujo maestro extremo a extremo en OR27">
-        <title>Flujo Maestro Extremo a Extremo OR27 v6.0</title>
+        <title>Flujo Maestro Extremo a Extremo OR27 v7.0</title>
         <defs>
           <marker id="ag1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
             <path d="M 0 1 L 10 5 L 0 9 z" fill="#0a7059"/>
@@ -32,7 +32,7 @@ window.OR27_GUIA_MAESTRA = {
           </marker>
         </defs>
         <rect x="8" y="8" width="964" height="374" rx="16" fill="#f7fbf9" stroke="#cbe0d7"/>
-        <text x="26" y="34" fill="#095845" font-size="13" font-weight="700">PLANO DE CONTROL ZERO-TRUST · OR27 v6.0 (us-central1 + Federación de 10 Familias Frontera)</text>
+        <text x="26" y="34" fill="#095845" font-size="13" font-weight="700">PLANO DE CONTROL ZERO-TRUST · OR27 v7.0 (us-central1 + Federación de 10 Familias Frontera)</text>
 
         <!-- Fila superior: Ingreso -> G0 -> Memoria -> G1/Selector -->
         <rect x="24" y="54" width="166" height="92" rx="12" fill="#ffffff" stroke="#8ec7b3" stroke-width="1.6"/>
@@ -365,7 +365,7 @@ window.OR27_GUIA_MAESTRA = {
       subtitulo: "Carriles especializados para producción audiovisual MiniMax-H3, audio masivo Deepgram/Groq, Vertex AI y SaaS",
       resumen: "Además de software y documentos, OR27 cuenta con cuatro motores multimodales e interactivos gobernados por compuertas físicas (ffprobe, streaming DSP en <2 MiB RAM, revisor visual independiente y proxy OIDC con bases de datos efímeras).",
       svg: `<svg viewBox="0 0 980 390" role="img" aria-label="Diagrama de los 4 pipelines multimodales y Full-Stack de OR27">
-        <title>Pipelines Multimodales y Full-Stack de OR27 v6.0</title>
+        <title>Pipelines Multimodales y Full-Stack de OR27 v7.0</title>
         <rect x="8" y="8" width="964" height="374" rx="16" fill="#f7fbf9" stroke="#cbe0d7"/>
         <text x="26" y="34" fill="#095845" font-size="13" font-weight="700">4 CARRILES MULTIMODALES E INTERACTIVOS VERIFICADOS FÍSICAMENTE</text>
 
@@ -1143,7 +1143,7 @@ window.OR27_GUIA_MAESTRA = {
           perfil_mcp: "P1",
           auditoria_profunda: false,
           entregables: "Desarrollo analítico paso a paso y script Python de doble verificación numérica",
-          prompt: "Resuelve de forma simbólica exacta y verifica con Wolfram|Alpha y cuadratura numérica en Python las siguientes integrales impropias: (1) integral de 0 a infinito de (x^3 / (e^x - 1)) dx, y (2) integral de 0 a infinito de (cos(2x) / (x^2 + 9)) dx, explicando cada paso analítico."
+          prompt: "Resuelve de forma simbólica exacta y verifica con Wolfram|Alpha y un módulo Python (calculo_integrales.py + test_calculo_integrales.py con unittest) las siguientes integrales impropias: (1) integral de 0 a infinito de (x^3 / (e^x - 1)) dx, y (2) integral de 0 a infinito de (cos(2x) / (x^2 + 9)) dx, documentando el desarrollo analítico."
         },
         {
           id: "t-06-2",
@@ -1567,7 +1567,7 @@ window.OR27_GUIA_MAESTRA = {
           perfil_mcp: "P0",
           auditoria_profunda: false,
           entregables: "Aplicación GUI Linux modular con controlador testeable y renderizado PNG",
-          prompt: "Desarrolla una aplicación científica en Python con arquitectura MVC limpia (controlador 100 % verificable sin pantalla + interfaz gráfica Tkinter / renderizador PNG de respaldo) para diseñar filtros digitales FIR/IIR, mostrando diagrama de respuesta en frecuencia, polos/ceros y exportación de coeficientes en CSV."
+          prompt: "Desarrolla una aplicación científica en Python con arquitectura MVC limpia (controlador 100 % verificable sin pantalla + suite test_filtros.py con unittest + interfaz gráfica Tkinter / renderizador PNG de respaldo) para diseñar filtros digitales FIR/IIR, mostrando diagrama de respuesta en frecuencia, polos/ceros y exportación de coeficientes en CSV."
         },
         {
           id: "t-09-5",
@@ -2493,16 +2493,16 @@ window.OR27_GUIA_MAESTRA = {
         {
           id: "t-16-6",
           codigo: "T-16.6",
-          titulo: "Coordinación ejecutiva asistida sobre Gmail, Calendar y Drive con pausa HITL (Perfil P2)",
-          subtipo: "P2 · Productividad + HITL Obligatorio",
-          descripcion: "Sintetiza agendas, prepara borradores de respuesta o propone bloques de reunión en P2 deteniéndose siempre en esperando_aprobacion antes de escribir afuera.",
-          flujo: ["P2 · Lectura con redacción DLP L1", "Preparación de borrador/agenda", "Compuerta HITL esperando_aprobacion", "Aprobación o rechazo humano en UI", "Bitácora auditable"],
+          titulo: "Coordinación ejecutiva asistida de agendas, minutas y borradores con pausa HITL",
+          subtipo: "Productividad Ejecutiva + HITL Obligatorio",
+          descripcion: "Sintetiza agendas, prepara borradores de respuesta o propone bloques de reunión aplicando redacción DLP L1 y revisión humana explícita antes de cualquier envío externo.",
+          flujo: ["Lectura local con redacción DLP L1", "Preparación de borrador/agenda", "Compuerta HITL esperando_aprobacion", "Aprobación o rechazo humano en UI", "Bitácora auditable"],
           modo: "texto",
           carril: "cloud_run_job",
-          perfil_mcp: "P2",
+          perfil_mcp: "P0",
           auditoria_profunda: false,
           entregables: "Resumen ejecutivo de agenda/pendientes y borradores sujetos a aprobación humana",
-          prompt: "En Perfil P2 de productividad ejecutiva, organiza un plan semanal de bloques de trabajo profundo, revisión de arquitectura y seguimiento de entregables críticos, preparando plantillas claras de comunicación de avance listas para revisión humana antes de cualquier envío externo."
+          prompt: "Organiza un plan semanal ejecutivo de bloques de trabajo profundo, revisión de arquitectura y seguimiento de entregables críticos, preparando plantillas claras de comunicación de avance en Markdown y un validador Python con pruebas unittest que verifique ausencia de PII antes de cualquier envío externo."
         },
         {
           id: "t-16-7",
@@ -2537,11 +2537,11 @@ window.OR27_GUIA_MAESTRA = {
   ],
 
   playbookArquitecturaAxionPhysicalAI: {
-    version: "ADR-040 · OR27 v6.5",
+    version: "ADR-047 · OR27 v7.0",
     titulo: "Referencia Google Cloud AI Solutions Architect · Google Axion (Armv9) & Shift-Left Physical AI",
     regionActiva: "us-central1",
     carrilIntegrado: "axion_arm64",
-    compuertaHardware: "G2-HardwareTwin (SimuladorSoCVirtualOR27 · VSI CAN-FD CRC-15 + Renode/QEMU Arm)",
+    compuertaHardware: "G2-HardwareTwin (SimuladorSoCVirtualOR27 · CAN-FD ISO 11898-1 CRC-17/21 + CAN 2.0B CRC-15)",
     matrizDecisionGCP: [
       {
         familia: "Google Axion N4A (Arm Neoverse N3)",

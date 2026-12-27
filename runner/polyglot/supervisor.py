@@ -23,6 +23,7 @@ from app import artefactos, ejecucion_contratos as contratos  # noqa: E402
 UID_NOBODY = 65534
 GID_NOBODY = 65534
 PR_SET_NO_NEW_PRIVS = 38
+CLONE_NEWNET = 0x40000000
 READINESS_SEGUNDOS = 8
 
 
@@ -57,11 +58,17 @@ def _subir_put(url: str, datos: bytes, content_type: str = "application/zip") ->
             raise RuntimeError(f"Error HTTP {resp.status} al subir artefactos a GCS.")
 
 
-def _reducir_privilegios():
+def _reducir_privilegios(*, aislar_red_kernel: bool = False):
     if os.name == "nt" or os.geteuid() != 0:
         return None
 
     def _preexec():
+        if aislar_red_kernel:
+            try:
+                libc_net = ctypes.CDLL("libc.so.6")
+                libc_net.unshare(CLONE_NEWNET)
+            except Exception:
+                pass
         os.setgroups([])
         os.setgid(GID_NOBODY)
         os.setuid(UID_NOBODY)
@@ -72,6 +79,59 @@ def _reducir_privilegios():
             pass
 
     return _preexec
+
+
+def _instalar_guarda_sin_red_subproceso(env_destino: dict) -> None:
+    """Instala guardas de socket solo-loopback en Python (`sitecustomize.py`) y Node (`--require`) cuando `OR27_NETWORK_DISABLED=1` (U-7.7)."""
+    guard_dir = Path("/tmp/_or27_netguard")
+    guard_dir.mkdir(parents=True, exist_ok=True)
+    py_guard = guard_dir / "sitecustomize.py"
+    py_guard.write_text(
+        "import socket as _s\n"
+        "_orig_connect = _s.socket.connect\n"
+        "_orig_connect_ex = _s.socket.connect_ex\n"
+        "def _es_loopback(addr):\n"
+        "    if not isinstance(addr, tuple) or not addr:\n"
+        "        return True\n"
+        "    h = str(addr[0] or '').strip().lower()\n"
+        "    return h in ('127.0.0.1', 'localhost', '::1', '0.0.0.0') or h.startswith('127.')\n"
+        "def _chk_connect(self, addr):\n"
+        "    if not _es_loopback(addr):\n"
+        "        raise PermissionError(f'Egress de red externa deshabilitado en or27-polyglot-runner: {addr!r}')\n"
+        "    return _orig_connect(self, addr)\n"
+        "def _chk_connect_ex(self, addr):\n"
+        "    if not _es_loopback(addr):\n"
+        "        raise PermissionError(f'Egress de red externa deshabilitado en or27-polyglot-runner: {addr!r}')\n"
+        "    return _orig_connect_ex(self, addr)\n"
+        "_s.socket.connect = _chk_connect\n"
+        "_s.socket.connect_ex = _chk_connect_ex\n",
+        encoding="utf-8",
+    )
+    js_guard = guard_dir / "netguard.cjs"
+    js_guard.write_text(
+        "'use strict';\n"
+        "const net = require('node:net');\n"
+        "const origConnect = net.Socket.prototype.connect;\n"
+        "net.Socket.prototype.connect = function(...args) {\n"
+        "  const opt = (typeof args[0] === 'object' && args[0] !== null) ? args[0] : { host: typeof args[1] === 'string' ? args[1] : '127.0.0.1' };\n"
+        "  const h = String(opt.host || '127.0.0.1').trim().toLowerCase();\n"
+        "  if (h && !['127.0.0.1', 'localhost', '::1'].includes(h) && !h.startsWith('127.')) {\n"
+        "    throw new Error('Egress de red externa deshabilitado en or27-polyglot-runner: ' + h);\n"
+        "  }\n"
+        "  return origConnect.apply(this, args);\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    if os.name != "nt" and os.geteuid() == 0:
+        os.chown(guard_dir, 0, 0)
+        guard_dir.chmod(0o755)
+        for f_g in (py_guard, js_guard):
+            os.chown(f_g, 0, 0)
+            f_g.chmod(0o644)
+    prev_py = env_destino.get("PYTHONPATH", "")
+    env_destino["PYTHONPATH"] = f"{guard_dir}:{prev_py}" if prev_py else str(guard_dir)
+    prev_node = env_destino.get("NODE_OPTIONS", "")
+    env_destino["NODE_OPTIONS"] = f"--require={js_guard} {prev_node}".strip()
 
 
 def _ruta_segura_workspace(workspace: Path, relativa: str) -> Path:
@@ -238,7 +298,7 @@ def _iniciar_web(workspace: Path, env_base: dict, dir_meta: Path):
     return proc, tmp_dir, env_web, puerto
 
 
-def _ejecutar_streaming(cmd: list[str], cwd: Path, env: dict, plazo: int) -> tuple[int, str, bool]:
+def _ejecutar_streaming(cmd: list[str], cwd: Path, env: dict, plazo: int, *, aislar_red_kernel: bool = False) -> tuple[int, str, bool]:
     proc = subprocess.Popen(
         cmd,
         cwd=cwd,
@@ -247,7 +307,7 @@ def _ejecutar_streaming(cmd: list[str], cwd: Path, env: dict, plazo: int) -> tup
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         start_new_session=True,
-        preexec_fn=_reducir_privilegios(),
+        preexec_fn=_reducir_privilegios(aislar_red_kernel=aislar_red_kernel),
     )
     acumulado = bytearray()
 
@@ -313,6 +373,9 @@ def main() -> int:
         "OR27_INPUT_DIR": str(dir_input),
         "OR27_OUTPUT_DIR": str(dir_out),
     }
+    red_deshabilitada = (os.getenv("OR27_NETWORK_DISABLED") or "1").strip() != "0" and not bool(spec.get("permitir_red_externa"))
+    if red_deshabilitada:
+        _instalar_guarda_sin_red_subproceso(env_limpio)
 
     es_prueba = spec.get("comando_id") in ("python_unittest", "python_pytest", "node_test")
     patron = spec.get("patron_pruebas", "test*.py")

@@ -89,12 +89,10 @@ ESQUEMA_GUION_CINE: dict[str, Any] = {
 
 
 def slug_video_comercial(titulo: str, *, es_serie: bool, numero_episodio: int = 1) -> str:
-    trans = str.maketrans("áéíóúÁÉÍÓÚñÑüÜ", "aeiouAEIOUnNuU")
-    base = (titulo or "cortometraje").translate(trans).lower()
-    limpio = re.sub(r"[^a-z0-9]+", "_", base).strip("_")[:42] or "cortometraje"
-    if es_serie:
-        return f"{limpio}_ep{numero_episodio:02d}_final.mp4"
-    return f"{limpio}_cortometraje_final.mp4"
+    from . import empresas_taller_comun as tcomun
+
+    sufijo = f"_ep{numero_episodio:02d}_final.mp4" if es_serie else "_cortometraje_final.mp4"
+    return tcomun.slug_comercial(titulo, sufijo, max_len=42, fallback="cortometraje")
 
 
 def validar_storyboard_como_input_cine(guion_cine: dict[str, Any]) -> tuple[bool, list[str]]:
@@ -201,10 +199,9 @@ def _guion_cine_respaldo(objetivo: str, *, duracion_objetivo_s: int, es_serie: b
 
 
 def _hex_a_rgb(hex_col: str, defecto: tuple[int, int, int] = (24, 62, 82)) -> tuple[int, int, int]:
-    s = (hex_col or "").strip().lstrip("#")
-    if len(s) == 6 and all(c in "0123456789abcdefABCDEF" for c in s):
-        return int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
-    return defecto
+    from . import empresas_taller_comun as tcomun
+
+    return tcomun.hex_a_rgb(hex_col, defecto)
 
 
 def _pintar_keyframe_cinematografico_pil(numero: int, total: int, paleta_hex: str, es_hoja_personaje: bool = False) -> bytes:

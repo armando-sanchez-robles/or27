@@ -1,0 +1,196 @@
+"""Router de dominio: Salud, Sesión, FinOps FOCUS 1.1, CodeAgent, Capacidades e Inventario (U-7.1 · ADR-047)."""
+from __future__ import annotations
+
+import copy
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, Field
+
+from .. import (
+    audio,
+    blender_estudio,
+    cerebras_integracion,
+    code_agent,
+    cohere_integracion,
+    deepgram_integracion,
+    e2b_integracion,
+    ejecucion,
+    estado as db,
+    estrategias,
+    finanzas_publicas,
+    finops,
+    finops_conciliacion,
+    fred_integracion,
+    gcp_preview,
+    groq_integracion,
+    imagen,
+    kaggle_integracion,
+    mcp_servidor,
+    memoria_episodica,
+    modal_integracion,
+    neon_integracion,
+    nvidia_nim_integracion,
+    observabilidad,
+    tavily_integracion,
+    tiingo_integracion,
+    upstash_integracion,
+    wolfram_integracion,
+)
+from ..proveedores import CATALOGO, RUTAS
+from .dependencias import exigir_rol_admin, verificar_acceso_router
+
+router = APIRouter(tags=["salud-finops"], dependencies=[Depends(verificar_acceso_router)])
+
+
+class PoliticaFinOpsSolicitud(BaseModel):
+    modo_finops: Literal["simulacion_paralela", "aplicacion_activa"] | None = None
+    tarea_max_api_usd: float | None = Field(default=None, gt=0, le=500)
+    diario_proyecto_max_api_usd: float | None = Field(default=None, gt=0, le=5000)
+    mensual_global_max_api_usd: float | None = Field(default=None, gt=0, le=50000)
+    restablecer: bool = False
+
+
+class CodeAgentEjecucionSolicitud(BaseModel):
+    objetivo: str = Field(min_length=3, max_length=8000)
+    insumos: dict = Field(default_factory=dict)
+    codigo_python: str = Field(min_length=3, max_length=120000)
+    carril_preferido: str = Field(default="auto", max_length=32)
+    timeout_s: float = Field(default=25.0, ge=2.0, le=120.0)
+    task_id: str = Field(default="", max_length=80)
+
+
+@router.get("/api/sesion")
+def sesion():
+    from .. import server as _srv
+
+    return {"csrf_token": _srv.token_csrf_actual(), "telemetria": _srv._resumen_cloud_y_telemetria()}
+
+
+@router.get("/api/salud")
+def salud():
+    return {
+        **observabilidad.panel_salud(),
+        "estrategias": estrategias.REGISTRO.listar(),
+    }
+
+
+@router.get("/api/code-agent/estado")
+def obtener_estado_code_agent():
+    return code_agent.estado_code_agent()
+
+
+@router.post("/api/code-agent/ejecutar")
+def ejecutar_code_agent_endpoint(req: Request, body: CodeAgentEjecucionSolicitud):
+    from .. import server as _srv
+
+    if _srv._es_contexto_navegador(req) and not _srv._token_valido(req.headers.get(_srv.CSRF_HEADER)):
+        raise HTTPException(403, "Token anti-CSRF inválido o ausente.")
+    try:
+        return code_agent.ejecutar_turno_code_agent(
+            objetivo=body.objetivo,
+            insumos=body.insumos,
+            codigo_python=body.codigo_python,
+            carril_preferido=body.carril_preferido,
+            timeout_s=body.timeout_s,
+            task_id=body.task_id,
+        )
+    except code_agent.ErrorSeguridadCodeAgent as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/api/finops/conciliacion")
+def finops_conciliar(dias: int = 30):
+    return finops_conciliacion.conciliar_costos(dias=max(1, min(365, int(dias))))
+
+
+@router.get("/api/finops/resumen")
+def finops_resumen(tenant_id: str = "", limite_tareas: int = 25):
+    return finops.resumen_tablero_finops(tenant_id=tenant_id, limite_tareas=max(1, min(200, int(limite_tareas))))
+
+
+@router.post("/api/finops/modo", dependencies=[Depends(exigir_rol_admin)])
+def finops_actualizar_modo(request: Request, body: PoliticaFinOpsSolicitud):
+    if body.restablecer:
+        return finops.restablecer_politica_finops()
+    return finops.configurar_politica_finops(
+        modo_finops=body.modo_finops,
+        tarea_max_api_usd=body.tarea_max_api_usd,
+        diario_proyecto_max_api_usd=body.diario_proyecto_max_api_usd,
+        mensual_global_max_api_usd=body.mensual_global_max_api_usd,
+    )
+
+
+@router.get("/api/finops/showback")
+def finops_showback(formato: Literal["json", "csv"] = "json", dias: int = 30, tenant_id: str = ""):
+    salida = finops.generar_showback_focus(
+        dias=max(1, min(365, int(dias))),
+        tenant_id=tenant_id,
+        formato=formato,
+    )
+    if formato == "csv":
+        return Response(
+            content=str(salida),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="or27-finops-showback-focus.csv"'},
+        )
+    return salida
+
+
+@router.get("/api/capacidades")
+def capacidades():
+    from .. import server as _srv
+
+    return dict(
+        imagen=imagen.disponible(),
+        audio=audio.disponible(),
+        ejecutar=ejecucion.disponible(),
+        kaggle=kaggle_integracion.estado_kaggle(),
+        modal=modal_integracion.estado_modal(),
+        neon=neon_integracion.estado_neon(),
+        upstash=upstash_integracion.estado_upstash(),
+        deepgram=deepgram_integracion.estado_deepgram(),
+        wolfram=wolfram_integracion.estado_wolfram(),
+        groq=groq_integracion.estado_groq(),
+        cerebras=cerebras_integracion.estado_cerebras(),
+        tavily=tavily_integracion.estado_tavily(),
+        cohere=cohere_integracion.estado_cohere(),
+        fred=fred_integracion.estado_fred(),
+        tiingo=tiingo_integracion.estado_tiingo(),
+        nvidia_nim=nvidia_nim_integracion.estado_nvidia_nim(),
+        e2b=e2b_integracion.estado_e2b(),
+        blender_estudio=blender_estudio.estado_blender_estudio(),
+        memoria_episodica=memoria_episodica.estado_memoria_episodica(),
+        mcp_or27=mcp_servidor.estado_servidor_mcp(),
+        conectores_cero_cuenta=finanzas_publicas.estado_proveedores_cero_cuenta(),
+        preview_origin=f"http://127.0.0.1:{gcp_preview.puerto_preview_local()}",
+        cloud=_srv._resumen_cloud_y_telemetria(),
+    )
+
+
+@router.get("/api/inventario")
+def inventario():
+    historial = db.metricas()
+    interfaces = copy.deepcopy(list(CATALOGO.values()))
+    for cli in interfaces:
+        for m in cli["modelos"]:
+            ruta = RUTAS.get(cli["id"] + ":" + m["id"])
+            m["activo"] = bool(ruta and ruta.binario and ruta.prioridad)
+            m["reserva"] = bool(ruta and ruta.binario and not ruta.prioridad)
+            if ruta and not ruta.binario:
+                m["estado"] = "No se detectó el ejecutable con la versión inventariada al arrancar."
+            m["historial"] = historial.get(
+                (ruta.clave, ruta.version) if ruta else None,
+                {"intentos": 0, "aprobados": 0, "errores": 0},
+            )
+    return {"fecha": "2026-12-27", "interfaces": interfaces}
+
+
+@router.get("/api/fichas/{ficha}")
+def ficha(ficha: str):
+    if ficha not in {f for c in CATALOGO.values() for f in (c["ficha"], c.get("pruebas_v3")) if f}:
+        raise HTTPException(404, "Ficha desconocida.")
+    return FileResponse(db.ROOT / "inventario" / (ficha + ".md"), media_type="text/plain")

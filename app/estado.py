@@ -113,18 +113,9 @@ def iniciar():
             profile TEXT NOT NULL, input_sha256 TEXT NOT NULL, payload TEXT NOT NULL, real TEXT NOT NULL,
             cost REAL, event_id INTEGER, created REAL NOT NULL,
             PRIMARY KEY(task_id,stage,profile,input_sha256))""")
-        for table, cols in {"tasks": ["veredicto", "flujo"],
-                            "events": ["categoria", "motivo", "modelo_real", "version", "calidad", "codigo"]}.items():
-            keys = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
-            for col in cols:
-                if col not in keys:
-                    db.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT DEFAULT ''")
-        task_columns = {r["name"] for r in db.execute("PRAGMA table_info(tasks)")}
-        if "generation" not in task_columns:
-            db.execute("ALTER TABLE tasks ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
-        cap_columns = {r["name"] for r in db.execute("PRAGMA table_info(captures)")}
-        if "manifest" not in cap_columns:
-            db.execute("ALTER TABLE captures ADD COLUMN manifest TEXT NOT NULL DEFAULT '{}'")
+        from .almacen import migraciones
+
+        migraciones.aplicar_migraciones_sqlite(db)
         db.execute("""INSERT OR IGNORE INTO snapshot_revisions(task_id,turno,revision,manifest,review,status,veredicto,created)
                       SELECT task_id,turno,0,manifest,review,status,veredicto,created FROM snapshots""")
         db.execute("CREATE INDEX IF NOT EXISTS por_tarea ON events(task_id,id)")
@@ -139,7 +130,26 @@ def iniciar():
             status, stage = TERMINALES[verdict]
             db.execute("UPDATE tasks SET status=?,stage=?,veredicto=? WHERE id=?",
                        (status, stage, verdict, fila["id"]))
-        interrupted = db.execute("SELECT id FROM tasks WHERE status IN ('pendiente','ejecutando')").fetchall()
+        tiene_jobs = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'"
+        ).fetchone() is not None
+        ahora_lease = time.time()
+        if tiene_jobs:
+            interrupted = db.execute(
+                """SELECT t.id FROM tasks t
+                   WHERE t.status IN ('pendiente','ejecutando')
+                     AND NOT EXISTS (
+                         SELECT 1 FROM jobs j
+                         WHERE j.task_id = t.id
+                           AND j.status = 'leased'
+                           AND j.lease_until IS NOT NULL
+                           AND j.lease_until > ?
+                           AND j.cancel_requested = 0
+                     )""",
+                (ahora_lease,),
+            ).fetchall()
+        else:
+            interrupted = db.execute("SELECT id FROM tasks WHERE status IN ('pendiente','ejecutando')").fetchall()
         faltantes = db.execute("""SELECT t.id,t.request,t.created FROM tasks t
                                   LEFT JOIN messages m ON m.task_id=t.id AND m.turno=1 AND m.rol='user'
                                   WHERE m.id IS NULL""").fetchall()

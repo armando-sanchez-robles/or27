@@ -96,6 +96,9 @@ let consoleFilter = "all";
 let diagnosticSignals = []; // [string]
 let pendingGates = new Map(); // gate_id -> payload
 let stopwatchTimer = null;
+let sseReconnectTimer = null;
+let sseRetryAttempt = 0;
+const sseSeenSeqs = new Set();
 
 async function ensureSession() {
   if (csrfToken) return csrfToken;
@@ -207,14 +210,26 @@ function detectAutomaticLane() {
   const msg = $("message").value.trim().toLowerCase();
   if (carrilSel !== "auto") {
     return {
-      cloud_run_job: "Cloud Run Jobs Políglota (forzado)",
+      cloud_run_job: "Cloud Run Jobs Políglota (forzado, 0 IAM, 0 egress)",
+      axion_arm64: "Google Axion Arm64 (G2-HardwareTwin + Auditor AAPCS64)",
       vertex_sandbox: "Vertex AI Sandbox (forzado)",
       colab_mcp: "Google Colab MCP GPU (forzado)",
+      modal_gpu: "Modal Serverless GPU (<3 s · T4/L4/A100/H100 · 0 red)",
+      e2b_sandbox: "E2B Firecracker MicroVM (<150 ms · Python/Node/Bash + GUI · 0 red)",
       kaggle_gpu: "Kaggle Batch 2× NVIDIA T4 32 GB (forzado, 0 IAM)",
       kaggle_tpu: "Kaggle Batch TPU v5e-8 (forzado, 0 IAM)"
     }[carrilSel] || "Google Cloud";
   }
   const onlyImages = stagedFiles.length > 0 && stagedFiles.every(f => f.kind === "Imagen");
+  if (/\b(?:can[- ]?fd|asil[- ]?d|armv9|aarch64|axion|hardware[- ]?twin|iso\s*26262)\b/.test(msg)) {
+    return "Google Axion Arm64 · G2-HardwareTwin (CAN-FD CRC-17/21 + AAPCS64)";
+  }
+  if (/\b(?:blender|\.blend|\.stl|\.3mf|manifold|archviz|mantaflow)\b/.test(msg)) {
+    return "Blender 5.2.3 LTS Headless / Modal GPU L4 + G2-Blender-3D";
+  }
+  if (/\b(?:firecracker|e2b|microvm|x11|tkinter)\b/.test(msg)) {
+    return "E2B Firecracker MicroVM (<150 ms · 0 red)";
+  }
   if (modoSel === "multimedia" || /\b(?:minimax[- ]h3|image[- ]to[- ]video|anima esta (?:foto|imagen)|locucion|sintesis de voz|pista musical)\b/.test(msg) || /\b(?:genera|crea|produce|haz|anima)\b[^.;\n]{0,60}\b(?:video|mp4|cortometraje)\b/.test(msg)) {
     return "Estudio MiniMax-H3 Video 2K / Speech 2.8 HD + Cloud Run FFmpeg";
   }
@@ -545,7 +560,12 @@ async function resolveGate(gateId, decision) {
 
 function ingestOR27Event(ev) {
   if (!ev || typeof ev !== "object") return;
-  if (ev.seq && ev.seq > sseLastSeq) sseLastSeq = ev.seq;
+  const seqNum = Number(ev.seq || 0);
+  if (Number.isInteger(seqNum) && seqNum > 0) {
+    if (sseSeenSeqs.has(seqNum)) return;
+    sseSeenSeqs.add(seqNum);
+    if (seqNum > sseLastSeq) sseLastSeq = seqNum;
+  }
   const type = ev.event_type;
   const p = ev.payload || {};
   const ts = ev.created ? fmtTime.format(new Date(ev.created * 1000)) : "";
@@ -564,7 +584,18 @@ function ingestOR27Event(ev) {
       sub.className = "pill live";
       label("sandboxSubstate", `${p.lane || "sandbox"}: ${p.state}`);
     }
-    label("teleLane", p.lane === "cloud_run_job" ? "GCP Cloud Run Job" : p.lane === "cloud_run_preview" ? "GCP Cloud Run Preview" : p.lane === "vertex_sandbox" ? "Vertex AI Sandbox" : p.lane === "colab_mcp" ? "Google Colab GPU" : p.lane === "modal_gpu" ? "Modal Serverless GPU" : "Google Cloud");
+    const laneMap = {
+      cloud_run_job: "GCP Cloud Run Job",
+      cloud_run_preview: "GCP Cloud Run Preview",
+      vertex_sandbox: "Vertex AI Sandbox",
+      colab_mcp: "Google Colab GPU",
+      modal_gpu: "Modal Serverless GPU",
+      e2b_sandbox: "E2B Firecracker MicroVM",
+      axion_arm64: "Google Axion Arm64",
+      kaggle_gpu: "Kaggle Batch 2× T4",
+      kaggle_tpu: "Kaggle Batch TPU v5e-8"
+    };
+    label("teleLane", laneMap[p.lane] || "Google Cloud");
     consoleEntries.push({seq: ev.seq, category: "sandbox", line: `[${ts} · SANDBOX] ${p.lane || "gcp"} → ${p.state}${p.execution ? " (" + p.execution + ")" : ""}${p.service ? " (" + p.service + ")" : ""}`});
     renderConsole();
   } else if (type === "MODEL_CALL_STARTED") {
@@ -627,6 +658,8 @@ function ingestOR27Event(ev) {
 }
 
 function closeSSE() {
+  clearTimeout(sseReconnectTimer);
+  sseReconnectTimer = null;
   if (eventSource) {
     eventSource.close();
     eventSource = null;
@@ -654,9 +687,9 @@ async function connectSSE(tid) {
     return;
   }
 
+  // U-7.9: Autenticación SSE mediante cookie HttpOnly SameSite=Strict (0 tokens expuestos en URL)
   await ensureSession();
   const q = new URLSearchParams({after: String(sseLastSeq)});
-  if (csrfToken) q.set("token", csrfToken);
   const es = new EventSource(`/api/tareas/${encodeURIComponent(tid)}/stream?${q.toString()}`);
   eventSource = es;
   $("sseStatus").hidden = false;
@@ -673,6 +706,7 @@ async function connectSSE(tid) {
   for (const tName of types) {
     es.addEventListener(tName, msg => {
       if (selected !== tid) return;
+      sseRetryAttempt = 0;
       try {
         ingestOR27Event(JSON.parse(msg.data));
       } catch (_) {}
@@ -680,12 +714,21 @@ async function connectSSE(tid) {
   }
   es.onerror = () => {
     if (selected !== tid) return;
+    es.close();
+    eventSource = null;
     if (!running(task)) {
-      es.close();
-      eventSource = null;
       $("sseStatus").className = "pill ok";
       label("sseStatus", `Sincronizado · #${sseLastSeq}`);
+      return;
     }
+    const delayMs = Math.min(15000, 1000 * Math.pow(2, sseRetryAttempt));
+    sseRetryAttempt = Math.min(sseRetryAttempt + 1, 5);
+    $("sseStatus").className = "pill wait";
+    label("sseStatus", `Reconectando SSE…`);
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = setTimeout(() => {
+      if (selected === tid && running(task)) connectSSE(tid);
+    }, delayMs);
   };
 }
 
@@ -2058,6 +2101,8 @@ function resetLiveTaskState() {
   closeSSE();
   clearInterval(stopwatchTimer);
   sseLastSeq = 0;
+  sseRetryAttempt = 0;
+  sseSeenSeqs.clear();
   consoleEntries = [];
   diagnosticSignals = [];
   pendingGates.clear();
@@ -2197,8 +2242,8 @@ function resizeComposer() {
   const modoSel = $("modoSelect").value;
   const faltaAudio = modoSel === "audio" && !stagedFiles.some(f => f.kind === "Audio");
   $("send").disabled = submitting || input.value.trim().length < 3 || Boolean(attachmentIssue) || faltaAudio;
-  $("count").hidden = input.value.length < 9000;
-  label("count", input.value.length + "/12000");
+  $("count").hidden = input.value.length < 18000;
+  label("count", input.value.length + "/24000");
   updateAutoLaneUI();
 }
 

@@ -23,8 +23,19 @@ def iniciar_orquestador(terminales: dict):
                 "UPDATE orquestador.tasks SET status = %s, stage = %s, veredicto = %s WHERE id = %s",
                 (status, stage, verdict, fila["id"]),
             )
+        ahora_lease = time.time()
         interrupted = conn.execute(
-            "SELECT id FROM orquestador.tasks WHERE status IN ('pendiente', 'ejecutando')"
+            """SELECT t.id FROM orquestador.tasks t
+               WHERE t.status IN ('pendiente', 'ejecutando')
+                 AND NOT EXISTS (
+                     SELECT 1 FROM orquestador.jobs j
+                     WHERE j.task_id = t.id
+                       AND j.status = 'leased'
+                       AND j.lease_until IS NOT NULL
+                       AND j.lease_until > %s
+                       AND NOT j.cancel_requested
+                 )""",
+            (ahora_lease,),
         ).fetchall()
         faltantes = conn.execute(
             """SELECT t.id, t.request, t.created

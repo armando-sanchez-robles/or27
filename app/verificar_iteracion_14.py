@@ -1101,6 +1101,179 @@ class VerificarIteracion14OR27(unittest.TestCase):
         self.assertAlmostEqual(tasas_tesoro["tasas"][0]["tasa_promedio_pct"], 4.325)
         self.assertTrue(tasas_tesoro.get("sobre_seguro"))
 
+    def test_11_bloque7_modularidad_migraciones_v7_mcp_sse_y_documentacion(self):
+        """U-7.1..U-7.9: APIRouters con Depends, schema_migrations, reconciliación con leases, v7.0.0, GC Previews, MCP 2025-03-26 y SSE."""
+        from types import SimpleNamespace
+        import json
+        import sqlite3
+        import tomllib
+        from fastapi import HTTPException
+        from fastapi.routing import APIRoute
+        from fastapi.testclient import TestClient
+
+        RAIZ = Path(__file__).resolve().parent.parent
+
+        import app as or27_pkg
+        from app import (
+            cola,
+            ejecutar_pruebas,
+            empresas_taller_comun,
+            estado as db,
+            gcp_ejecucion,
+            gcp_preview,
+            mcp_servidor,
+            memoria_episodica,
+            server,
+        )
+        from app.almacen import migraciones
+        from app.api.dependencias import verificar_acceso_router
+
+        # U-7.1: Todos los endpoints /api/* montados en APIRouter por dominio llevan Depends(verificar_acceso_router)
+        self.assertGreaterEqual(len(server.ROUTERS_DOMINIO), 6)
+        lineas_server = len((RAIZ / "app" / "server.py").read_text(encoding="utf-8").splitlines())
+        self.assertLess(lineas_server, 1800, f"app/server.py debe mantenerse modularizado (<1800 líneas, actual={lineas_server})")
+        rutas_api = [r for r in server.app.routes if isinstance(r, APIRoute) and r.path.startswith("/api/")]
+        self.assertGreaterEqual(len(rutas_api), 80)
+        for r_api in rutas_api:
+            deps_calls = {d.call for d in r_api.dependant.dependencies}
+            self.assertIn(
+                verificar_acceso_router,
+                deps_calls,
+                f"Ruta {r_api.path} carece de Depends(verificar_acceso_router) por construcción",
+            )
+
+        # U-7.2: Utilidades compartidas de talleres y lista canónica de carriles
+        self.assertEqual(empresas_taller_comun.hex_a_rgb("#1a2b3c"), (26, 43, 60))
+        self.assertEqual(empresas_taller_comun.formatear_timestamp_srt(65.25), "00:01:05,250")
+        self.assertTrue(empresas_taller_comun.slug_comercial("Álbum ¡Épico! 2027", "_final.pdf").endswith("_final.pdf"))
+        html_ui = (RAIZ / "app" / "index.html").read_text(encoding="utf-8")
+        for carril_id in or27_pkg.CARRILES_CANONICOS:
+            self.assertIn(f'value="{carril_id}"', html_ui)
+
+        # U-7.3: schema_migrations evoluciona una tabla SQLite antigua sin columnas nuevas
+        conn_mem = sqlite3.connect(":memory:")
+        conn_mem.row_factory = sqlite3.Row
+        conn_mem.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, request TEXT, status TEXT)")
+        conn_mem.execute("CREATE TABLE captures (task_id TEXT, stage TEXT, profile TEXT, input_sha256 TEXT, payload TEXT, real TEXT)")
+        rep_mig = migraciones.aplicar_migraciones_sqlite(conn_mem)
+        self.assertEqual(rep_mig["total_definidas"], len(migraciones.MIGRACIONES_SQLITE))
+        cols_tasks = {r["name"] for r in conn_mem.execute("PRAGMA table_info(tasks)").fetchall()}
+        self.assertTrue({"veredicto", "flujo", "generation"}.issubset(cols_tasks))
+        cols_cap = {r["name"] for r in conn_mem.execute("PRAGMA table_info(captures)").fetchall()}
+        self.assertIn("manifest", cols_cap)
+        self.assertEqual(len(migraciones.listar_migraciones_sqlite(conn_mem)), len(migraciones.MIGRACIONES_SQLITE))
+        conn_mem.close()
+
+        # U-7.6: Reconciliación de arranque respeta leases activos de otros workers (`lease_until > now`)
+        db.iniciar()
+        cola.asegurar_tabla_sqlite()
+        tid_con_lease = db.crear("Tarea activa ejecutada por otro worker vivo", modo="texto")
+        t_lease = db.obtener(tid_con_lease)
+        db.actualizar(t_lease, status="ejecutando", stage="En ejecución en worker A")
+        cola.encolar_trabajo(tid_con_lease, turno=1, idempotency_key=f"{tid_con_lease}:t1:g0")
+        job_reclamado = cola.reclamar_siguiente("worker-a-vivo", lease_seconds=300.0)
+        self.assertIsNotNone(job_reclamado)
+
+        tid_huerfana = db.crear("Tarea huérfana sin lease activo", modo="texto")
+        t_huerf = db.obtener(tid_huerfana)
+        db.actualizar(t_huerf, status="ejecutando", stage="Huérfana tras reinicio")
+
+        # Al reiniciar un segundo proceso, la tarea con lease vigente NO debe marcarse interrumpida
+        db.iniciar()
+        self.assertEqual(db.obtener(tid_con_lease)["status"], "ejecutando")
+        self.assertEqual(db.obtener(tid_huerfana)["status"], "interrumpida")
+
+        # U-7.5: Fuente única de verdad __version__ == "7.0.0" y 55 suites sincronizadas con pyproject.toml
+        self.assertEqual(or27_pkg.__version__, "7.0.0")
+        self.assertEqual(server.app.version, "7.0.0")
+        self.assertEqual(mcp_servidor.estado_servidor_mcp()["version"], "7.0.0")
+        atif_doc = memoria_episodica.exportar_trayectoria_atif_v17(tid_huerfana)
+        self.assertEqual(atif_doc["agent"]["version"], "7.0.0")
+        pyproj = tomllib.loads((RAIZ / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertEqual(pyproj["project"]["version"], "7.0.0")
+        self.assertEqual(
+            pyproj["tool"]["or27"]["suites_offline"],
+            [n for n, _ in ejecutar_pruebas.SUITES_OFFLINE],
+        )
+
+        # U-7.7: Script detener_or27_cloud.ps1, guarda sin red en runner políglota y recolector de previews expirados
+        ps_stop = (RAIZ / "detener_or27_cloud.ps1").read_text(encoding="utf-8")
+        self.assertIn("sql-stop", ps_stop)
+        self.assertIn("gc-previews", ps_stop)
+        sup_txt = (RAIZ / "runner" / "polyglot" / "supervisor.py").read_text(encoding="utf-8")
+        self.assertIn("_instalar_guarda_sin_red_subproceso", sup_txt)
+        self.assertIn("OR27_NETWORK_DISABLED", sup_txt)
+
+        class _FakeResp:
+            def __init__(self, code: int, body: dict):
+                self.status_code = code
+                self._body = body
+                self.text = json.dumps(body)
+
+            def json(self):
+                return self._body
+
+        eliminados_api: list[str] = []
+
+        class _FakeSession:
+            def get(self, _url, timeout=30):
+                return _FakeResp(
+                    200,
+                    {
+                        "services": [
+                            {
+                                "name": "projects/or27-lab-2026/locations/us-central1/services/or27-prev-viejo1",
+                                "updateTime": "2020-01-01T00:00:00Z",
+                                "labels": {"or27-role": "preview-sandbox"},
+                            },
+                            {
+                                "name": "projects/or27-lab-2026/locations/us-central1/services/or27-prev-reciente1",
+                                "updateTime": "2099-01-01T00:00:00Z",
+                                "labels": {"or27-role": "preview-sandbox"},
+                            },
+                        ]
+                    },
+                )
+
+            def delete(self, url, timeout=30):
+                eliminados_api.append(url)
+                return _FakeResp(200, {})
+
+        cfg_fake = SimpleNamespace(project_id="or27-lab-2026", region="us-central1", bucket="or27-bkt")
+        with patch.object(gcp_ejecucion, "gcp_runner_disponible", return_value=(True, cfg_fake, "ok")), patch.object(
+            gcp_ejecucion, "_sesion_autorizada", return_value=_FakeSession()
+        ), patch.object(gcp_ejecucion, "_borrar_blobs_staging", return_value=None):
+            rep_gc = gcp_preview.recolectar_previews_expirados(max_edad_segundos=3600)
+        self.assertEqual(rep_gc["eliminados"], ["or27-prev-viejo1"])
+        self.assertEqual(rep_gc["conservados"], ["or27-prev-reciente1"])
+        self.assertEqual(len(eliminados_api), 1)
+
+        # U-7.8: GET /api/mcp (2025-03-26 SSE vs 405) y validar_solicitud ampliado a 24,000 caracteres
+        self.assertEqual(len(server.validar_solicitud("x" * 20000, "")), 20000)
+        with self.assertRaises(HTTPException):
+            server.validar_solicitud("x" * 24001, "")
+
+        with TestClient(server.app) as client:
+            r_mcp_405 = client.get("/api/mcp", headers={"Accept": "application/json"})
+            self.assertEqual(r_mcp_405.status_code, 405)
+            self.assertEqual(r_mcp_405.json()["discovery_endpoint"], "/api/mcp/estado")
+            r_mcp_sse = client.get("/api/mcp", headers={"Accept": "text/event-stream"})
+            self.assertEqual(r_mcp_sse.status_code, 200)
+            self.assertIn("text/event-stream", r_mcp_sse.headers.get("content-type", ""))
+
+        # U-7.9 + Documentación viva: deduplicación seq SSE, 0 token en URL EventSource, ADR-047 en MEMORIA_DISENO_OR27.md
+        ui_js = (RAIZ / "app" / "ui.js").read_text(encoding="utf-8")
+        emp_js = (RAIZ / "app" / "empresas_ui.js").read_text(encoding="utf-8")
+        guia_js = (RAIZ / "app" / "guia_datos.js").read_text(encoding="utf-8")
+        memoria_md = (RAIZ / "MEMORIA_DISENO_OR27.md").read_text(encoding="utf-8")
+        readme_md = (RAIZ / "README.md").read_text(encoding="utf-8")
+        self.assertIn("sseSeenSeqs", ui_js)
+        self.assertNotIn('q.set("token"', ui_js)
+        self.assertIn("sseReconnectTimer", emp_js)
+        self.assertNotIn('perfil_mcp: "P2"', guia_js)
+        self.assertIn("ADR-047", memoria_md)
+        self.assertIn("v7.0.0", readme_md)
+
 
 if __name__ == "__main__":
     unittest.main()

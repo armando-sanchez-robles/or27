@@ -85,10 +85,9 @@ ESQUEMA_GUION_PODCAST: dict[str, Any] = {
 
 
 def slug_audio_comercial(titulo: str) -> str:
-    trans = str.maketrans("áéíóúÁÉÍÓÚñÑüÜ", "aeiouAEIOUnNuU")
-    base = (titulo or "episodio_podcast").translate(trans).lower()
-    limpio = re.sub(r"[^a-z0-9]+", "_", base).strip("_")[:46]
-    return f"{limpio or 'episodio_podcast'}_master.mp3"
+    from . import empresas_taller_comun as tcomun
+
+    return tcomun.slug_comercial(titulo, "_master.mp3", max_len=46, fallback="episodio_podcast")
 
 
 def limpiar_linea_hablada(texto: str) -> str:
@@ -340,11 +339,9 @@ def sintetizar_intervencion_voz(
 
 
 def _formatear_ts_srt(segundos: float) -> str:
-    ms_total = max(0, int(round(segundos * 1000)))
-    horas, rem = divmod(ms_total, 3_600_000)
-    mins, rem = divmod(rem, 60_000)
-    segs, ms = divmod(rem, 1000)
-    return f"{horas:02d}:{mins:02d}:{segs:02d},{ms:03d}"
+    from . import empresas_taller_comun as tcomun
+
+    return tcomun.formatear_timestamp_srt(segundos)
 
 
 def _duracion_archivo_audio(ruta: Path) -> float:

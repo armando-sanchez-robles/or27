@@ -1061,7 +1061,7 @@ def exportar_trayectoria_atif_v17(id_sesion_o_tarea: str) -> dict[str, Any]:
         "session_id": sid_limpio,
         "agent": {
             "name": agente_nombre,
-            "version": "6.9.0",
+            "version": __import__("app").__version__,
         },
         "steps": steps,
     }
@@ -1306,7 +1306,7 @@ def manejar_mensaje_mcp_episodica(msg: dict[str, Any]) -> dict[str, Any] | None:
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "or27-episodic-memory", "version": "6.9.0"},
+                "serverInfo": {"name": "or27-episodic-memory", "version": __import__("app").__version__},
             },
         }
     if metodo == "tools/list":

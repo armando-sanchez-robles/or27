@@ -1331,6 +1331,11 @@
      Suscripción SSE en Tiempo Real + Cola Visual Suave de Cápsula
      ------------------------------------------------------------------------ */
   function detenerSeguimientoCorrida() {
+    clearTimeout(estadoEmp.sseReconnectTimer);
+    estadoEmp.sseReconnectTimer = null;
+    estadoEmp.sseRetryAttempt = 0;
+    estadoEmp.sseLastSeq = 0;
+    estadoEmp.sseSeenSeqs = new Set();
     if (estadoEmp.sse) {
       estadoEmp.sse.close();
       estadoEmp.sse = null;
@@ -1406,22 +1411,47 @@
     renderCampusActual();
 
     if (["pendiente", "ejecutando"].includes(corrida.status) && typeof EventSource !== "undefined") {
-      const es = new EventSource(`/api/tareas/${encodeURIComponent(corrida.task_id)}/stream`);
-      estadoEmp.sse = es;
-      es.addEventListener("STATE_DELTA", e => {
-        try {
-          const parsed = JSON.parse(e.data);
-          const evEmp = parsed?.payload?.evento_empresa;
-          if (evEmp?.departamento_id) {
-            encolarPasoVisual(evEmp.departamento_id, evEmp.version_usd);
-          }
-          refrescarCorridaDesdeServidor(corrida.id);
-        } catch (_) {}
-      });
-      es.onerror = () => {
-        es.close();
-        estadoEmp.sse = null;
+      const abrirStreamEmpresa = () => {
+        if (!estadoEmp.corridaActiva || estadoEmp.corridaActiva.id !== corrida.id) return;
+        if (!["pendiente", "ejecutando"].includes(estadoEmp.corridaActiva.status)) return;
+        if (estadoEmp.sse) {
+          estadoEmp.sse.close();
+          estadoEmp.sse = null;
+        }
+        const afterSeq = Number(estadoEmp.sseLastSeq || 0);
+        const es = new EventSource(`/api/tareas/${encodeURIComponent(corrida.task_id)}/stream?after=${afterSeq}`);
+        estadoEmp.sse = es;
+        es.addEventListener("STATE_DELTA", e => {
+          estadoEmp.sseRetryAttempt = 0;
+          try {
+            const parsed = JSON.parse(e.data);
+            const seqNum = Number(parsed?.seq || 0);
+            if (Number.isInteger(seqNum) && seqNum > 0) {
+              if (!estadoEmp.sseSeenSeqs) estadoEmp.sseSeenSeqs = new Set();
+              if (estadoEmp.sseSeenSeqs.has(seqNum)) return;
+              estadoEmp.sseSeenSeqs.add(seqNum);
+              if (seqNum > (estadoEmp.sseLastSeq || 0)) estadoEmp.sseLastSeq = seqNum;
+            }
+            const evEmp = parsed?.payload?.evento_empresa;
+            if (evEmp?.departamento_id) {
+              encolarPasoVisual(evEmp.departamento_id, evEmp.version_usd);
+            }
+            refrescarCorridaDesdeServidor(corrida.id);
+          } catch (_) {}
+        });
+        es.onerror = () => {
+          es.close();
+          estadoEmp.sse = null;
+          if (!estadoEmp.corridaActiva || estadoEmp.corridaActiva.id !== corrida.id) return;
+          if (!["pendiente", "ejecutando"].includes(estadoEmp.corridaActiva.status)) return;
+          const attempt = Number(estadoEmp.sseRetryAttempt || 0);
+          const delayMs = Math.min(15000, 1000 * Math.pow(2, attempt));
+          estadoEmp.sseRetryAttempt = Math.min(attempt + 1, 5);
+          clearTimeout(estadoEmp.sseReconnectTimer);
+          estadoEmp.sseReconnectTimer = setTimeout(abrirStreamEmpresa, delayMs);
+        };
       };
+      abrirStreamEmpresa();
       estadoEmp.pollTimer = setInterval(() => refrescarCorridaDesdeServidor(corrida.id), 900);
     }
   }

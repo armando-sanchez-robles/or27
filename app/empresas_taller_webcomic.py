@@ -238,9 +238,10 @@ def _guion_webcomic_respaldo(objetivo: str) -> dict[str, Any]:
 
 def _pintar_vineta_comic_pil(idx_h: int, idx_v: int, hex_col: str) -> bytes:
     """Ilustra una viñeta limpia estilo cómic entintado (900x620) sin letras deformes para fallback/CI."""
+    from . import empresas_taller_comun as tcomun
+
     w, h = 900, 620
-    s = (hex_col or "#1b4965").lstrip("#")
-    r0, g0, b0 = (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)) if len(s) == 6 else (27, 73, 101)
+    r0, g0, b0 = tcomun.hex_a_rgb(hex_col or "#1b4965", (27, 73, 101))
     img = Image.new("RGB", (w, h), (r0, g0, b0))
     draw = ImageDraw.Draw(img)
 

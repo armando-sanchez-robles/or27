@@ -681,3 +681,83 @@ def proxificar_peticion_preview(
     limpias["Referrer-Policy"] = "no-referrer"
     limpias["Cross-Origin-Resource-Policy"] = "cross-origin"
     return status, limpias, resp_body
+
+
+def _parsear_iso_timestamp(ts_str: str) -> float:
+    from datetime import datetime, timezone
+
+    s = str(ts_str or "").strip()
+    if not s:
+        return 0.0
+    try:
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return 0.0
+
+
+def recolectar_previews_expirados(max_edad_segundos: int = 7200, *, dry_run: bool = False) -> dict:
+    """Recolector automático de servicios Cloud Run `or27-prev-*` inactivos y sus blobs/ramas efímeras (U-7.7)."""
+    ok_cfg, cfg, detalle = gcp_ejecucion.gcp_runner_disponible()
+    if not ok_cfg or cfg is None:
+        return {
+            "disponible": False,
+            "detalle": detalle,
+            "inspeccionados": 0,
+            "eliminados": [],
+            "conservados": [],
+        }
+
+    plazo = max(60, int(max_edad_segundos or 7200))
+    ahora = time.time()
+    parent = f"projects/{cfg.project_id}/locations/{cfg.region}"
+    sesion = gcp_ejecucion._sesion_autorizada()
+    resp = sesion.get(f"https://run.googleapis.com/v2/{parent}/services", timeout=30)
+    if resp.status_code >= 400:
+        raise ErrorPreviewGCP(f"No se pudieron listar servicios Cloud Run ({resp.status_code}): {resp.text[:240]}")
+
+    servicios = resp.json().get("services") or []
+    eliminados: list[str] = []
+    conservados: list[str] = []
+    errores: list[str] = []
+
+    for svc in servicios:
+        full_name = str(svc.get("name") or "")
+        short_name = full_name.rsplit("/", 1)[-1]
+        labels = svc.get("labels") or {}
+        if not short_name.startswith("or27-prev-") and labels.get("or27-role") != "preview-sandbox":
+            continue
+        ts_ref = _parsear_iso_timestamp(str(svc.get("updateTime") or svc.get("createTime") or ""))
+        edad_s = (ahora - ts_ref) if ts_ref > 0 else (plazo + 1)
+        if edad_s < plazo:
+            conservados.append(short_name)
+            continue
+        if dry_run:
+            eliminados.append(short_name)
+            continue
+        try:
+            resp_del = sesion.delete(f"https://run.googleapis.com/v2/{full_name}", timeout=30)
+            if resp_del.status_code < 400 or resp_del.status_code == 404:
+                gcp_ejecucion._borrar_blobs_staging(
+                    cfg,
+                    [f"previews/{short_name}/app.zip", f"previews/{short_name}/db.sqlite3"],
+                )
+                eliminados.append(short_name)
+            else:
+                errores.append(f"{short_name}: HTTP {resp_del.status_code}")
+        except Exception as exc:
+            errores.append(f"{short_name}: {exc}")
+
+    return {
+        "disponible": True,
+        "dry_run": bool(dry_run),
+        "max_edad_segundos": plazo,
+        "inspeccionados": len(eliminados) + len(conservados) + len(errores),
+        "eliminados": eliminados,
+        "conservados": conservados,
+        "errores": errores,
+    }

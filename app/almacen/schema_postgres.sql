@@ -10,6 +10,12 @@ CREATE SCHEMA IF NOT EXISTS memoria;
 -- Esquema transaccional y ejecución durable: orquestador
 -- =========================================================================
 
+CREATE TABLE IF NOT EXISTS orquestador.schema_migrations (
+    version TEXT PRIMARY KEY,
+    descripcion TEXT NOT NULL,
+    applied_at DOUBLE PRECISION NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS orquestador.tasks (
     id TEXT PRIMARY KEY,
     request TEXT NOT NULL,
@@ -372,6 +378,7 @@ BEGIN
         );
 
         -- Tablas de auditoría / replay: estrictamente append-only (sin DELETE ni mutación de payload)
+        EXECUTE format('GRANT SELECT, INSERT ON orquestador.schema_migrations TO %I', rol_runtime);
         EXECUTE format('GRANT SELECT, INSERT ON orquestador.event_log TO %I', rol_runtime);
         EXECUTE format('GRANT SELECT, INSERT ON orquestador.cost_ledger TO %I', rol_runtime);
         EXECUTE format('GRANT SELECT, INSERT ON orquestador.credential_audit_log TO %I', rol_runtime);
