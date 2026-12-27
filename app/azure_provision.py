@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 
+from . import finops
 from .azure_recursos import ControlAzure, ErrorAzure, PRESUPUESTO_USD, cargar_configuracion, control_coste_activo, ruta_configuracion
 from .seguridad_azure import cargar_secreto, guardar_secreto, ruta_secreto
 
@@ -161,7 +162,7 @@ def aprovisionar():
               "storage_account": cuenta_storage, "container": "trabajos", "budget_usd": PRESUPUESTO_USD, "registry": registro,
               "budget_id": id_presupuesto, "budget_status": estado_presupuesto,
               "identity_name": NOMBRE_IDENTIDAD, "identity_client_id": secreto["clientId"],
-              "aci_price_usd_hour_1cpu_2gb": 0.05926, "created_utc": ahora.isoformat()}
+              "aci_price_usd_hour_1cpu_2gb": float(finops.valor_catalogo("infraestructura", "azure_aci_1cpu_2gb_hora_usd")), "created_utc": ahora.isoformat()}
     _guardar_config(config)
     return config
 

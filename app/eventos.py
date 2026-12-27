@@ -89,6 +89,33 @@ def asegurar_tabla_sqlite() -> None:
         if "entry_hash" not in cols:
             conn.execute("ALTER TABLE event_log ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS event_log_task_seq ON event_log(task_id, seq)")
+        # U-3.9: Triggers de inmutabilidad append-only contra UPDATE/DELETE en event_log
+        conn.execute(
+            """CREATE TRIGGER IF NOT EXISTS event_log_no_update
+               BEFORE UPDATE ON event_log
+               BEGIN
+                   SELECT RAISE(ABORT, 'event_log es append-only inmutable');
+               END"""
+        )
+        conn.execute(
+            """CREATE TRIGGER IF NOT EXISTS event_log_no_delete
+               BEFORE DELETE ON event_log
+               BEGIN
+                   SELECT RAISE(ABORT, 'event_log es append-only inmutable');
+               END"""
+        )
+
+
+def _sanitizar_valor_evento_dlp(valor):
+    from . import seguridad_llm
+
+    if isinstance(valor, str):
+        return seguridad_llm.redactar_pii_y_secretos_l1(valor, redactar_emails=True)["texto"]
+    if isinstance(valor, dict):
+        return {str(k): _sanitizar_valor_evento_dlp(v) for k, v in valor.items()}
+    if isinstance(valor, (list, tuple)):
+        return [_sanitizar_valor_evento_dlp(v) for v in valor]
+    return valor
 
 
 class BusEventos:
@@ -101,11 +128,12 @@ class BusEventos:
         self._timers: dict[tuple[str, int, str, str], threading.Timer] = {}
 
     def _persistir(self, evento: dict) -> dict:
+        import sqlite3
         from . import cumplimiento
 
-        payload_obj = evento.get("payload", {})
+        payload_obj = _sanitizar_valor_evento_dlp(evento.get("payload", {}))
         payload_canon = cumplimiento.payload_canonico_json(payload_obj)
-        created = float(evento.get("created") or time.time())
+        created = round(float(evento.get("created") or time.time()), 6)
         tid = evento["task_id"]
         turno_ev = int(evento.get("turno", 1))
         actor_ev = evento.get("actor", "")
@@ -117,11 +145,18 @@ class BusEventos:
                 postgres.drenar_spool()
                 try:
                     with postgres.conexion_pg() as conn:
-                        prev_row = conn.execute(
-                            "SELECT entry_hash FROM orquestador.event_log WHERE task_id = %s AND entry_hash <> '' ORDER BY seq DESC LIMIT 1",
-                            (tid,),
+                        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (tid,))
+                        stats_row = conn.execute(
+                            """SELECT COUNT(*) AS n,
+                                      (SELECT entry_hash FROM orquestador.event_log
+                                       WHERE task_id = %s AND entry_hash <> ''
+                                       ORDER BY seq DESC LIMIT 1) AS tip
+                               FROM orquestador.event_log
+                               WHERE task_id = %s AND entry_hash <> ''""",
+                            (tid, tid),
                         ).fetchone()
-                        prev_hash = str(prev_row["entry_hash"]) if prev_row and prev_row.get("entry_hash") else cumplimiento.HASH_GENESIS
+                        orden_ev = int((stats_row or {}).get("n") or 0) + 1
+                        prev_hash = str((stats_row or {}).get("tip") or "") or cumplimiento.HASH_GENESIS
                         entry_hash = cumplimiento.calcular_hash_evento_auditoria(
                             task_id=tid,
                             turno=turno_ev,
@@ -129,6 +164,8 @@ class BusEventos:
                             actor=actor_ev,
                             payload_canonico=payload_canon,
                             prev_hash=prev_hash,
+                            created=created,
+                            orden_tarea=orden_ev,
                         )
                         fila = conn.execute(
                             """INSERT INTO orquestador.event_log
@@ -152,15 +189,24 @@ class BusEventos:
                 except Exception:
                     prev_hash = ""
                     entry_hash = ""
-                    postgres.guardar_en_spool({**evento, "created": created})
+                    postgres.guardar_en_spool({**evento, "payload": payload_obj, "created": created})
                     seq = -int(created * 1000000)
             else:
                 asegurar_tabla_sqlite()
-                with db.conexion() as conn:
-                    prev_row = conn.execute(
+                conn_imm = sqlite3.connect(db.DB, timeout=30, isolation_level=None)
+                conn_imm.row_factory = sqlite3.Row
+                try:
+                    conn_imm.execute("PRAGMA busy_timeout = 30000")
+                    conn_imm.execute("BEGIN IMMEDIATE")
+                    n_row = conn_imm.execute(
+                        "SELECT COUNT(*) AS n FROM event_log WHERE task_id = ? AND entry_hash <> ''",
+                        (tid,),
+                    ).fetchone()
+                    prev_row = conn_imm.execute(
                         "SELECT entry_hash FROM event_log WHERE task_id = ? AND entry_hash <> '' ORDER BY seq DESC LIMIT 1",
                         (tid,),
                     ).fetchone()
+                    orden_ev = int(n_row["n"] or 0) + 1
                     prev_hash = str(prev_row["entry_hash"]) if prev_row and prev_row["entry_hash"] else cumplimiento.HASH_GENESIS
                     entry_hash = cumplimiento.calcular_hash_evento_auditoria(
                         task_id=tid,
@@ -169,8 +215,10 @@ class BusEventos:
                         actor=actor_ev,
                         payload_canonico=payload_canon,
                         prev_hash=prev_hash,
+                        created=created,
+                        orden_tarea=orden_ev,
                     )
-                    cur = conn.execute(
+                    cur = conn_imm.execute(
                         """INSERT INTO event_log
                            (task_id, turno, event_type, trace_id, parent_event_id, actor, payload, prev_hash, entry_hash, created)
                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -188,6 +236,15 @@ class BusEventos:
                         ),
                     )
                     seq = int(cur.lastrowid)
+                    conn_imm.execute("COMMIT")
+                except Exception:
+                    try:
+                        conn_imm.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                    raise
+                finally:
+                    conn_imm.close()
         guardado = {
             "seq": seq,
             "task_id": tid,
@@ -253,7 +310,7 @@ class BusEventos:
             return None
         from . import seguridad_llm
 
-        texto = seguridad_llm.redactar_pii_y_secretos_l1(texto, redactar_emails=False)["texto"]
+        texto = seguridad_llm.redactar_pii_y_secretos_l1(texto, redactar_emails=True)["texto"]
         clave = (task_id, turno, actor, canal)
         with self._lock:
             buf = self._buffers.get(clave)

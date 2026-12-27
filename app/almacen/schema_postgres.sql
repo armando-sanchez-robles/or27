@@ -134,6 +134,18 @@ CREATE TABLE IF NOT EXISTS orquestador.event_log (
 ALTER TABLE orquestador.event_log ADD COLUMN IF NOT EXISTS prev_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE orquestador.event_log ADD COLUMN IF NOT EXISTS entry_hash TEXT NOT NULL DEFAULT '';
 
+CREATE OR REPLACE FUNCTION orquestador.impedir_mutacion_event_log()
+RETURNS TRIGGER AS $$
+BEGIN
+    RAISE EXCEPTION 'orquestador.event_log es append-only inmutable (UPDATE/DELETE prohibidos)';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS event_log_inmutable_trg ON orquestador.event_log;
+CREATE TRIGGER event_log_inmutable_trg
+BEFORE UPDATE OR DELETE ON orquestador.event_log
+FOR EACH ROW EXECUTE FUNCTION orquestador.impedir_mutacion_event_log();
+
 -- Libro mayor financiero append-only (FinOps for AI / FOCUS)
 CREATE TABLE IF NOT EXISTS orquestador.cost_ledger (
     id BIGSERIAL PRIMARY KEY,

@@ -31,7 +31,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import compuertas, estado as db, seguridad_llm
+from . import compuertas, estado as db, finops, seguridad_llm
+from .almacen import es_postgres
 from .seguridad_azure import desproteger, proteger, restringir_acl
 
 UPSTASH_API_BASE = "https://api.upstash.com/v2"
@@ -39,10 +40,10 @@ UPSTASH_MCP_URL = "https://mcp.upstash.com/mcp"
 QSTASH_API_BASE = "https://qstash.upstash.io/v2"
 TIMEOUT_UPSTASH_S = 15.0
 
-LIMITE_REDIS_COMANDOS_MES_FREE = 500_000
-TOPE_PREVENTIVO_REDIS_COMANDOS_MES = 450_000
-LIMITE_QSTASH_MSG_DIA_FREE = 1_000
-TOPE_PREVENTIVO_QSTASH_MSG_DIA = 900
+LIMITE_REDIS_COMANDOS_MES_FREE = int(finops.valor_catalogo("cuotas_upstash", "redis_comandos_mes_free"))
+TOPE_PREVENTIVO_REDIS_COMANDOS_MES = int(finops.valor_catalogo("cuotas_upstash", "redis_comandos_tope_preventivo"))
+LIMITE_QSTASH_MSG_DIA_FREE = int(finops.valor_catalogo("cuotas_upstash", "qstash_mensajes_dia_free"))
+TOPE_PREVENTIVO_QSTASH_MSG_DIA = int(finops.valor_catalogo("cuotas_upstash", "qstash_mensajes_tope_preventivo"))
 
 _PATRON_UUID_KEY = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _PATRON_EMAIL_BASICO = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -59,6 +60,8 @@ _COMANDOS_REDIS_PELIGROSOS_BLOQUEADOS = frozenset(
 _LOCK_CONTADORES = threading.Lock()
 _CONTADOR_QSTASH_DIA: dict[str, int] = {}
 _CONTADOR_REDIS_MES: dict[str, int] = {}
+_UPSTASH_REINICIO_TEST_TS: float = 0.0
+_DB_PRODUCCION_DEFECTO = db.ROOT / "datos" / "tareas.sqlite"
 
 
 class ErrorUpstashOR27(RuntimeError):
@@ -422,9 +425,47 @@ def _clave_dia_utc() -> str:
 
 
 def reiniciar_contadores_upstash_test() -> None:
+    global _UPSTASH_REINICIO_TEST_TS
     with _LOCK_CONTADORES:
         _CONTADOR_QSTASH_DIA.clear()
         _CONTADOR_REDIS_MES.clear()
+        _UPSTASH_REINICIO_TEST_TS = time.time() + 0.000001
+
+
+def _persistencia_upstash_activa(*, es_transporte_simulado: bool = False) -> bool:
+    if es_postgres():
+        return True
+    if db.DB != _DB_PRODUCCION_DEFECTO:
+        return True
+    return not es_transporte_simulado
+
+
+def comandos_redis_usados_mes() -> int:
+    mes = _clave_mes_utc()
+    with _LOCK_CONTADORES:
+        mem = int(_CONTADOR_REDIS_MES.get(mes, 0))
+        desde_test = _UPSTASH_REINICIO_TEST_TS
+    if es_postgres() or (db.DB != _DB_PRODUCCION_DEFECTO and db.DB.is_file()):
+        try:
+            desde = max(finops.inicio_mes_utc_ts(), desde_test)
+            return max(mem, finops.conteo_ledger_proveedor_periodo(proveedor="upstash-redis", desde_ts=desde))
+        except Exception:
+            return mem
+    return mem
+
+
+def mensajes_qstash_usados_hoy() -> int:
+    dia = _clave_dia_utc()
+    with _LOCK_CONTADORES:
+        mem = int(_CONTADOR_QSTASH_DIA.get(dia, 0))
+        desde_test = _UPSTASH_REINICIO_TEST_TS
+    if es_postgres() or (db.DB != _DB_PRODUCCION_DEFECTO and db.DB.is_file()):
+        try:
+            desde = max(finops.inicio_dia_utc_ts(), desde_test)
+            return max(mem, finops.conteo_ledger_proveedor_periodo(proveedor="upstash-qstash", desde_ts=desde))
+        except Exception:
+            return mem
+    return mem
 
 
 def ejecutar_comando_redis(
@@ -449,12 +490,12 @@ def ejecutar_comando_redis(
         raise ErrorSeguridadUpstash(f"Comando administrativo destructivo prohibido en Upstash compartido: {verbo}")
 
     mes = _clave_mes_utc()
-    with _LOCK_CONTADORES:
-        usados = _CONTADOR_REDIS_MES.get(mes, 0)
-        if usados + 1 > TOPE_PREVENTIVO_REDIS_COMANDOS_MES:
-            raise ErrorSeguridadUpstash(
-                f"Guarda preventiva mensual de Upstash Redis alcanzada ({usados}/{TOPE_PREVENTIVO_REDIS_COMANDOS_MES} comandos)."
-            )
+    tope_redis = int(finops.valor_catalogo("cuotas_upstash", "redis_comandos_tope_preventivo"))
+    usados = comandos_redis_usados_mes()
+    if usados + 1 > tope_redis:
+        raise ErrorSeguridadUpstash(
+            f"Guarda preventiva mensual de Upstash Redis alcanzada ({usados}/{tope_redis} comandos)."
+        )
 
     cred = obtener_credencial_upstash(ruta=ruta_secreto)
     url = validar_url_upstash_segura(cred["redis_rest_url"])
@@ -471,6 +512,19 @@ def ejecutar_comando_redis(
 
     with _LOCK_CONTADORES:
         _CONTADOR_REDIS_MES[mes] = _CONTADOR_REDIS_MES.get(mes, 0) + 1
+    if _persistencia_upstash_activa(es_transporte_simulado=(http_transport is not None)):
+        try:
+            finops.registrar_uso_y_costo(
+                task_id="upstash-redis",
+                agent_role="conector_upstash",
+                proveedor_cli="upstash-redis",
+                modelo="redis-serverless-free",
+                familia="upstash",
+                token_source="compute",
+                emitir_sse=False,
+            )
+        except Exception:
+            pass
 
     return {"ok": True, "comando": verbo, "result": resp.get("result")}
 
@@ -534,12 +588,12 @@ def publicar_mensaje_qstash(
 
     dest_ok = validar_destino_webhook_qstash(destino_url)
     dia = _clave_dia_utc()
-    with _LOCK_CONTADORES:
-        usados_hoy = _CONTADOR_QSTASH_DIA.get(dia, 0)
-        if usados_hoy + 1 > TOPE_PREVENTIVO_QSTASH_MSG_DIA:
-            raise ErrorSeguridadUpstash(
-                f"Guarda preventiva diaria de QStash alcanzada ({usados_hoy}/{TOPE_PREVENTIVO_QSTASH_MSG_DIA} mensajes hoy)."
-            )
+    tope_qstash = int(finops.valor_catalogo("cuotas_upstash", "qstash_mensajes_tope_preventivo"))
+    usados_hoy = mensajes_qstash_usados_hoy()
+    if usados_hoy + 1 > tope_qstash:
+        raise ErrorSeguridadUpstash(
+            f"Guarda preventiva diaria de QStash alcanzada ({usados_hoy}/{tope_qstash} mensajes hoy)."
+        )
 
     cred = obtener_credencial_upstash(ruta=ruta_secreto)
     if not cred.get("qstash_token"):
@@ -567,6 +621,19 @@ def publicar_mensaje_qstash(
 
     with _LOCK_CONTADORES:
         _CONTADOR_QSTASH_DIA[dia] = _CONTADOR_QSTASH_DIA.get(dia, 0) + 1
+    if _persistencia_upstash_activa(es_transporte_simulado=(http_transport is not None)):
+        try:
+            finops.registrar_uso_y_costo(
+                task_id="upstash-qstash",
+                agent_role="conector_upstash",
+                proveedor_cli="upstash-qstash",
+                modelo="qstash-free",
+                familia="upstash",
+                token_source="compute",
+                emitir_sse=False,
+            )
+        except Exception:
+            pass
 
     return {
         "encolado": True,
@@ -667,9 +734,8 @@ def estado_upstash(*, ruta_secreto: Path | None = None) -> dict:
     except ErrorUpstashOR27:
         pass
 
-    with _LOCK_CONTADORES:
-        cmd_mes = _CONTADOR_REDIS_MES.get(_clave_mes_utc(), 0)
-        msg_dia = _CONTADOR_QSTASH_DIA.get(_clave_dia_utc(), 0)
+    cmd_mes = comandos_redis_usados_mes()
+    msg_dia = mensajes_qstash_usados_hoy()
 
     return {
         "proveedor": "upstash",

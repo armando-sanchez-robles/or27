@@ -1,9 +1,13 @@
 """Cumplimiento y gobernanza Enterprise: verificación de cadena hash en event_log, residencia regional, HITL durable y ciclo de vida de modelos."""
 from datetime import datetime, timezone
 import hashlib
+import hmac
 import json
+import os
 from pathlib import Path
+import secrets
 import shutil
+import threading
 import time
 
 from . import cola, estado as db, eventos, proveedores
@@ -12,6 +16,75 @@ from .seguridad_gcp import REGION_AUTORIZADA
 
 HASH_GENESIS = "0" * 64
 PROVEEDORES_RESIDENCIA_REGIONAL_US_CENTRAL1 = frozenset({"vertex", "gcp"})
+_AUDIT_KEY_LOCK = threading.Lock()
+_AUDIT_KEY_CACHE: dict[str, bytes] = {}
+
+
+def _obtener_clave_hmac_auditoria() -> bytes:
+    """Obtiene o sella la llave HMAC-SHA256 de integridad forense para event_log (U-3.9)."""
+    env_key = (os.getenv("OR27_AUDIT_HMAC_KEY") or "").strip()
+    if env_key:
+        return env_key.encode("utf-8")
+
+    alcance = "postgres" if es_postgres() else str(db.DB.resolve())
+    with _AUDIT_KEY_LOCK:
+        if alcance in _AUDIT_KEY_CACHE:
+            return _AUDIT_KEY_CACHE[alcance]
+
+        # Para bases temporales aisladas o cuando %LOCALAPPDATA% está fuera del sandbox, persistir llave local por almacén
+        ruta_local_db = db.DB.resolve().parent / ".or27_audit_hmac.key"
+        db_defecto = (db.ROOT / "datos" / "tareas.sqlite").resolve()
+        if not es_postgres() and db.DB.resolve() != db_defecto:
+            try:
+                ruta_local_db.parent.mkdir(parents=True, exist_ok=True)
+                if ruta_local_db.is_file():
+                    raw = bytes.fromhex(ruta_local_db.read_text(encoding="ascii").strip())
+                    if len(raw) >= 16:
+                        _AUDIT_KEY_CACHE[alcance] = raw
+                        return raw
+                nueva = secrets.token_bytes(32)
+                ruta_local_db.write_text(nueva.hex(), encoding="ascii")
+                _AUDIT_KEY_CACHE[alcance] = nueva
+                return nueva
+            except OSError:
+                pass
+
+        # Almacén principal: intentar custodia DPAPI en %LOCALAPPDATA%\OR27\seguridad\audit-hmac.dpapi
+        if os.name == "nt" and os.getenv("LOCALAPPDATA"):
+            from .seguridad_azure import desproteger, proteger, restringir_acl
+
+            ruta_dpapi = Path(os.environ["LOCALAPPDATA"]) / "OR27" / "seguridad" / "audit-hmac.dpapi"
+            try:
+                if ruta_dpapi.is_file():
+                    raw = desproteger(ruta_dpapi.read_bytes())
+                    if len(raw) >= 16:
+                        _AUDIT_KEY_CACHE[alcance] = raw
+                        return raw
+                ruta_dpapi.parent.mkdir(parents=True, exist_ok=True)
+                restringir_acl(ruta_dpapi.parent)
+                nueva = secrets.token_bytes(32)
+                ruta_dpapi.write_bytes(proteger(nueva))
+                restringir_acl(ruta_dpapi)
+                _AUDIT_KEY_CACHE[alcance] = nueva
+                return nueva
+            except Exception:
+                pass
+
+        try:
+            ruta_local_db.parent.mkdir(parents=True, exist_ok=True)
+            if ruta_local_db.is_file():
+                raw = bytes.fromhex(ruta_local_db.read_text(encoding="ascii").strip())
+                if len(raw) >= 16:
+                    _AUDIT_KEY_CACHE[alcance] = raw
+                    return raw
+            nueva = secrets.token_bytes(32)
+            ruta_local_db.write_text(nueva.hex(), encoding="ascii")
+            _AUDIT_KEY_CACHE[alcance] = nueva
+            return nueva
+        except OSError:
+            fallback = hashlib.sha256(f"or27-audit-hmac::{alcance}".encode("utf-8")).digest()
+            _AUDIT_KEY_CACHE[alcance] = fallback
+            return fallback
 
 
 def calcular_hash_evento_auditoria(
@@ -22,10 +95,14 @@ def calcular_hash_evento_auditoria(
     actor: str,
     payload_canonico: str,
     prev_hash: str,
+    created: float | None = None,
+    orden_tarea: int | None = None,
 ) -> str:
-    """Calcula SHA-256 encadenado (Merkle chain) antes del INSERT sin requerir permisos UPDATE sobre event_log."""
-    material = f"{task_id}|{int(turno)}|{event_type}|{actor}|{prev_hash}|{payload_canonico}"
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+    """Calcula HMAC-SHA256 encadenado (incluyendo orden monotónico y created) antes del INSERT sobre event_log (U-3.9)."""
+    ts_txt = f"{float(created):.6f}" if created is not None else ""
+    ord_txt = str(int(orden_tarea)) if orden_tarea is not None else ""
+    material = f"hmac-v2|{task_id}|{ord_txt}|{ts_txt}|{int(turno)}|{event_type}|{actor}|{prev_hash}|{payload_canonico}"
+    return hmac.new(_obtener_clave_hmac_auditoria(), material.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def payload_canonico_json(payload: dict | str | None) -> str:
@@ -51,7 +128,7 @@ def verificar_integridad_event_log(task_id: str) -> dict:
             filas = [
                 dict(r)
                 for r in conn.execute(
-                    """SELECT seq, task_id, turno, event_type, actor, payload, prev_hash, entry_hash
+                    """SELECT seq, task_id, turno, event_type, actor, payload, prev_hash, entry_hash, created
                        FROM orquestador.event_log WHERE task_id = %s ORDER BY seq ASC""",
                     (task_id,),
                 ).fetchall()
@@ -61,7 +138,7 @@ def verificar_integridad_event_log(task_id: str) -> dict:
             filas = [
                 dict(r)
                 for r in conn.execute(
-                    """SELECT seq, task_id, turno, event_type, actor, payload, prev_hash, entry_hash
+                    """SELECT seq, task_id, turno, event_type, actor, payload, prev_hash, entry_hash, created
                        FROM event_log WHERE task_id = ? ORDER BY seq ASC""",
                     (task_id,),
                 ).fetchall()
@@ -71,32 +148,64 @@ def verificar_integridad_event_log(task_id: str) -> dict:
     eventos_encadenados = 0
     eventos_legado_sin_hash = 0
     corrupciones: list[dict] = []
+    ultimo_seq = 0
 
     for f in filas:
+        seq_actual = int(f["seq"])
+        if seq_actual <= ultimo_seq:
+            corrupciones.append(
+                {
+                    "seq": seq_actual,
+                    "event_type": f["event_type"],
+                    "motivo": "SECUENCIA_NO_MONOTONICA",
+                }
+            )
+            break
+        ultimo_seq = seq_actual
+
         e_hash = str(f.get("entry_hash") or "")
         p_hash = str(f.get("prev_hash") or "")
         if not e_hash:
-            # Eventos históricos previos a activar hash-chain se contabilizan honestamente sin falsificar hashes
+            # U-3.9 Fail-closed: filas sin hash solo son admisibles como prefijo histórico ANTES de iniciar la cadena
+            if eventos_encadenados > 0:
+                corrupciones.append(
+                    {
+                        "seq": seq_actual,
+                        "event_type": f["event_type"],
+                        "motivo": "EVENTO_SIN_HASH_POSTERIOR_A_CADENA_ACTIVA",
+                        "prev_hash_esperado": prev_esperado,
+                        "prev_hash_encontrado": p_hash,
+                        "entry_hash_esperado": "<hmac_no_vacio>",
+                        "entry_hash_encontrado": "",
+                    }
+                )
+                break
             eventos_legado_sin_hash += 1
             continue
         eventos_encadenados += 1
         canon = payload_canonico_json(f.get("payload"))
-        recalculado = calcular_hash_evento_auditoria(
+        recalculado_v2 = calcular_hash_evento_auditoria(
             task_id=str(f["task_id"]),
             turno=int(f.get("turno") or 1),
             event_type=str(f["event_type"]),
             actor=str(f.get("actor") or ""),
             payload_canonico=canon,
             prev_hash=prev_esperado,
+            created=float(f["created"]) if f.get("created") is not None else None,
+            orden_tarea=eventos_encadenados,
         )
-        if p_hash != prev_esperado or e_hash != recalculado:
+        # Compatibilidad con filas SHA-256 v1 históricas previas a U-3.9 si existieran en disco
+        material_v1 = f"{f['task_id']}|{int(f.get('turno') or 1)}|{f['event_type']}|{f.get('actor') or ''}|{prev_esperado}|{canon}"
+        recalculado_v1 = hashlib.sha256(material_v1.encode("utf-8")).hexdigest()
+        hash_coincide = hmac.compare_digest(e_hash, recalculado_v2) or hmac.compare_digest(e_hash, recalculado_v1)
+        if p_hash != prev_esperado or not hash_coincide:
             corrupciones.append(
                 {
-                    "seq": int(f["seq"]),
+                    "seq": seq_actual,
                     "event_type": f["event_type"],
                     "prev_hash_esperado": prev_esperado,
                     "prev_hash_encontrado": p_hash,
-                    "entry_hash_esperado": recalculado,
+                    "entry_hash_esperado": recalculado_v2,
                     "entry_hash_encontrado": e_hash,
                 }
             )

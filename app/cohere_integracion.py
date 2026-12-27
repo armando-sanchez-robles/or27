@@ -32,8 +32,8 @@ COHERE_API_V2_RERANK = "https://api.cohere.com/v2/rerank"
 COHERE_API_V1_MODELS = "https://api.cohere.com/v1/models?endpoint=rerank"
 TIMEOUT_COHERE_S = 20.0
 
-LIMITE_COHERE_LLAMADAS_MES = 1000
-TOPE_PREVENTIVO_COHERE_LLAMADAS_MES = 900
+LIMITE_COHERE_LLAMADAS_MES = int(finops.valor_catalogo("cuotas_cohere", "llamadas_mes_free"))
+TOPE_PREVENTIVO_COHERE_LLAMADAS_MES = int(finops.valor_catalogo("cuotas_cohere", "llamadas_tope_preventivo"))
 MAX_DOCS_RERANK = 100
 MAX_CHARS_POR_DOC = 4000
 

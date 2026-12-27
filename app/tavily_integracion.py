@@ -37,8 +37,8 @@ TAVILY_MCP_URL = "https://mcp.tavily.com/mcp/"
 TAVILY_REDEEM_PATH = "/v1/setup-tickets/redeem"
 TIMEOUT_TAVILY_S = 25.0
 
-LIMITE_TAVILY_CREDITOS_MES = 1000
-TOPE_PREVENTIVO_TAVILY_CREDITOS_MES = 900
+LIMITE_TAVILY_CREDITOS_MES = int(finops.valor_catalogo("cuotas_tavily", "creditos_mes_free"))
+TOPE_PREVENTIVO_TAVILY_CREDITOS_MES = int(finops.valor_catalogo("cuotas_tavily", "creditos_mes_tope_preventivo"))
 MAX_URLS_EXTRACT = 20
 
 _PATRON_TAVILY_KEY = re.compile(r"^tvly-[A-Za-z0-9_-]{24,120}$")

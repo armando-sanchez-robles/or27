@@ -21,13 +21,17 @@ class VerificarFinOps(unittest.TestCase):
         self.assertEqual(cat["moneda"], "USD")
         self.assertEqual(cat["presupuestos_defecto"]["modo_predeterminado"], "simulacion_paralela")
 
-        # Todos los perfiles inventariados en RUTAS deben resolver a una tarifa válida sin excepción
+        # U-3.4: Todos los perfiles inventariados en RUTAS deben resolver a entrada explícita en "modelos" (0 respaldos "familia:*")
         for clave, ruta in proveedores.RUTAS.items():
             nombre_tarifa, tarifa = finops.resolver_tarifa_modelo(ruta.canonico or ruta.modelo, familia=ruta.familia, catalogo=cat)
             self.assertIn(tarifa["tier_economico"], finops.TIERS_VALIDOS, clave)
             self.assertTrue(nombre_tarifa)
+            self.assertFalse(
+                nombre_tarifa.startswith("familia:"),
+                f"El perfil {clave} ({ruta.canonico or ruta.modelo}) cayó a respaldo genérico {nombre_tarifa}; debe existir en precios_modelos.json['modelos'].",
+            )
 
-        # Inspección AST: app/finops.py no debe contener constantes flotantes de precios de modelos en el código Python
+        # Inspección AST 1: app/finops.py no debe contener constantes flotantes de precios de modelos en el código Python
         ruta_py = Path(finops.__file__)
         arbol = ast.parse(ruta_py.read_text(encoding="utf-8"))
         flotantes_no_triviales = [
@@ -41,6 +45,43 @@ class VerificarFinOps(unittest.TestCase):
             flotantes_no_triviales,
             [],
             f"Se detectaron literales flotantes fijos en app/finops.py en vez de leer precios_modelos.json: {flotantes_no_triviales}",
+        )
+
+        # U-3.2: Inspección AST 2 extendida a todo app/ y evaluacion/ (excluyendo suites verificar_*):
+        # Cero asignaciones numéricas literales a constantes de precios/créditos/topes y cero diccionarios con precios *_usd literales
+        violaciones_ast = []
+        prefijos_prohibidos = ("PRECIO_", "TARIFA_", "CREDITO_", "TOPE_PREVENTIVO_")
+        sufijos_prohibidos = ("_USD", "_COMANDOS_MES_FREE", "_MSG_DIA_FREE", "_LLAMADAS_MES_FREE", "_LLAMADAS_MES", "_CREDITOS_MES", "_TOKENS_DIA")
+        for carpeta in (db.ROOT / "app", db.ROOT / "evaluacion"):
+            for py_file in sorted(carpeta.rglob("*.py")):
+                if py_file.name.startswith("verificar"):
+                    continue
+                tree = ast.parse(py_file.read_text(encoding="utf-8"))
+                for nodo in ast.walk(tree):
+                    if isinstance(nodo, ast.Assign) and isinstance(nodo.value, ast.Constant) and isinstance(nodo.value.value, (int, float)) and not isinstance(nodo.value.value, bool):
+                        if nodo.value.value in (0, 0.0):
+                            continue
+                        for tgt in nodo.targets:
+                            if isinstance(tgt, ast.Name) and (
+                                tgt.id.startswith(prefijos_prohibidos) or tgt.id.endswith(sufijos_prohibidos)
+                            ):
+                                violaciones_ast.append(f"{py_file.relative_to(db.ROOT)}:{nodo.lineno}:{tgt.id}={nodo.value.value}")
+                    elif isinstance(nodo, ast.Dict):
+                        for k_node, v_node in zip(nodo.keys, nodo.values):
+                            if (
+                                isinstance(k_node, ast.Constant)
+                                and isinstance(k_node.value, str)
+                                and (k_node.value.endswith("_usd") or "tope_preventivo" in k_node.value or k_node.value.startswith("creditos_"))
+                                and isinstance(v_node, ast.Constant)
+                                and isinstance(v_node.value, (int, float))
+                                and not isinstance(v_node.value, bool)
+                                and v_node.value not in (0, 0.0)
+                            ):
+                                violaciones_ast.append(f"{py_file.relative_to(db.ROOT)}:{nodo.lineno}:{k_node.value}={v_node.value}")
+        self.assertEqual(
+            violaciones_ast,
+            [],
+            f"Se detectaron precios, créditos o cuotas literales fuera de precios_modelos.json: {violaciones_ast}",
         )
 
     def test_02_validacion_rechaza_catalogo_sin_fecha_fuente_o_con_precio_negativo(self):

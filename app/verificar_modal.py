@@ -246,7 +246,7 @@ class VerificarModalIntegracion(unittest.TestCase):
                 with TestClient(server.app) as client:
                     cap = client.get("/api/capacidades")
                     self.assertEqual(cap.status_code, 200)
-                    csrf = cap.json()["csrf_token"]
+                    csrf = client.get("/api/sesion").json()["csrf_token"]
                     self.assertIn("modal", cap.json())
 
                     est = client.get("/api/modal/estado")

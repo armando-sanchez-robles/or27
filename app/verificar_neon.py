@@ -249,7 +249,7 @@ class VerificarNeonIntegracion(unittest.TestCase):
                 with TestClient(server.app) as client:
                     cap = client.get("/api/capacidades")
                     self.assertEqual(cap.status_code, 200)
-                    csrf = cap.json()["csrf_token"]
+                    csrf = client.get("/api/sesion").json()["csrf_token"]
                     self.assertTrue(cap.json()["neon"]["listo"])
 
                     def _fake_http(metodo: str, url: str, _key: str = "", payload=None, **_kw):

@@ -774,7 +774,8 @@ def ejecutar(tid):
             producir(t, selector)
             flow = t["flujo"]
             presupuesto = autonomia.PresupuestoTarea.desde_entorno_o_flujo(flow)
-            detector = autonomia.DetectorConvergencia(presupuesto)
+            modo_finops_actual = finops.obtener_politica_finops(flow)["modo_finops"]
+            detector = autonomia.DetectorConvergencia(presupuesto, modo_finops=modo_finops_actual)
             for previo_h in flow.get("historial_convergencia") or ():
                 if int(previo_h.get("ronda") or 0) >= int(flow.get("ronda") or 1):
                     continue
@@ -853,9 +854,11 @@ def ejecutar(tid):
                 if existente_conv is not None:
                     estado_conv = existente_conv
                 else:
-                    costo_acum = sum(float(e.get("cost") or 0.0) for e in db.eventos_tarea(tid))
-                    if finops.obtener_politica_finops(flow)["modo_finops"] == "aplicacion_activa":
-                        costo_acum = max(costo_acum, finops.resumen_costo_tarea(tid)["api_equivalente_usd"])
+                    pol_act = finops.obtener_politica_finops(flow)
+                    costo_acum = max(
+                        sum(float(e.get("cost") or 0.0) for e in db.eventos_tarea(tid)),
+                        finops.resumen_costo_tarea(tid)["api_equivalente_usd"],
+                    )
                     estado_conv = detector.registrar_ronda(
                         flow["ronda"],
                         generados,
@@ -863,6 +866,7 @@ def ejecutar(tid):
                         t["review"],
                         independiente,
                         costo_acumulado_usd=costo_acum,
+                        modo_finops=pol_act["modo_finops"],
                     )
                     flow.setdefault("historial_convergencia", []).append(estado_conv)
                 flow["convergencia"] = estado_conv

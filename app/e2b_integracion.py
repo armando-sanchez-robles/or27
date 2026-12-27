@@ -29,10 +29,10 @@ from typing import Any, Callable
 from . import compuertas, estado as db, eventos, finops, seguridad_llm
 from .seguridad_azure import desproteger, proteger, restringir_acl
 
-CREDITO_E2B_HOBBY_USD = 100.0
-TOPE_PREVENTIVO_E2B_USD = 90.0
-TARIFA_E2B_SANDBOX_SEGUNDO_USD = 0.000037
-TARIFA_E2B_DESKTOP_SEGUNDO_USD = 0.000074
+CREDITO_E2B_HOBBY_USD = float(finops.valor_catalogo("cuotas_e2b", "creditos_iniciales_hobby_usd"))
+TOPE_PREVENTIVO_E2B_USD = float(finops.valor_catalogo("cuotas_e2b", "tope_preventivo_usd"))
+TARIFA_E2B_SANDBOX_SEGUNDO_USD = float(finops.valor_catalogo("cuotas_e2b", "firecracker_2vcpu_1gib_segundo_usd"))
+TARIFA_E2B_DESKTOP_SEGUNDO_USD = float(finops.valor_catalogo("cuotas_e2b", "desktop_gui_2vcpu_4gib_segundo_usd"))
 DEFAULT_E2B_TIMEOUT_S = 300
 
 _PATRON_E2B_KEY = re.compile(r"^e2b_[0-9a-fA-F]{32,64}$")

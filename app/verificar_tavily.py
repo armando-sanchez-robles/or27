@@ -236,7 +236,7 @@ class VerificarTavilyIntegracion(unittest.TestCase):
                 with TestClient(server.app) as client:
                     cap = client.get("/api/capacidades")
                     self.assertEqual(cap.status_code, 200)
-                    csrf = cap.json()["csrf_token"]
+                    csrf = client.get("/api/sesion").json()["csrf_token"]
                     self.assertTrue(cap.json()["tavily"]["listo"])
 
                     mock_resp = {"answer": "Respuesta limpia", "results": [{"title": "Doc", "url": "https://example.org", "content": "ok", "score": 0.9}]}

@@ -36,12 +36,12 @@ from .seguridad_azure import desproteger, proteger, restringir_acl
 TIINGO_API_BASE = "https://api.tiingo.com"
 TIMEOUT_TIINGO_S = 15.0
 
-LIMITE_TIINGO_REQ_HORA = 50
-TOPE_PREVENTIVO_TIINGO_REQ_HORA = 45
-LIMITE_TIINGO_REQ_DIA = 1000
-TOPE_PREVENTIVO_TIINGO_REQ_DIA = 900
-LIMITE_TIINGO_SIMBOLOS_MES = 500
-TOPE_PREVENTIVO_TIINGO_SIMBOLOS_MES = 450
+LIMITE_TIINGO_REQ_HORA = int(finops.valor_catalogo("cuotas_tiingo", "req_hora_free"))
+TOPE_PREVENTIVO_TIINGO_REQ_HORA = int(finops.valor_catalogo("cuotas_tiingo", "req_hora_tope_preventivo"))
+LIMITE_TIINGO_REQ_DIA = int(finops.valor_catalogo("cuotas_tiingo", "req_dia_free"))
+TOPE_PREVENTIVO_TIINGO_REQ_DIA = int(finops.valor_catalogo("cuotas_tiingo", "req_dia_tope_preventivo"))
+LIMITE_TIINGO_SIMBOLOS_MES = int(finops.valor_catalogo("cuotas_tiingo", "simbolos_mes_free"))
+TOPE_PREVENTIVO_TIINGO_SIMBOLOS_MES = int(finops.valor_catalogo("cuotas_tiingo", "simbolos_mes_tope_preventivo"))
 
 _PATRON_TIINGO_TOKEN = re.compile(r"^[a-f0-9]{40}$")
 _PATRON_TICKER = re.compile(r"^[A-Z0-9][A-Z0-9.-]{0,14}$")

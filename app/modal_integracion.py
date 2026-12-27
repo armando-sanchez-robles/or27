@@ -552,16 +552,7 @@ def estado_modal(*, ruta_secreto: Path | None = None) -> dict:
         pass
 
     sdk_ok = sdk_modal_instalado()
-    try:
-        cuota = finops.verificar_tope_bolsa_creditos_api("modal-compute")
-    except Exception:
-        cuota = {
-            "creditos_mensuales_usd": 30.0,
-            "tope_preventivo_usd": 28.0,
-            "consumido_mes_usd": 0.0,
-            "restante_preventivo_usd": 28.0,
-            "permitido": True,
-        }
+    cuota = finops.verificar_tope_bolsa_creditos_api("modal-compute")
 
     return {
         "proveedor": "modal",

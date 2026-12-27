@@ -291,24 +291,58 @@ def drenar_spool() -> int:
             return 0
         pendientes = [json.loads(l) for l in lineas]
         try:
+            from .. import cumplimiento, eventos as ev_mod
+
             with conexion_pg() as conn:
                 with conn.cursor() as cur:
                     for ev in pendientes:
+                        tid_ev = str(ev["task_id"])
+                        cur.execute("SELECT 1 AS ok FROM orquestador.tasks WHERE id = %s", (tid_ev,))
+                        if cur.fetchone() is None:
+                            continue
+                        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (tid_ev,))
+                        cur.execute(
+                            """SELECT COUNT(*) AS n,
+                                      (SELECT entry_hash FROM orquestador.event_log
+                                       WHERE task_id = %s AND entry_hash <> ''
+                                       ORDER BY seq DESC LIMIT 1) AS tip
+                               FROM orquestador.event_log
+                               WHERE task_id = %s AND entry_hash <> ''""",
+                            (tid_ev, tid_ev),
+                        )
+                        st_row = cur.fetchone() or {}
+                        orden_ev = int(st_row.get("n") or 0) + 1
+                        prev_h = str(st_row.get("tip") or "") or cumplimiento.HASH_GENESIS
+                        turno_ev = int(ev.get("turno", 1))
+                        actor_ev = str(ev.get("actor", ""))
+                        created_ev = round(float(ev.get("created") or time.time()), 6)
+                        payload_limpio = ev_mod._sanitizar_valor_evento_dlp(ev.get("payload", {}))
+                        payload_canon = cumplimiento.payload_canonico_json(payload_limpio)
+                        entry_h = cumplimiento.calcular_hash_evento_auditoria(
+                            task_id=tid_ev,
+                            turno=turno_ev,
+                            event_type=str(ev["event_type"]),
+                            actor=actor_ev,
+                            payload_canonico=payload_canon,
+                            prev_hash=prev_h,
+                            created=created_ev,
+                            orden_tarea=orden_ev,
+                        )
                         cur.execute(
                             """INSERT INTO orquestador.event_log
-                               (task_id, turno, event_type, trace_id, parent_event_id, actor, payload, created)
-                               SELECT %s, %s, %s, %s, %s, %s, %s::jsonb, %s
-                               WHERE EXISTS (SELECT 1 FROM orquestador.tasks WHERE id = %s)""",
+                               (task_id, turno, event_type, trace_id, parent_event_id, actor, payload, prev_hash, entry_hash, created)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)""",
                             (
-                                ev["task_id"],
-                                ev.get("turno", 1),
+                                tid_ev,
+                                turno_ev,
                                 ev["event_type"],
                                 ev.get("trace_id", ""),
                                 ev.get("parent_event_id"),
-                                ev.get("actor", ""),
-                                json.dumps(ev.get("payload", {}), ensure_ascii=False),
-                                ev.get("created", time.time()),
-                                ev["task_id"],
+                                actor_ev,
+                                payload_canon,
+                                prev_h,
+                                entry_h,
+                                created_ev,
                             ),
                         )
             archivo.unlink(missing_ok=True)

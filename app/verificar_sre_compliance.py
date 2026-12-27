@@ -143,17 +143,29 @@ class VerificarSRECompliance(unittest.TestCase):
                 eventos.BUS.emitir(tid, "STEP_STARTED", {"paso": "planificacion"})
                 eventos.BUS.emitir(tid, "STEP_FINISHED", {"resultado": "ok"})
 
-                # 1) Cadena hash íntegra antes de adulterar
+                # 1) Cadena HMAC-SHA256 íntegra e inmutabilidad activa por triggers BEFORE UPDATE / BEFORE DELETE (U-3.9)
                 ver_ok = cumplimiento.verificar_integridad_event_log(tid)
                 self.assertTrue(ver_ok["integro"])
                 self.assertGreaterEqual(ver_ok["eventos_encadenados_sha256"], 3)
 
-                # Adulterar 1 carácter de un evento intermedio en SQLite -> la cadena criptográfica detecta corrupción al instante
+                import sqlite3
+
                 with db.conexion() as conn:
                     fila_media = conn.execute(
                         "SELECT seq FROM event_log WHERE task_id = ? AND event_type = 'STEP_STARTED'",
                         (tid,),
                     ).fetchone()
+                    # Un intento directo de UPDATE o DELETE es bloqueado por los triggers de inmutabilidad
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        conn.execute(
+                            "UPDATE event_log SET payload = ? WHERE seq = ?",
+                            ('{"paso":"ADULTERADO_POR_ATACANTE"}', int(fila_media["seq"])),
+                        )
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        conn.execute("DELETE FROM event_log WHERE seq = ?", (int(fila_media["seq"]),))
+
+                    # Simular corrupción a nivel de almacenamiento físico (retirando el trigger solo para la simulación)
+                    conn.execute("DROP TRIGGER IF EXISTS event_log_no_update")
                     conn.execute(
                         "UPDATE event_log SET payload = ? WHERE seq = ?",
                         ('{"paso":"ADULTERADO_POR_ATACANTE"}', int(fila_media["seq"])),

@@ -816,17 +816,7 @@ def estado_deepgram(
 ) -> dict:
     """Resumen público libre de secretos del estado de Deepgram Nova-3 + Aura-2 y su bolsa de $200 USD."""
     cat = finops.cargar_catalogo_precios()
-    cuotas = cat.get("cuotas_deepgram") if isinstance(cat.get("cuotas_deepgram"), dict) else {}
-    try:
-        guarda = finops.verificar_tope_bolsa_creditos_api("deepgram-api", catalogo=cat)
-    except Exception:
-        guarda = {
-            "creditos_mensuales_usd": float(cuotas.get("creditos_sin_caducidad_usd", 200.0)),
-            "tope_preventivo_usd": float(cuotas.get("tope_preventivo_usd", 190.0)),
-            "consumido_mes_usd": 0.0,
-            "restante_preventivo_usd": float(cuotas.get("tope_preventivo_usd", 190.0)),
-            "permitido": True,
-        }
+    guarda = finops.verificar_tope_bolsa_creditos_api("deepgram-api", catalogo=cat)
 
     try:
         cred = obtener_credencial_deepgram(ruta=ruta_secreto)

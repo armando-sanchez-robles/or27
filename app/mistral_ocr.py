@@ -12,10 +12,12 @@ import json
 from pathlib import Path
 import re
 import threading
+import time
 import urllib.error
 import urllib.request
 
-from . import finops, perfiles_mcp, secretos_gcp
+from . import estado as db, finops, perfiles_mcp, secretos_gcp
+from .almacen import es_postgres
 from .seguridad_gcp import ErrorSeguridadGCP
 
 SECRETO_MISTRAL_KEY = "or27-mistral-vibe-key"
@@ -23,6 +25,8 @@ ENDPOINT_MISTRAL_OCR = "https://api.mistral.ai/v1/ocr"
 MODELO_MISTRAL_OCR = "mistral-ocr-latest"
 _OCR_LOCK = threading.Lock()
 _PAGINAS_MES_MEMORIA: dict[str, int] = {}
+_OCR_REINICIO_TEST_TS: float = 0.0
+_DB_PRODUCCION_DEFECTO = db.ROOT / "datos" / "tareas.sqlite"
 
 
 class ErrorMistralOCR(RuntimeError):
@@ -70,15 +74,38 @@ def _clave_mes_actual() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m")
 
 
+def _persistencia_ledger_activa(*, es_transporte_simulado: bool = False) -> bool:
+    if es_postgres():
+        return True
+    if db.DB != _DB_PRODUCCION_DEFECTO:
+        return True
+    return not es_transporte_simulado
+
+
 def paginas_ocr_consumidas_mes(clave_mes: str | None = None) -> int:
     mes = clave_mes or _clave_mes_actual()
     with _OCR_LOCK:
-        return int(_PAGINAS_MES_MEMORIA.get(mes, 0))
+        mem = int(_PAGINAS_MES_MEMORIA.get(mes, 0))
+        desde_test = _OCR_REINICIO_TEST_TS
+    if mes == _clave_mes_actual() and (es_postgres() or (db.DB != _DB_PRODUCCION_DEFECTO and db.DB.is_file())):
+        try:
+            desde = max(finops.inicio_mes_utc_ts(), desde_test)
+            sql_pags = finops.conteo_ledger_proveedor_periodo(
+                proveedor="mistral-ocr",
+                desde_ts=desde,
+                sumar_unidades_imagenes=True,
+            )
+            return max(mem, sql_pags)
+        except Exception:
+            return mem
+    return mem
 
 
 def reiniciar_contador_paginas_ocr_test() -> None:
+    global _OCR_REINICIO_TEST_TS
     with _OCR_LOCK:
         _PAGINAS_MES_MEMORIA.clear()
+        _OCR_REINICIO_TEST_TS = time.time() + 0.000001
 
 
 def procesar_pdf_mistral_ocr(
@@ -95,18 +122,17 @@ def procesar_pdf_mistral_ocr(
         raise ErrorMistralOCR("El contenido recibido no es un archivo PDF válido (%PDF).")
 
     cat = finops.cargar_catalogo_precios()
-    guardas = cat.get("guardas_cuota") if isinstance(cat.get("guardas_cuota"), dict) else {}
-    tope_mes = int(guardas.get("mistral_ocr_tope_paginas_mes", 1000))
-    tarifa_1000 = float(guardas.get("mistral_ocr_por_1000_paginas_usd", 4.0))
+    guardas = cat["guardas_cuota"]
+    tope_mes = int(guardas["mistral_ocr_tope_paginas_mes"])
+    tarifa_1000 = float(guardas["mistral_ocr_por_1000_paginas_usd"])
 
     mes = _clave_mes_actual()
     pags_req = max(1, int(paginas_estimadas or 1))
-    with _OCR_LOCK:
-        usadas = int(_PAGINAS_MES_MEMORIA.get(mes, 0))
-        if usadas + pags_req > tope_mes:
-            raise ErrorMistralOCR(
-                f"Tope mensual preventivo de Mistral OCR 4.1 alcanzado ({usadas}/{tope_mes} páginas en {mes})."
-            )
+    usadas = paginas_ocr_consumidas_mes(mes)
+    if usadas + pags_req > tope_mes:
+        raise ErrorMistralOCR(
+            f"Tope mensual preventivo de Mistral OCR 4.1 alcanzado ({usadas}/{tope_mes} páginas en {mes})."
+        )
 
     payload = {
         "model": MODELO_MISTRAL_OCR,
@@ -157,16 +183,17 @@ def procesar_pdf_mistral_ocr(
         if isinstance(p, dict)
     ).strip()
     costo_ocr = round((pags_reales / 1000.0) * tarifa_1000, 6)
-    if task_id:
+    if task_id or _persistencia_ledger_activa(es_transporte_simulado=(http_transport is not None)):
         finops.registrar_uso_y_costo(
-            task_id=task_id,
+            task_id=task_id or "ocr-sistema",
             agent_role="ocr_especialista",
-            proveedor_cli="vibe",
+            proveedor_cli="mistral-ocr",
             modelo=MODELO_MISTRAL_OCR,
             familia="mistral",
             token_source="exact",
+            imagenes_generadas=pags_reales,
             costo_reportado_proveedor_usd=costo_ocr,
-            emitir_sse=False,
+            emitir_sse=bool(task_id),
         )
 
     blindado = perfiles_mcp.blindar_respuesta_conector_externo(md_unido, conector=f"mistral_ocr:{nombre_archivo}")

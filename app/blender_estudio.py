@@ -572,7 +572,7 @@ def planificar_computo_blender_local_o_cloud(
 
     # Consultar guarda preventiva de Modal ($28 / $30 USD gratis) sin lanzar excepción
     catalogo = finops.cargar_catalogo_precios()
-    tope_modal_usd = float(((catalogo.get("cuotas_modal") or {}).get("tope_preventivo_mensual_usd")) or 28.0)
+    tope_modal_usd = float(catalogo["cuotas_modal"]["tope_preventivo_usd"])
 
     if confinado_por_pii:
         carril_elegido = "local_blender_52_confinado"

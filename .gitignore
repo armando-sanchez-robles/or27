@@ -13,4 +13,6 @@ debug.log
 *.log
 *.sqlite
 *.sqlite-*
+*.key
+.or27_audit_hmac.key
 investigaciones/*.pdf

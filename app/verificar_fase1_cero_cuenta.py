@@ -388,7 +388,7 @@ class VerificarFase1CeroCuenta(unittest.TestCase):
                     cap = client.get("/api/capacidades")
                     self.assertEqual(cap.status_code, 200)
                     datos_cap = cap.json()
-                    csrf = datos_cap["csrf_token"]
+                    csrf = client.get("/api/sesion").json()["csrf_token"]
                     self.assertEqual(len(datos_cap["conectores_cero_cuenta"]["proveedores"]), 5)
 
                     est = client.get("/api/finanzas/estado")

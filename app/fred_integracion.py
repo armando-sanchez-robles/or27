@@ -45,9 +45,9 @@ RUTAS_FRED_PERMITIDAS = frozenset(
     }
 )
 TIMEOUT_FRED_S = 15.0
-FRED_MAX_RPM_CORTESIA = 90
-LIMITE_FRED_LLAMADAS_MES = 50000
-TOPE_PREVENTIVO_FRED_LLAMADAS_MES = 45000
+FRED_MAX_RPM_CORTESIA = int(finops.valor_catalogo("cuotas_fred", "max_rpm_cortesia"))
+LIMITE_FRED_LLAMADAS_MES = int(finops.valor_catalogo("cuotas_fred", "llamadas_mes_free"))
+TOPE_PREVENTIVO_FRED_LLAMADAS_MES = int(finops.valor_catalogo("cuotas_fred", "llamadas_tope_preventivo"))
 
 _PATRON_FRED_KEY = re.compile(r"^[a-z0-9]{32}$")
 _PATRON_SERIES_ID = re.compile(r"^[A-Z0-9][A-Z0-9_]{0,39}$")

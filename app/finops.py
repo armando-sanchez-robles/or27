@@ -118,7 +118,62 @@ def validar_catalogo_precios(datos: dict) -> dict:
         if not math.isfinite(val) or val <= 0:
             raise ErrorCatalogoFinOps(f"presupuestos_defecto.{campo_pres} debe ser > 0.")
 
+    # U-3.2: Validar secciones de cuotas, bolsas, guardas y metadatos de vigencia/fuente oficial por sección
+    secciones_cuotas = (
+        "bolsas_creditos_api",
+        "cuotas_modal",
+        "cuotas_neon",
+        "cuotas_upstash",
+        "cuotas_deepgram",
+        "cuotas_wolfram",
+        "cuotas_groq",
+        "cuotas_cerebras",
+        "cuotas_tavily",
+        "cuotas_cohere",
+        "cuotas_fred",
+        "cuotas_tiingo",
+        "cuotas_nvidia_nim",
+        "cuotas_e2b",
+        "cuotas_lyria",
+        "cuotas_axion_arm64",
+        "cuotas_kaggle",
+        "guardas_cuota",
+        "conectores_cero_cuenta_fase1",
+    )
+    meta_sec = datos.get("metadatos_secciones")
+    if isinstance(meta_sec, dict):
+        for sec in secciones_cuotas:
+            if sec in datos:
+                info_m = meta_sec.get(sec)
+                if not isinstance(info_m, dict):
+                    raise ErrorCatalogoFinOps(f"Faltan metadatos_secciones para {sec!r}.")
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(info_m.get("fecha_vigencia") or "")):
+                    raise ErrorCatalogoFinOps(f"metadatos_secciones.{sec}.fecha_vigencia inválido.")
+                if not str(info_m.get("fuente_oficial_url") or "").startswith("https://"):
+                    raise ErrorCatalogoFinOps(f"metadatos_secciones.{sec}.fuente_oficial_url debe ser HTTPS.")
+    for sec in secciones_cuotas:
+        bloque = datos.get(sec)
+        if bloque is None:
+            continue
+        if not isinstance(bloque, dict) or not bloque:
+            raise ErrorCatalogoFinOps(f"La sección {sec!r} debe ser un objeto JSON no vacío.")
+        for k_c, v_c in bloque.items():
+            if isinstance(v_c, bool) or isinstance(v_c, (str, list)):
+                continue
+            val_c = float(v_c)
+            if not math.isfinite(val_c) or val_c < 0.0:
+                raise ErrorCatalogoFinOps(f"Valor numérico inválido en {sec}.{k_c}: {v_c!r}")
+
     return datos
+
+
+def valor_catalogo(seccion: str, campo: str, *, catalogo: dict | None = None):
+    """Lee un parámetro de precios/cuotas directamente desde precios_modelos.json (cero literales fijos en Python)."""
+    cat = catalogo or cargar_catalogo_precios()
+    bloque = cat.get(seccion)
+    if not isinstance(bloque, dict) or campo not in bloque:
+        raise ErrorCatalogoFinOps(f"Parámetro {seccion}.{campo} ausente en precios_modelos.json.")
+    return bloque[campo]
 
 
 @lru_cache(maxsize=8)
@@ -157,6 +212,7 @@ def _inferir_familia(identificador: str) -> str:
         ("music-", "minimax"),
         ("grok", "grok"),
         ("mistral", "mistral"),
+        ("codebuddy", "codebuddy"),
     ):
         if pref in limpio:
             return fam
@@ -246,6 +302,8 @@ def calcular_costo_operacion(
     colab_ccu: float = 0.0,
     costo_reportado_proveedor_usd: float | None = None,
     cubierto_por_creditos_gcp: bool = True,
+    credito_restante_bolsa_usd: float | None = None,
+    vibe_tiene_suscripcion: bool | None = None,
     es_batch: bool = False,
     catalogo: dict | None = None,
 ) -> dict:
@@ -299,39 +357,63 @@ def calcular_costo_operacion(
     rutas_gcp = {x.casefold() for x in cat.get("rutas_facturadas_gcp_creditos", ())}
     suscripcion_plana = resolver_suscripcion_plana(proveedor_cli, modelo, catalogo=cat)
 
+    # U-3.6: Mistral Vibe autenticado por API key sin suscripción pagada (has_paid_vibe_entitlement=False) NO es $0 plano
+    if suscripcion_plana == "mistral_vibe":
+        if vibe_tiene_suscripcion is None:
+            vibe_info = inspeccionar_modo_autenticacion_vibe()
+            usa_api_key_payg = (
+                (vibe_info["detectado"] and not vibe_info["has_paid_vibe_entitlement"])
+                or (not vibe_info["detectado"] and bool((os.getenv("MISTRAL_API_KEY") or "").strip()))
+            )
+        else:
+            usa_api_key_payg = not bool(vibe_tiene_suscripcion)
+        if usa_api_key_payg:
+            suscripcion_plana = ""
+
+    def _aplicar_bolsa_creditos(monto_usd: float, nombre_bolsa: str, nombre_exhausta: str) -> tuple[float, str]:
+        if credito_restante_bolsa_usd is None:
+            return 0.0, nombre_bolsa
+        rem = max(0.0, float(credito_restante_bolsa_usd))
+        excedente = max(0.0, float(monto_usd) - rem)
+        return excedente, (nombre_bolsa if excedente == 0.0 else nombre_exhausta)
+
     if suscripcion_plana:
-        # ADR-015 Regla 6: Las 9 suscripciones planas jamás suman total_cost_usd de lista a desembolso_neto_usd ($0.00 real)
+        # ADR-015 Regla 6: Las suscripciones planas verificadas jamás suman total_cost_usd de lista a desembolso_neto_usd
         gcp_bruto = costo_compute
         desembolso_neto = 0.0
         modalidad_cobertura = suscripcion_plana
+    elif cli_norm == "vibe":
+        gcp_bruto = costo_compute
+        desembolso_neto = api_equivalente
+        modalidad_cobertura = "mistral_api_key_payg"
     elif cli_norm in rutas_gcp:
         gcp_bruto = api_equivalente
-        desembolso_neto = 0.0 if cubierto_por_creditos_gcp else gcp_bruto
-        modalidad_cobertura = "gcp_creditos_100usd" if cubierto_por_creditos_gcp else "gcp_payg"
+        if not cubierto_por_creditos_gcp:
+            desembolso_neto = gcp_bruto
+            modalidad_cobertura = "gcp_payg"
+        else:
+            desembolso_neto, modalidad_cobertura = _aplicar_bolsa_creditos(gcp_bruto, "gcp_creditos_100usd", "gcp_payg_excedente")
     elif cli_norm == "anthropic-api":
         gcp_bruto = costo_compute
-        desembolso_neto = 0.0
-        modalidad_cobertura = "anthropic_api_creditos_100usd_batch" if es_batch else "anthropic_api_creditos_100usd"
+        etiqueta = "anthropic_api_creditos_100usd_batch" if es_batch else "anthropic_api_creditos_100usd"
+        desembolso_neto, modalidad_cobertura = _aplicar_bolsa_creditos(api_equivalente, etiqueta, "anthropic_api_payg_excedente")
     elif cli_norm == "openai-api":
         gcp_bruto = costo_compute
-        desembolso_neto = 0.0
-        modalidad_cobertura = "openai_api_creditos_200usd_batch" if es_batch else "openai_api_creditos_200usd"
+        etiqueta = "openai_api_creditos_200usd_batch" if es_batch else "openai_api_creditos_200usd"
+        desembolso_neto, modalidad_cobertura = _aplicar_bolsa_creditos(api_equivalente, etiqueta, "openai_api_payg_excedente")
     elif cli_norm == "kaggle-ai-models":
         gcp_bruto = costo_compute
-        desembolso_neto = 0.0
-        modalidad_cobertura = "kaggle_ai_models_100usd"
+        desembolso_neto, modalidad_cobertura = _aplicar_bolsa_creditos(api_equivalente, "kaggle_ai_models_100usd", "kaggle_ai_models_excedente")
     elif cli_norm == "kaggle-compute":
         gcp_bruto = costo_compute
         desembolso_neto = 0.0
         modalidad_cobertura = "kaggle_computo_gratuito"
     elif cli_norm == "modal-compute":
         gcp_bruto = costo_compute
-        desembolso_neto = 0.0
-        modalidad_cobertura = "modal_starter_30usd"
+        desembolso_neto, modalidad_cobertura = _aplicar_bolsa_creditos(api_equivalente, "modal_starter_30usd", "modal_payg_excedente")
     elif cli_norm == "deepgram-api":
         gcp_bruto = costo_compute
-        desembolso_neto = 0.0
-        modalidad_cobertura = "deepgram_creditos_200usd"
+        desembolso_neto, modalidad_cobertura = _aplicar_bolsa_creditos(api_equivalente, "deepgram_creditos_200usd", "deepgram_payg_excedente")
     elif cli_norm == "wolfram-alpha":
         gcp_bruto = costo_compute
         desembolso_neto = 0.0
@@ -364,10 +446,13 @@ def calcular_costo_operacion(
         gcp_bruto = costo_compute
         desembolso_neto = 0.0
         modalidad_cobertura = "nvidia_nim_developer_free_40rpm"
-    elif cli_norm == "e2b-sandbox":
+    elif cli_norm in ("upstash-redis", "upstash-qstash"):
         gcp_bruto = costo_compute
         desembolso_neto = 0.0
-        modalidad_cobertura = "e2b_hobby_creditos_100usd"
+        modalidad_cobertura = "upstash_free_sin_tarjeta"
+    elif cli_norm == "e2b-sandbox":
+        gcp_bruto = costo_compute
+        desembolso_neto, modalidad_cobertura = _aplicar_bolsa_creditos(api_equivalente, "e2b_hobby_creditos_100usd", "e2b_payg_excedente")
     elif cli_norm == "gemini-api":
         gcp_bruto = costo_compute
         desembolso_neto = float(costo_reportado_proveedor_usd) if costo_reportado_proveedor_usd is not None else api_equivalente
@@ -426,12 +511,18 @@ def _entero_no_negativo(valor) -> int:
 
 
 def extraer_tokens_dict_uso(uso: dict | None) -> dict:
-    """Normaliza contadores de tokens devueltos por distintos proveedores/CLIs (Claude, Gemini, OpenAI, Qwen, Grok)."""
+    """Normaliza contadores de tokens devueltos por proveedores/CLIs (Claude, Gemini, OpenAI, Qwen, Grok) sin doble cobro."""
     if not isinstance(uso, dict):
         return {"exacto": False, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0}
 
     cache_sub = uso.get("cache") if isinstance(uso.get("cache"), dict) else {}
-    in_tok = _entero_no_negativo(
+    cache_creation_sub = uso.get("cache_creation") if isinstance(uso.get("cache_creation"), dict) else {}
+    prompt_details = uso.get("prompt_tokens_details") if isinstance(uso.get("prompt_tokens_details"), dict) else {}
+    input_details = uso.get("input_tokens_details") if isinstance(uso.get("input_tokens_details"), dict) else {}
+    comp_details = uso.get("completion_tokens_details") if isinstance(uso.get("completion_tokens_details"), dict) else {}
+    out_details = uso.get("output_tokens_details") if isinstance(uso.get("output_tokens_details"), dict) else {}
+
+    in_raw = _entero_no_negativo(
         uso.get("input_tokens")
         or uso.get("inputTokens")
         or uso.get("prompt_tokens")
@@ -439,7 +530,7 @@ def extraer_tokens_dict_uso(uso: dict | None) -> dict:
         or uso.get("prompt")
         or uso.get("input")
     )
-    out_tok = _entero_no_negativo(
+    out_raw = _entero_no_negativo(
         uso.get("output_tokens")
         or uso.get("outputTokens")
         or uso.get("completion_tokens")
@@ -447,28 +538,60 @@ def extraer_tokens_dict_uso(uso: dict | None) -> dict:
         or uso.get("candidates")
         or uso.get("output")
     )
-    cr_tok = _entero_no_negativo(
+
+    # Anthropic reporta cache_read_input_tokens separado de input_tokens; OpenAI/Grok/Qwen/Gemini lo anidan dentro del total
+    cr_separado = _entero_no_negativo(
         uso.get("cache_read_input_tokens")
         or uso.get("cacheReadInputTokens")
+        or cache_sub.get("read")
+    )
+    cr_incluido = _entero_no_negativo(
+        prompt_details.get("cached_tokens")
+        or input_details.get("cached_tokens")
         or uso.get("cached_input_tokens")
         or uso.get("cachedTokens")
         or uso.get("cached_tokens")
         or uso.get("cachedContentTokenCount")
-        or cache_sub.get("read")
     )
-    cw_tok = _entero_no_negativo(
+    if cr_separado > 0:
+        cr_tok = cr_separado
+        in_tok = in_raw
+    else:
+        cr_tok = cr_incluido
+        in_tok = max(0, in_raw - cr_incluido)
+
+    cw_base = _entero_no_negativo(
         uso.get("cache_creation_input_tokens")
         or uso.get("cacheCreationInputTokens")
         or uso.get("cache_write_tokens")
         or cache_sub.get("write")
     )
-    rs_tok = _entero_no_negativo(
+    cw_1h = _entero_no_negativo(
+        uso.get("cacheCreationEphemeral1hInputTokens")
+        or uso.get("cache_creation_ephemeral_1h_input_tokens")
+        or cache_creation_sub.get("ephemeral_1h_input_tokens")
+    )
+    cw_5m = _entero_no_negativo(cache_creation_sub.get("ephemeral_5m_input_tokens"))
+    cw_tok = cw_base if cw_base >= (cw_1h + cw_5m) and cw_base > 0 else (cw_base + cw_1h + cw_5m)
+
+    rs_separado = _entero_no_negativo(
         uso.get("reasoning_tokens")
         or uso.get("reasoningTokens")
+        or uso.get("reasoning_output_tokens")
         or uso.get("thoughtsTokenCount")
         or uso.get("reasoning")
-        or (uso.get("output_tokens_details") or {}).get("reasoning_tokens")
     )
+    rs_incluido = _entero_no_negativo(
+        comp_details.get("reasoning_tokens")
+        or out_details.get("reasoning_tokens")
+    )
+    if rs_separado > 0 and rs_incluido == 0:
+        rs_tok = rs_separado
+        out_tok = out_raw
+    else:
+        rs_tok = rs_incluido if rs_incluido > 0 else rs_separado
+        out_tok = max(0, out_raw - rs_incluido)
+
     exacto = (in_tok + out_tok + cr_tok + cw_tok + rs_tok) > 0
     return {
         "exacto": exacto,
@@ -582,6 +705,95 @@ def asegurar_tabla_finops() -> None:
         _TABLA_LISTA.add(clave_db)
 
 
+def _credito_restante_bolsa_proveedor(proveedor_cli: str, *, ahora_ts: float, catalogo: dict) -> float | None:
+    """Consulta vía SQL SUM directo el remanente de crédito de una bolsa antes de insertar en cost_ledger (U-3.5 / U-3.6)."""
+    prov = (proveedor_cli or "").strip().casefold()
+    bolsas = catalogo.get("bolsas_creditos_api") if isinstance(catalogo.get("bolsas_creditos_api"), dict) else {}
+    rutas_gcp = {x.casefold() for x in catalogo.get("rutas_facturadas_gcp_creditos", ())}
+    mapa_bolsa = {
+        "anthropic-api": ("anthropic_api_creditos_mensuales_usd", inicio_mes_utc_ts(ahora_ts), False),
+        "openai-api": ("openai_api_creditos_mensuales_usd", inicio_mes_utc_ts(ahora_ts), False),
+        "kaggle-ai-models": ("kaggle_ai_models_mensual_usd", inicio_mes_utc_ts(ahora_ts), False),
+        "modal-compute": ("modal_starter_creditos_mensuales_usd", inicio_mes_utc_ts(ahora_ts), False),
+        "deepgram-api": ("deepgram_creditos_sin_caducidad_usd", 0.0, False),
+        "e2b-sandbox": ("e2b_hobby_creditos_unicos_usd", 0.0, False),
+    }
+    if prov in rutas_gcp:
+        credito_total = float(bolsas["gcp_creditos_mensuales_usd"])
+        usado = _sumar_columna_ledger_sql(
+            columna="gcp_bruto_usd",
+            desde_ts=inicio_mes_utc_ts(ahora_ts),
+            hasta_ts=ahora_ts + 60,
+            prefijo_cobertura="gcp_",
+        )
+        return max(0.0, credito_total - usado)
+    if prov not in mapa_bolsa:
+        return None
+    campo_cred, desde_v, _ = mapa_bolsa[prov]
+    credito_total = float(bolsas[campo_cred])
+    usado = _sumar_columna_ledger_sql(
+        columna="api_equivalente_usd",
+        desde_ts=desde_v,
+        hasta_ts=ahora_ts + 60,
+        proveedor=prov,
+    )
+    return max(0.0, credito_total - usado)
+
+
+def _sumar_columna_ledger_sql(
+    *,
+    columna: str = "api_equivalente_usd",
+    desde_ts: float = 0.0,
+    hasta_ts: float | None = None,
+    proveedor: str = "",
+    modalidad_cobertura: str = "",
+    prefijo_cobertura: str = "",
+) -> float:
+    """Ejecuta SUM(...) directo en SQL sin LIMIT 5000 (U-3.5)."""
+    columnas_validas = {
+        "api_equivalente_usd",
+        "gcp_bruto_usd",
+        "desembolso_neto_usd",
+        "ahorro_ultra_usd",
+        "imagenes",
+        "operaciones_count",
+    }
+    if columna not in columnas_validas:
+        raise ValueError(f"Columna no permitida en agregación SQL FinOps: {columna!r}")
+    asegurar_tabla_finops()
+    fin = float(hasta_ts) if hasta_ts is not None else (time.time() + 60)
+    expr = "COUNT(*)" if columna == "operaciones_count" else f"COALESCE(SUM({columna}), 0)"
+    filtros = ["created >= {p}", "created <= {p}"]
+    params: list = [float(desde_ts), fin]
+    if proveedor:
+        filtros.append("LOWER(provider) = {p}")
+        params.append(proveedor.strip().casefold())
+    if modalidad_cobertura:
+        filtros.append("modalidad_cobertura = {p}")
+        params.append(modalidad_cobertura.strip())
+    if prefijo_cobertura:
+        filtros.append("modalidad_cobertura LIKE {p}")
+        params.append(prefijo_cobertura.strip() + "%")
+    where_tpl = " AND ".join(filtros)
+    if es_postgres():
+        from .almacen import postgres
+
+        sql = f"SELECT {expr} AS val FROM orquestador.cost_ledger WHERE " + where_tpl.format(p="%s")
+        with postgres.conexion_pg() as conn:
+            fila = conn.execute(sql, tuple(params)).fetchone()
+            return float((fila or {}).get("val") or 0.0)
+    sql = f"SELECT {expr} AS val FROM cost_ledger WHERE " + where_tpl.format(p="?")
+    with db.conexion() as conn:
+        fila = conn.execute(sql, tuple(params)).fetchone()
+        return float(fila["val"] or 0.0)
+
+
+def conteo_ledger_proveedor_periodo(*, proveedor: str, desde_ts: float, hasta_ts: float | None = None, sumar_unidades_imagenes: bool = False) -> int:
+    """Cuenta operaciones o unidades persistidas en cost_ledger para conectores sin estado volátil en RAM (U-3.5)."""
+    col = "imagenes" if sumar_unidades_imagenes else "operaciones_count"
+    return int(round(_sumar_columna_ledger_sql(columna=col, desde_ts=desde_ts, hasta_ts=hasta_ts, proveedor=proveedor)))
+
+
 def listar_costos_tarea(task_id: str) -> list[dict]:
     if not task_id:
         return []
@@ -658,6 +870,9 @@ def registrar_uso_y_costo(
 ) -> dict:
     """Calcula el costo FOCUS, lo persiste en cost_ledger (append-only) y emite COST_UPDATED en tiempo real."""
     asegurar_tabla_finops()
+    ahora = time.time()
+    cat_actual = cargar_catalogo_precios()
+    credito_rem = _credito_restante_bolsa_proveedor(proveedor_cli, ahora_ts=ahora, catalogo=cat_actual)
     calculo = calcular_costo_operacion(
         proveedor_cli=proveedor_cli,
         modelo=modelo,
@@ -674,9 +889,10 @@ def registrar_uso_y_costo(
         gpu_l4_segundos=gpu_l4_segundos,
         colab_ccu=colab_ccu,
         costo_reportado_proveedor_usd=costo_reportado_proveedor_usd,
+        credito_restante_bolsa_usd=credito_rem,
         es_batch=es_batch,
+        catalogo=cat_actual,
     )
-    ahora = time.time()
     tenant_limpio = (tenant_id or "personal").strip()[:80] or "personal"
     fuente_tok = token_source if token_source in ("exact", "estimated", "compute") else "estimated"
     parametros = (
@@ -1146,41 +1362,43 @@ def _celda_csv_segura(valor) -> str:
     return texto
 
 
-def _consultar_filas_ledger_ventana(desde_ts: float, hasta_ts: float, tenant_id: str = "") -> list[dict]:
+def _consultar_filas_ledger_ventana(desde_ts: float, hasta_ts: float, tenant_id: str = "", *, limite: int | None = None) -> list[dict]:
     asegurar_tabla_finops()
     tenant = (tenant_id or "").strip()
+    clausula_lim_pg = f" LIMIT {int(limite)}" if limite is not None and int(limite) > 0 else ""
+    clausula_lim_sq = f" LIMIT {int(limite)}" if limite is not None and int(limite) > 0 else ""
     if es_postgres():
         from .almacen import postgres
 
         with postgres.conexion_pg() as conn:
             if tenant:
                 filas = conn.execute(
-                    """SELECT * FROM orquestador.cost_ledger
+                    f"""SELECT * FROM orquestador.cost_ledger
                        WHERE created >= %s AND created <= %s AND tenant_id = %s
-                       ORDER BY id DESC LIMIT 5000""",
+                       ORDER BY id DESC{clausula_lim_pg}""",
                     (float(desde_ts), float(hasta_ts), tenant),
                 ).fetchall()
             else:
                 filas = conn.execute(
-                    """SELECT * FROM orquestador.cost_ledger
+                    f"""SELECT * FROM orquestador.cost_ledger
                        WHERE created >= %s AND created <= %s
-                       ORDER BY id DESC LIMIT 5000""",
+                       ORDER BY id DESC{clausula_lim_pg}""",
                     (float(desde_ts), float(hasta_ts)),
                 ).fetchall()
             return [dict(r) for r in filas]
     with db.conexion() as conn:
         if tenant:
             filas = conn.execute(
-                """SELECT * FROM cost_ledger
+                f"""SELECT * FROM cost_ledger
                    WHERE created >= ? AND created <= ? AND tenant_id = ?
-                   ORDER BY id DESC LIMIT 5000""",
+                   ORDER BY id DESC{clausula_lim_sq}""",
                 (float(desde_ts), float(hasta_ts), tenant),
             ).fetchall()
         else:
             filas = conn.execute(
-                """SELECT * FROM cost_ledger
+                f"""SELECT * FROM cost_ledger
                    WHERE created >= ? AND created <= ?
-                   ORDER BY id DESC LIMIT 5000""",
+                   ORDER BY id DESC{clausula_lim_sq}""",
                 (float(desde_ts), float(hasta_ts)),
             ).fetchall()
         return [dict(r) for r in filas]
@@ -1357,13 +1575,12 @@ def verificar_tope_bolsa_creditos_api(
     ahora_ts: float | None = None,
     catalogo: dict | None = None,
 ) -> dict:
-    """Verifica topes preventivos duros ($95 Claude API / $190 OpenAI API desde catálogo) para garantizar $0 tarjeta."""
+    """Verifica topes preventivos duros vía SQL SUM directo y fail-closed para garantizar $0 tarjeta (U-3.5)."""
     cat = catalogo or cargar_catalogo_precios()
     bolsas = cat.get("bolsas_creditos_api") if isinstance(cat.get("bolsas_creditos_api"), dict) else {}
     ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
     prov_norm = (proveedor_api or "").strip().casefold()
-    desde_ventana = 0.0 if prov_norm == "deepgram-api" else inicio_mes_utc_ts(ts_ref)
-    filas = _consultar_filas_ledger_ventana(desde_ventana, ts_ref + 60)
+    desde_ventana = 0.0 if prov_norm in ("deepgram-api", "e2b-sandbox") else inicio_mes_utc_ts(ts_ref)
 
     if prov_norm == "anthropic-api":
         tope = float(bolsas["anthropic_api_tope_preventivo_usd"])
@@ -1380,13 +1597,49 @@ def verificar_tope_bolsa_creditos_api(
     elif prov_norm == "deepgram-api":
         tope = float(bolsas["deepgram_tope_preventivo_usd"])
         credito_total = float(bolsas["deepgram_creditos_sin_caducidad_usd"])
+    elif prov_norm == "e2b-sandbox":
+        tope = float(bolsas["e2b_hobby_tope_preventivo_usd"])
+        credito_total = float(bolsas["e2b_hobby_creditos_unicos_usd"])
+    elif prov_norm == "gcp":
+        credito_total = float(bolsas["gcp_creditos_mensuales_usd"])
+        tope = credito_total
     else:
         raise ValueError(f"Bolsa de créditos API desconocida: {proveedor_api!r}")
 
-    gastado = round(
-        sum(float(f["api_equivalente_usd"] or 0.0) for f in filas if str(f["provider"] or "").casefold() == prov_norm),
-        8,
-    )
+    try:
+        if prov_norm == "gcp":
+            gastado = round(
+                _sumar_columna_ledger_sql(
+                    columna="gcp_bruto_usd",
+                    desde_ts=desde_ventana,
+                    hasta_ts=ts_ref + 60,
+                    prefijo_cobertura="gcp_",
+                ),
+                8,
+            )
+        else:
+            gastado = round(
+                _sumar_columna_ledger_sql(
+                    columna="api_equivalente_usd",
+                    desde_ts=desde_ventana,
+                    hasta_ts=ts_ref + 60,
+                    proveedor=prov_norm,
+                ),
+                8,
+            )
+    except Exception as exc:
+        # Fail-closed: un fallo consultando cost_ledger jamás debe asumirse como $0 consumido
+        return {
+            "proveedor_api": prov_norm,
+            "creditos_mensuales_usd": credito_total,
+            "tope_preventivo_usd": tope,
+            "consumido_mes_usd": tope,
+            "proyectado_usd": round(tope + max(0.0, float(costo_estimado_llamada_usd)), 8),
+            "restante_preventivo_usd": 0.0,
+            "permitido": False,
+            "error_fail_closed": type(exc).__name__,
+        }
+
     proyectado = round(gastado + max(0.0, float(costo_estimado_llamada_usd)), 8)
     permitido = proyectado <= tope
     return {
@@ -1398,6 +1651,76 @@ def verificar_tope_bolsa_creditos_api(
         "restante_preventivo_usd": round(max(0.0, tope - gastado), 8),
         "permitido": permitido,
     }
+
+
+def proveedores_bloqueados_por_guardas_cuota(
+    *,
+    modo_finops: str = "simulacion_paralela",
+    task_id: str = "",
+    turno: int = 1,
+    ahora_ts: float | None = None,
+    catalogo: dict | None = None,
+) -> set[str]:
+    """Conecta guardas_cuota de precios_modelos.json (grok_semanal, mistral_vibe API key) al Selector (U-3.5)."""
+    cat = catalogo or cargar_catalogo_precios()
+    guardas_cfg = cat.get("guardas_cuota") if isinstance(cat.get("guardas_cuota"), dict) else {}
+    ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
+    tope_grok = float(guardas_cfg["grok_semanal_max_api_eq_usd"])
+    tope_vibe_api = float(guardas_cfg["vibe_api_key_mensual_max_api_eq_usd"])
+
+    try:
+        gasto_grok_7d = _sumar_columna_ledger_sql(
+            columna="api_equivalente_usd",
+            desde_ts=ts_ref - (7 * 86400),
+            hasta_ts=ts_ref + 60,
+            modalidad_cobertura="xai_grok_build",
+        )
+        vibe_info = inspeccionar_modo_autenticacion_vibe()
+        usa_vibe_api_key = (
+            (vibe_info["detectado"] and not vibe_info["has_paid_vibe_entitlement"])
+            or (not vibe_info["detectado"] and bool((os.getenv("MISTRAL_API_KEY") or "").strip()))
+        )
+        gasto_vibe_mes = (
+            _sumar_columna_ledger_sql(
+                columna="api_equivalente_usd",
+                desde_ts=inicio_mes_utc_ts(ts_ref),
+                hasta_ts=ts_ref + 60,
+                proveedor="vibe",
+            )
+            if usa_vibe_api_key
+            else 0.0
+        )
+    except Exception:
+        return {"grok", "vibe"} if modo_finops == "aplicacion_activa" else set()
+
+    en_guarda: set[str] = set()
+    if gasto_grok_7d >= tope_grok:
+        en_guarda.add("grok")
+    if usa_vibe_api_key and gasto_vibe_mes >= tope_vibe_api:
+        en_guarda.add("vibe")
+
+    if en_guarda and task_id:
+        senal = "FINOPS_ENFORCED_QUOTA_GUARD" if modo_finops == "aplicacion_activa" else "FINOPS_SIM_QUOTA_GUARD"
+        llave = (task_id, modo_finops, senal + ":" + ",".join(sorted(en_guarda)))
+        emitir = False
+        with _POLITICA_LOCK:
+            if llave not in _SENALES_EMITIDAS:
+                _SENALES_EMITIDAS.add(llave)
+                emitir = True
+        if emitir:
+            eventos.BUS.emitir(
+                task_id,
+                "DIAGNOSTIC_SIGNAL",
+                {
+                    "signal": senal,
+                    "modo_finops": modo_finops,
+                    "proveedores_en_guarda": sorted(en_guarda),
+                    "bloqueados_efectivamente": sorted(en_guarda) if modo_finops == "aplicacion_activa" else [],
+                },
+                turno=int(turno or 1),
+            )
+
+    return en_guarda if modo_finops == "aplicacion_activa" else set()
 
 
 def estado_suscripciones_y_guardas(
@@ -1451,7 +1774,7 @@ def estado_suscripciones_y_guardas(
             entry["api_equivalente_usd"] = round(entry["api_equivalente_usd"] + api_eq, 8)
         if cob == "xai_grok_build" and float(f.get("created") or 0.0) >= corte_7d:
             gasto_grok_7d = round(gasto_grok_7d + api_eq, 8)
-        if cob == "mistral_vibe":
+        if cob in ("mistral_vibe", "mistral_api_key_payg") or str(f.get("provider") or "").casefold() == "vibe":
             gasto_vibe_mes = round(gasto_vibe_mes + api_eq, 8)
 
     guardas_cfg = cat.get("guardas_cuota") if isinstance(cat.get("guardas_cuota"), dict) else {}
@@ -1507,8 +1830,8 @@ def estado_suscripciones_y_guardas(
     )
     wolfram_cfg = cat.get("cuotas_wolfram") if isinstance(cat.get("cuotas_wolfram"), dict) else {}
     llamadas_wolfram_mes = sum(1 for f in filas if str(f.get("provider") or "").casefold() == "wolfram-alpha")
-    tope_wolfram_mes = int(wolfram_cfg.get("llamadas_tope_preventivo", 1850))
-    limite_wolfram_free = int(wolfram_cfg.get("llamadas_mes_free", 2000))
+    tope_wolfram_mes = int(wolfram_cfg["llamadas_tope_preventivo"])
+    limite_wolfram_free = int(wolfram_cfg["llamadas_mes_free"])
     from . import (
         cerebras_integracion,
         cohere_integracion,

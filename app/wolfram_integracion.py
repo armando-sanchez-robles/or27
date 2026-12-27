@@ -37,8 +37,8 @@ TIMEOUT_WOLFRAM_S = 25.0
 MAX_LONGITUD_CONSULTA = 1200
 MAX_CHARS_DEFECTO = 4000
 
-LIMITE_WOLFRAM_LLAMADAS_MES_FREE = 2000
-TOPE_PREVENTIVO_WOLFRAM_LLAMADAS_MES = 1850
+LIMITE_WOLFRAM_LLAMADAS_MES_FREE = int(finops.valor_catalogo("cuotas_wolfram", "llamadas_mes_free"))
+TOPE_PREVENTIVO_WOLFRAM_LLAMADAS_MES = int(finops.valor_catalogo("cuotas_wolfram", "llamadas_tope_preventivo"))
 
 # Acepta tanto AppIDs alfanuméricos compactos (ej. 10 chars) como AppIDs con guion (XXXXXX-XXXXXXXXXX)
 _PATRON_APPID_WOLFRAM = re.compile(r"^[A-Z0-9]{6,16}(?:-[A-Z0-9]{6,16})?$")

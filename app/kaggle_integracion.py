@@ -347,22 +347,22 @@ def verificar_politica_zero_trust_kaggle(
 
 def _cargar_cuotas_catalogo_kaggle() -> dict:
     cat = finops.cargar_catalogo_precios()
-    cuotas = cat.get("cuotas_kaggle") if isinstance(cat.get("cuotas_kaggle"), dict) else {}
-    bolsas = cat.get("bolsas_creditos_api") if isinstance(cat.get("bolsas_creditos_api"), dict) else {}
+    cuotas = cat["cuotas_kaggle"]
+    bolsas = cat["bolsas_creditos_api"]
     return {
-        "gpu_t4x2_horas_semana": float(cuotas.get("gpu_t4x2_horas_semana", 30.0)),
-        "gpu_t4x2_tope_preventivo_horas": float(cuotas.get("gpu_t4x2_tope_preventivo_horas", 28.0)),
-        "tpu_v5e8_horas_semana": float(cuotas.get("tpu_v5e8_horas_semana", 20.0)),
-        "tpu_v5e8_tope_preventivo_horas": float(cuotas.get("tpu_v5e8_tope_preventivo_horas", 18.0)),
-        "private_datasets_gb": float(cuotas.get("private_datasets_gb", 214.75)),
-        "private_models_gb": float(cuotas.get("private_models_gb", 214.75)),
-        "dataset_staging_max_mib": int(cuotas.get("dataset_staging_max_mib", 200)),
-        "gpu_equivalente_hora_usd": float(cuotas.get("gpu_equivalente_hora_usd", 0.70)),
-        "tpu_equivalente_hora_usd": float(cuotas.get("tpu_equivalente_hora_usd", 1.20)),
-        "ai_models_diario_usd": float(bolsas.get("kaggle_ai_models_diario_usd", 10.0)),
-        "ai_models_diario_tope_usd": float(bolsas.get("kaggle_ai_models_diario_tope_preventivo_usd", 9.5)),
-        "ai_models_mensual_usd": float(bolsas.get("kaggle_ai_models_mensual_usd", 100.0)),
-        "ai_models_mensual_tope_usd": float(bolsas.get("kaggle_ai_models_mensual_tope_preventivo_usd", 95.0)),
+        "gpu_t4x2_horas_semana": float(cuotas["gpu_t4x2_horas_semana"]),
+        "gpu_t4x2_tope_preventivo_horas": float(cuotas["gpu_t4x2_tope_preventivo_horas"]),
+        "tpu_v5e8_horas_semana": float(cuotas["tpu_v5e8_horas_semana"]),
+        "tpu_v5e8_tope_preventivo_horas": float(cuotas["tpu_v5e8_tope_preventivo_horas"]),
+        "private_datasets_gb": float(cuotas["private_datasets_gb"]),
+        "private_models_gb": float(cuotas["private_models_gb"]),
+        "dataset_staging_max_mib": int(cuotas["dataset_staging_max_mib"]),
+        "gpu_equivalente_hora_usd": float(cuotas["gpu_equivalente_hora_usd"]),
+        "tpu_equivalente_hora_usd": float(cuotas["tpu_equivalente_hora_usd"]),
+        "ai_models_diario_usd": float(bolsas["kaggle_ai_models_diario_usd"]),
+        "ai_models_diario_tope_usd": float(bolsas["kaggle_ai_models_diario_tope_preventivo_usd"]),
+        "ai_models_mensual_usd": float(bolsas["kaggle_ai_models_mensual_usd"]),
+        "ai_models_mensual_tope_usd": float(bolsas["kaggle_ai_models_mensual_tope_preventivo_usd"]),
     }
 
 

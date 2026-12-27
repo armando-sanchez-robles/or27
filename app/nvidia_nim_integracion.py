@@ -45,9 +45,9 @@ HOSTS_NVIDIA_NIM_PERMITIDOS = frozenset(
     }
 )
 TIMEOUT_NVIDIA_NIM_S = 30.0
-NVIDIA_NIM_MAX_RPM = 36
-LIMITE_NVIDIA_NIM_MES = 1000
-TOPE_PREVENTIVO_NVIDIA_NIM_MES = 900
+NVIDIA_NIM_MAX_RPM = int(finops.valor_catalogo("cuotas_nvidia_nim", "max_rpm_cortesia"))
+LIMITE_NVIDIA_NIM_MES = int(finops.valor_catalogo("cuotas_nvidia_nim", "llamadas_mes_free"))
+TOPE_PREVENTIVO_NVIDIA_NIM_MES = int(finops.valor_catalogo("cuotas_nvidia_nim", "llamadas_tope_preventivo"))
 
 MODELOS_NIM_SALUDABLES_ORDEN = (
     "nvidia/nemotron-3.5-lightning-30b-a3b",

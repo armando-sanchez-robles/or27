@@ -34,10 +34,10 @@ CEREBRAS_API_BASE = "https://api.cerebras.ai/v1"
 TIMEOUT_CEREBRAS_S = 25.0
 MAX_CHARS_ENTRADA_CEREBRAS_FREE = 20000
 
-LIMITE_CEREBRAS_TOKENS_DIA = 1_000_000
-TOPE_PREVENTIVO_CEREBRAS_TOKENS_DIA = 900_000
-LIMITE_CEREBRAS_REQ_DIA = 14_400
-TOPE_PREVENTIVO_CEREBRAS_REQ_DIA = 12_500
+LIMITE_CEREBRAS_TOKENS_DIA = int(finops.valor_catalogo("cuotas_cerebras", "tokens_dia_free"))
+TOPE_PREVENTIVO_CEREBRAS_TOKENS_DIA = int(finops.valor_catalogo("cuotas_cerebras", "tokens_dia_tope_preventivo"))
+LIMITE_CEREBRAS_REQ_DIA = int(finops.valor_catalogo("cuotas_cerebras", "req_dia_free"))
+TOPE_PREVENTIVO_CEREBRAS_REQ_DIA = int(finops.valor_catalogo("cuotas_cerebras", "req_dia_tope_preventivo"))
 
 MODELOS_CEREBRAS_CS3 = (
     "gpt-oss-120b",

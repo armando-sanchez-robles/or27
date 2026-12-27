@@ -27,15 +27,19 @@ def candidatos(
     allowed_models=(),
     strict_region_residency="",
     exigir_familia_independiente=True,
+    clis_bloqueados_guarda=(),
 ):
     stats = estado.metricas(rol)
     familias = {RUTAS[a].familia for a in autores if a in RUTAS}
+    clis_vetados = {str(x).casefold() for x in (clis_bloqueados_guarda or ())}
     es_rol_juez = rol in ("revision", "verificacion")
     elegido = preferencia or configurado(rol)
     respaldo = os.getenv("OR27_FALLBACK_MODEL", "") if rol not in ("plan", "revision") else ""
     orden = []
     for r in RUTAS.values():
         if not r.binario or r.clave in descartados or r.clave in autores:
+            continue
+        if clis_vetados and r.cli.casefold() in clis_vetados:
             continue
         if es_rol_juez and (
             r.clave in alineacion_defensas.MODELOS_VETADOS_COMO_JUEZ
@@ -117,12 +121,18 @@ class Selector:
                 )
             preferencia = flujo_tarea.get("preferencia", "") if rol not in ("plan", "revision") else ""
             previos = estado.fallos_previos(self.tarea["id"], etapa)
+            clis_guarda = finops.proveedores_bloqueados_por_guardas_cuota(
+                modo_finops=pol_finops["modo_finops"],
+                task_id=self.tarea["id"],
+                turno=turno_act,
+            )
             opciones = candidatos(
                 rol, autores, set(self.descartados), set(evitar) | previos, preferencia,
                 permitir_cli_argv=self.permitir_cli_argv,
                 forzar_tier_economico=pol_finops["forzar_tier_economico"],
                 allowed_models=tuple(flujo_tarea.get("allowed_models") or ()),
                 strict_region_residency=str(flujo_tarea.get("strict_region_residency") or ""),
+                clis_bloqueados_guarda=clis_guarda,
             )
         errores = []
         ultimo = None

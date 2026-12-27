@@ -15,20 +15,30 @@ from . import artefactos, estado as db, eventos
 class PresupuestoTarea:
     max_rondas: int = 4
     max_segundos: float = 1800.0
-    max_costo_usd: float = 2.50
-    max_ccu_colab: float = 25.0
+    max_costo_usd: float = 0.0
+    max_ccu_colab: float = 0.0
 
     @classmethod
     def desde_entorno_o_flujo(cls, flujo: dict | None = None) -> "PresupuestoTarea":
+        from . import finops
+
+        cat = finops.cargar_catalogo_precios()
+        base = cat["presupuestos_defecto"]
         cfg = (flujo or {}).get("presupuesto") or {}
-        rondas = int(cfg.get("max_rondas") or os.getenv("OR27_MAX_RONDAS") or 4)
-        segundos = float(cfg.get("max_segundos") or os.getenv("OR27_MAX_SEGUNDOS_TAREA") or 1800.0)
-        costo = float(cfg.get("max_costo_usd") or os.getenv("OR27_MAX_COSTO_USD") or 2.50)
-        ccu = float(cfg.get("max_ccu_colab") or os.getenv("OR27_MAX_CCU_COLAB") or 25.0)
+        rondas = int(cfg.get("max_rondas") or os.getenv("OR27_MAX_RONDAS") or base["tarea_max_rondas"])
+        segundos = float(cfg.get("max_segundos") or os.getenv("OR27_MAX_SEGUNDOS_TAREA") or base["tarea_max_segundos"])
+        costo = float(
+            cfg.get("max_costo_usd")
+            or cfg.get("tarea_max_api_usd")
+            or os.getenv("OR27_MAX_COSTO_USD")
+            or os.getenv("OR27_FINOPS_TAREA_MAX_USD")
+            or base["tarea_max_api_usd"]
+        )
+        ccu = float(cfg.get("max_ccu_colab") or os.getenv("OR27_MAX_CCU_COLAB") or base["tarea_max_ccu_colab"])
         return cls(
             max_rondas=max(1, min(12, rondas)),
             max_segundos=max(10.0, min(14400.0, segundos)),
-            max_costo_usd=max(0.01, min(50.0, costo)),
+            max_costo_usd=max(0.01, min(500.0, costo)),
             max_ccu_colab=max(0.0, min(500.0, ccu)),
         )
 
@@ -64,9 +74,16 @@ def hash_firma_fallo(veredicto: str, review_md: str, independiente: dict | None 
 class DetectorConvergencia:
     """Detecta bucles deterministas (estados repetidos o errores idénticos consecutivos) y controla presupuesto."""
 
-    def __init__(self, presupuesto: PresupuestoTarea, inicio_monotonic: float | None = None):
+    def __init__(
+        self,
+        presupuesto: PresupuestoTarea,
+        inicio_monotonic: float | None = None,
+        *,
+        modo_finops: str = "simulacion_paralela",
+    ):
         self.presupuesto = presupuesto
         self.inicio = inicio_monotonic if inicio_monotonic is not None else time.monotonic()
+        self.modo_finops = modo_finops if modo_finops in ("simulacion_paralela", "aplicacion_activa") else "simulacion_paralela"
         self.estados_vistos: list[str] = []
         self.errores_vistos: list[str] = []
         self.firmas_accion: list[str] = []
@@ -81,6 +98,7 @@ class DetectorConvergencia:
         *,
         costo_acumulado_usd: float = 0.0,
         ccu_acumuladas: float = 0.0,
+        modo_finops: str | None = None,
     ) -> dict:
         h_estado = hash_estado_entregables(archivos)
         h_error = hash_firma_fallo(veredicto, review_md, independiente)
@@ -94,6 +112,15 @@ class DetectorConvergencia:
         self.errores_vistos.append(h_error)
         self.firmas_accion.append(h_accion)
 
+        modo_efectivo = (
+            modo_finops
+            if modo_finops in ("simulacion_paralela", "aplicacion_activa")
+            else self.modo_finops
+        )
+        excede_costo = (
+            self.presupuesto.max_costo_usd > 0.0
+            and costo_acumulado_usd >= self.presupuesto.max_costo_usd
+        )
         transcurrido = time.monotonic() - self.inicio
         continuar = True
         motivo_paro = ""
@@ -106,14 +133,17 @@ class DetectorConvergencia:
             continuar, motivo_paro = False, "PRESUPUESTO_RONDAS_AGOTADO"
         elif transcurrido >= self.presupuesto.max_segundos:
             continuar, motivo_paro = False, "PRESUPUESTO_TIEMPO_AGOTADO"
-        elif costo_acumulado_usd >= self.presupuesto.max_costo_usd:
+        elif modo_efectivo == "aplicacion_activa" and excede_costo:
+            # U-3.1: En simulacion_paralela (operación diaria Ultra 20x) jamás se frena por costo equivalente
             continuar, motivo_paro = False, "PRESUPUESTO_COSTO_AGOTADO"
-        elif ccu_acumuladas > self.presupuesto.max_ccu_colab:
+        elif self.presupuesto.max_ccu_colab > 0.0 and ccu_acumuladas > self.presupuesto.max_ccu_colab:
             continuar, motivo_paro = False, "PRESUPUESTO_COLAB_CCU_AGOTADO"
 
         return {
             "continuar": continuar,
             "motivo_paro": motivo_paro,
+            "modo_finops": modo_efectivo,
+            "habria_cortado_costo_en_aplicacion_activa": bool(excede_costo and modo_efectivo != "aplicacion_activa"),
             "ronda": ronda,
             "estado_sha256": h_estado,
             "error_sha256": h_error,

@@ -42,12 +42,12 @@ VENTANA_CHARS_PROMPT_GUARD = 1600
 SOLAPAMIENTO_CHARS_PROMPT_GUARD = 200
 MAX_VENTANAS_PROMPT_GUARD = 8
 
-LIMITE_PROMPT_GUARD_REQ_DIA = 14400
-TOPE_PREVENTIVO_PROMPT_GUARD_REQ_DIA = 12500
-LIMITE_WHISPER_SEG_DIA = 28800
-TOPE_PREVENTIVO_WHISPER_SEG_DIA = 25200
-LIMITE_LPU_TRIAJE_REQ_DIA = 1000
-TOPE_PREVENTIVO_LPU_TRIAJE_REQ_DIA = 900
+LIMITE_PROMPT_GUARD_REQ_DIA = int(finops.valor_catalogo("cuotas_groq", "prompt_guard_req_dia_free"))
+TOPE_PREVENTIVO_PROMPT_GUARD_REQ_DIA = int(finops.valor_catalogo("cuotas_groq", "prompt_guard_req_dia_tope_preventivo"))
+LIMITE_WHISPER_SEG_DIA = int(finops.valor_catalogo("cuotas_groq", "whisper_segundos_dia_free"))
+TOPE_PREVENTIVO_WHISPER_SEG_DIA = int(finops.valor_catalogo("cuotas_groq", "whisper_segundos_dia_tope_preventivo"))
+LIMITE_LPU_TRIAJE_REQ_DIA = int(finops.valor_catalogo("cuotas_groq", "triaje_lpu_req_dia_free"))
+TOPE_PREVENTIVO_LPU_TRIAJE_REQ_DIA = int(finops.valor_catalogo("cuotas_groq", "triaje_lpu_req_dia_tope_preventivo"))
 
 MODELOS_PROMPT_GUARD = (
     "meta-llama/llama-prompt-guard-2-86m",

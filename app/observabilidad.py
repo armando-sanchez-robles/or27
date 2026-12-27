@@ -517,8 +517,8 @@ def panel_salud(limite_tareas: int = 200) -> dict:
         },
         "finops_gcp": {
             "proyecto": "or27-lab-2026",
-            "presupuesto_creditos_mxn": 1800,
-            "proteccion_tarjeta_neta_mxn": 20,
+            "presupuesto_creditos_mxn": int(finops.valor_catalogo("presupuestos_defecto", "presupuesto_creditos_gcp_mxn")),
+            "proteccion_tarjeta_neta_mxn": int(finops.valor_catalogo("presupuestos_defecto", "proteccion_tarjeta_neta_mxn")),
         },
         "resiliencia": {
             "circuit_breakers": resiliencia.CIRCUITOS.estado_todos(),

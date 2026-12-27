@@ -275,7 +275,28 @@ def conciliar_costos(
             "bytes_procesados": 0,
         }
 
-    filas_bq = bq.get("filas") or []
+    filas_bq_raw = bq.get("filas") or []
+    cat_finops = finops.cargar_catalogo_precios()
+    tc_mxn = float(cat_finops.get("tipo_cambio_referencial_mxn") or 1.0)
+    if tc_mxn <= 0.0:
+        tc_mxn = 1.0
+    filas_bq = []
+    monedas_detectadas: set[str] = set()
+    for f in filas_bq_raw:
+        mon = str(f.get("currency") or "USD").strip().upper() or "USD"
+        monedas_detectadas.add(mon)
+        factor = (1.0 / tc_mxn) if mon == "MXN" else 1.0
+        filas_bq.append(
+            {
+                **f,
+                "currency_original": mon,
+                "currency": "USD",
+                "fx_factor_to_usd": round(factor, 8),
+                "billed_cost": round(float(f.get("billed_cost") or 0.0) * factor, 8),
+                "credit_amount": round(float(f.get("credit_amount") or 0.0) * factor, 8),
+                "effective_cost": round(float(f.get("effective_cost") or 0.0) * factor, 8),
+            }
+        )
     facturado_bruto = round(sum(float(f["billed_cost"]) for f in filas_bq), 8)
     creditos_bq = round(sum(float(f["credit_amount"]) for f in filas_bq), 8)
     efectivo_neto = round(sum(float(f["effective_cost"]) for f in filas_bq), 8)
@@ -342,6 +363,8 @@ def conciliar_costos(
         "or27_por_servicio": ledger["por_servicio"],
         "bigquery_focus": {
             "filas_agregadas": len(filas_bq),
+            "monedas_origen": sorted(monedas_detectadas),
+            "tipo_cambio_referencial_mxn": tc_mxn,
             "billed_cost_usd": facturado_bruto,
             "credit_amount_usd": creditos_bq,
             "effective_cost_usd": efectivo_neto,

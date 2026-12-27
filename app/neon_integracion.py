@@ -28,7 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import estado as db
+from . import estado as db, finops
 from .seguridad_azure import desproteger, proteger, restringir_acl
 
 NEON_API_BASE = "https://console.neon.tech/api/v2"
@@ -36,11 +36,11 @@ NEON_MCP_URL = "https://mcp.neon.tech/mcp"
 HOSTS_NEON_PERMITIDOS = frozenset({"console.neon.tech", "mcp.neon.tech"})
 TIMEOUT_NEON_S = 15.0
 
-MAX_RAMAS_ACTIVA_GUARD = 8
-LIMITE_RAMAS_PROYECTO_FREE = 10
-LIMITE_PROYECTOS_FREE = 100
-LIMITE_CU_HORAS_MES_FREE = 100.0
-TOPE_PREVENTIVO_CU_HORAS_MES = 85.0
+MAX_RAMAS_ACTIVA_GUARD = int(finops.valor_catalogo("cuotas_neon", "ramas_activas_guarda_max"))
+LIMITE_RAMAS_PROYECTO_FREE = int(finops.valor_catalogo("cuotas_neon", "ramas_por_proyecto_free"))
+LIMITE_PROYECTOS_FREE = int(finops.valor_catalogo("cuotas_neon", "proyectos_free_max"))
+LIMITE_CU_HORAS_MES_FREE = float(finops.valor_catalogo("cuotas_neon", "cu_horas_mes_free"))
+TOPE_PREVENTIVO_CU_HORAS_MES = float(finops.valor_catalogo("cuotas_neon", "cu_horas_tope_preventivo"))
 
 _PATRON_API_KEY_NEON = re.compile(r"^napi_[A-Za-z0-9]{32,120}$")
 _PATRON_ID_NEON = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{2,95}$")

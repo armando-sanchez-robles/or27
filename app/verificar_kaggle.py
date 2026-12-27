@@ -374,7 +374,7 @@ class VerificarIntegracionKaggle(unittest.TestCase):
         with TestClient(server.app) as client:
             r_cap = client.get("/api/capacidades")
             self.assertEqual(r_cap.status_code, 200)
-            csrf = r_cap.json()["csrf_token"]
+            csrf = client.get("/api/sesion").json()["csrf_token"]
             self.assertIn("kaggle", r_cap.json())
 
             r_est = client.get("/api/kaggle/estado")

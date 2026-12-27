@@ -20,6 +20,7 @@ import urllib.request
 import uuid
 import zipfile
 
+from . import finops
 from .contratos import ruta_valida
 from .proveedores import Fallo
 from .seguridad_azure import cargar_secreto, ruta_secreto
@@ -29,7 +30,7 @@ IMAGEN = "python:3.13-alpine"
 LIMITE = 32768
 MAX_ARCHIVOS = 500
 MAX_BYTES = 5 * 1024 * 1024
-PRESUPUESTO_USD = 50
+PRESUPUESTO_USD = int(finops.valor_catalogo("infraestructura", "azure_piloto_presupuesto_usd"))
 ESPERA_MAXIMA = 15 * 60
 _ACTIVOS = {}
 _BLOQUEO = threading.Lock()

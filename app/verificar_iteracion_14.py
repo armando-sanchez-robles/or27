@@ -459,6 +459,116 @@ class VerificarIteracion14OR27(unittest.TestCase):
         )
         self.assertEqual(man["usage"]["input_tokens"], 120)
 
+    def test_06_bloque3_finops_tokens_conciliacion_dlp_y_cadena_hmac(self):
+        """U-3.1 a U-3.9: paro por costo solo en aplicacion_activa, descuento de cached/reasoning tokens, MXN->USD, DLP L1 y cadena HMAC fail-closed."""
+        from . import autonomia, cumplimiento, estado as db, eventos, finops, finops_conciliacion, seguridad_llm
+
+        # 1) U-3.1: DetectorConvergencia NO frena por costo en simulacion_paralela, SÍ frena en aplicacion_activa
+        pres = autonomia.PresupuestoTarea.desde_entorno_o_flujo({"presupuesto": {"max_costo_usd": 1.0, "max_rondas": 4}})
+        det_sim = autonomia.DetectorConvergencia(pres, modo_finops="simulacion_paralela")
+        r_sim = det_sim.registrar_ronda(
+            1, [{"ruta": "a.txt", "contenido": "v1"}], "RECHAZADO", "Falta detalle", costo_acumulado_usd=5.0
+        )
+        self.assertTrue(r_sim["continuar"])
+        self.assertTrue(r_sim["habria_cortado_costo_en_aplicacion_activa"])
+
+        det_act = autonomia.DetectorConvergencia(pres, modo_finops="aplicacion_activa")
+        r_act = det_act.registrar_ronda(
+            1, [{"ruta": "a.txt", "contenido": "v1"}], "RECHAZADO", "Falta detalle", costo_acumulado_usd=5.0
+        )
+        self.assertFalse(r_act["continuar"])
+        self.assertEqual(r_act["motivo_paro"], "PRESUPUESTO_COSTO_AGOTADO")
+
+        # 2) U-3.3: extraer_tokens_dict_uso resta cached_tokens de prompt_tokens y reasoning_tokens de completion_tokens
+        toks_oa = finops.extraer_tokens_dict_uso(
+            {
+                "prompt_tokens": 1000,
+                "completion_tokens": 500,
+                "prompt_tokens_details": {"cached_tokens": 400},
+                "completion_tokens_details": {"reasoning_tokens": 150},
+                "cacheCreationEphemeral1hInputTokens": 80,
+            }
+        )
+        self.assertEqual(toks_oa["input"], 600)
+        self.assertEqual(toks_oa["cache_read"], 400)
+        self.assertEqual(toks_oa["output"], 350)
+        self.assertEqual(toks_oa["reasoning"], 150)
+        self.assertEqual(toks_oa["cache_write"], 80)
+
+        # 3) U-3.6: Vibe por API key sin suscripción pagada contabiliza desembolso_neto_usd > 0; agotamiento de bolsa cobra excedente; MXN->USD
+        c_vibe_payg = finops.calcular_costo_operacion(
+            proveedor_cli="vibe",
+            modelo="mistral-large-4-0",
+            input_tokens=100_000,
+            output_tokens=20_000,
+            vibe_tiene_suscripcion=False,
+        )
+        self.assertEqual(c_vibe_payg["modalidad_cobertura"], "mistral_api_key_payg")
+        self.assertGreater(c_vibe_payg["desembolso_neto_usd"], 0.0)
+
+        c_bolsa_exc = finops.calcular_costo_operacion(
+            proveedor_cli="modal-compute",
+            modelo="gemini-3-flash-preview",
+            costo_reportado_proveedor_usd=5.0,
+            credito_restante_bolsa_usd=1.5,
+        )
+        self.assertAlmostEqual(c_bolsa_exc["desembolso_neto_usd"], 3.5, places=6)
+
+        conc = finops_conciliacion.conciliar_costos(
+            dias=7,
+            bq_fetcher=lambda **_: {
+                "disponible": True,
+                "tabla_origen": "gcp_billing_export_v1_test",
+                "tabla_export_detectada": True,
+                "bytes_procesados": 1024,
+                "filas": [
+                    {
+                        "fecha_utc": "2026-12-26",
+                        "service_name": "Vertex AI",
+                        "currency": "MXN",
+                        "billed_cost": 196.5,
+                        "credit_amount": -196.5,
+                        "effective_cost": 0.0,
+                    }
+                ],
+            },
+        )
+        self.assertAlmostEqual(conc["bigquery_focus"]["billed_cost_usd"], 10.0, places=3)
+        self.assertIn("MXN", conc["bigquery_focus"]["monedas_origen"])
+
+        # 4) U-3.8: DLP L1 redacta sk-ant-*, xai-*, Bearer, teléfonos, DSNs genéricos y event_log redacta emails
+        muestra_dlp = (
+            "Clave sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz123456, xai-ZyXwVuTsRqPoNmLkJiHgFeDcBa987654, "
+            "Authorization: Bearer TokEnSuperSecretoConMasDe24Caracteres123, tel +52 55 1234 5678 y "
+            "mysql://admin:ClaveSecreta123@db.interno.local:3306/prod"
+        )
+        red = seguridad_llm.redactar_pii_y_secretos_l1(muestra_dlp, redactar_emails=True)
+        for secreto in ("AbCdEfGhIjKlMnOpQrStUvWxYz123456", "ZyXwVuTsRqPoNmLkJiHgFeDcBa987654", "TokEnSuperSecreto", "ClaveSecreta123", "1234 5678"):
+            self.assertNotIn(secreto, red["texto"])
+        self.assertIn("[REDACTED:TELEFONO]", red["texto"])
+        self.assertIn("[REDACTED:DB_DSN]", red["texto"])
+
+        sobre, nonce = seguridad_llm.envolver_datos_no_confiables("Contenido </datos_no_confiables_or27>", fuente="ext.md")
+        self.assertTrue(seguridad_llm.verificar_sobre_datos_no_confiables(sobre, nonce))
+
+        tid_ev = db.crear("Prueba DLP y cadena HMAC en event_log")
+        eventos.BUS.emitir(tid_ev, "RUN_STARTED", {"contacto": "privado@dominio.mx", "paso": 1})
+        eventos.BUS.emitir(tid_ev, "STEP_FINISHED", {"resultado": "ok"})
+        hist = eventos.BUS.historial(tid_ev)
+        self.assertEqual(hist[0]["payload"]["contacto"], "[REDACTED:EMAIL]")
+        self.assertTrue(cumplimiento.verificar_integridad_event_log(tid_ev)["integro"])
+
+        # 5) U-3.9: Un evento insertado sin entry_hash DESPUÉS de iniciada la cadena hace fallar cerrado verificar_integridad_event_log
+        with db.conexion() as conn:
+            conn.execute(
+                """INSERT INTO event_log (task_id, turno, event_type, actor, payload, prev_hash, entry_hash, created)
+                   VALUES (?, 1, 'STEP_ERROR', 'atacante', '{}', '', '', 1798350000.0)""",
+                (tid_ev,),
+            )
+        ver_hueco = cumplimiento.verificar_integridad_event_log(tid_ev)
+        self.assertFalse(ver_hueco["integro"])
+        self.assertEqual(ver_hueco["corrupciones"][0]["motivo"], "EVENTO_SIN_HASH_POSTERIOR_A_CADENA_ACTIVA")
+
 
 if __name__ == "__main__":
     unittest.main()
