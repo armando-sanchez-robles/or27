@@ -215,6 +215,7 @@ def inspeccionar_artefacto_multimedia_g2(ruta_archivo: Path, *, ffprobe_runner=N
         errores.append(f"Extensión multimedia no soportada por G2-Media: {ext}")
 
     meta_probe: dict = {}
+    ffprobe_ejecutado = False
     probe_bin = shutil.which("ffprobe")
     if not errores and (ffprobe_runner is not None or probe_bin):
         args_p = [
@@ -234,6 +235,7 @@ def inspeccionar_artefacto_multimedia_g2(ruta_archivo: Path, *, ffprobe_runner=N
             r_p = ejec_p(args_p)
             if r_p.returncode == 0:
                 info_p = json.loads(r_p.stdout.decode("utf-8", "replace") if isinstance(r_p.stdout, (bytes, bytearray)) else str(r_p.stdout))
+                ffprobe_ejecutado = True
                 dur = float((info_p.get("format") or {}).get("duration") or 0.0)
                 streams = info_p.get("streams") or []
                 meta_probe["duracion_s"] = round(dur, 3)
@@ -245,14 +247,81 @@ def inspeccionar_artefacto_multimedia_g2(ruta_archivo: Path, *, ffprobe_runner=N
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
 
+    verificaciones_ejecutadas = ["cabecera_binaria", "sha256"]
+    if ffprobe_ejecutado:
+        verificaciones_ejecutadas.append("ffprobe_streams_y_duracion")
+
     return {
         "valido": len(errores) == 0,
         "ruta": p.name,
         "bytes": len(raw),
         "sha256": hashlib.sha256(raw).hexdigest(),
         "errores": errores,
+        "ffprobe_ejecutado": ffprobe_ejecutado,
+        "verificaciones_ejecutadas": verificaciones_ejecutadas,
         "ffprobe": meta_probe,
     }
+
+
+def generar_clip_video_mmx(
+    prompt: str,
+    *,
+    ruta_salida: Path,
+    first_frame: Path | None = None,
+    modelo: str = "MiniMax-H3",
+    mmx_runner=None,
+    ffprobe_runner=None,
+    gestor: secretos_gcp.GestorSecretosGCP | None = None,
+) -> dict:
+    """Genera un clip individual de video 2K (`MiniMax-H3`) con escudo G0 anti-PII y validación `G2-Media` (U-5.3)."""
+    from . import compuertas
+
+    texto_p = (prompt or "").strip()
+    if len(texto_p) < 4:
+        raise ValueError("El prompt de video para MiniMax-H3 debe contener al menos 4 caracteres.")
+    if compuertas.evaluar_g0(texto_p)["contiene_sensibles"]:
+        raise ErrorMiniMaxMultimodal(
+            "Bloqueo Zero-Trust G0: el prompt de video contiene PII o secretos; no se envía a MiniMax."
+        )
+    mod_v = (modelo or "MiniMax-H3").strip()
+    if mod_v not in MODELOS_VIDEO_PERMITIDOS:
+        raise ErrorMiniMaxMultimodal(f"Modelo de video no permitido en M Plan Explore: {mod_v!r}")
+
+    cmd_base = _binario_mmx() if mmx_runner is None else ("mmx",)
+    if not cmd_base:
+        raise ErrorMiniMaxMultimodal("El ejecutable mmx (>= 1.0.19) no está disponible en el host.")
+
+    destino = Path(ruta_salida)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="or27-mmx-clip-", ignore_cleanup_errors=True) as tmp:
+        env = preparar_entorno_mmx(dict(os.environ), Path(tmp), gestor=gestor)
+        ejecutor = mmx_runner or (
+            lambda a, e: subprocess.run(a, stdin=subprocess.DEVNULL, capture_output=True, env=e, timeout=600, creationflags=_FLAGS)
+        )
+        args_v = [
+            *cmd_base,
+            "video",
+            "generate",
+            "--model",
+            mod_v,
+            "--prompt",
+            texto_p,
+            "--output-file",
+            str(destino),
+            "--non-interactive",
+            "--no-color",
+            "--output",
+            "json",
+        ]
+        if first_frame is not None and Path(first_frame).is_file():
+            args_v.extend(["--first-frame", str(first_frame)])
+        res_v = ejecutor(args_v, env)
+        if res_v.returncode != 0:
+            raise ErrorMiniMaxMultimodal(f"mmx video generate falló con código {res_v.returncode}.")
+        insp_v = inspeccionar_artefacto_multimedia_g2(destino, ffprobe_runner=ffprobe_runner)
+        if not insp_v["valido"]:
+            raise ErrorMiniMaxMultimodal("G2-Media rechazó video generado: " + "; ".join(insp_v["errores"]))
+        return {"ok": True, "tipo": "video", "modelo": mod_v, **insp_v}
 
 
 def ejecutar_storyboard_multimedia(

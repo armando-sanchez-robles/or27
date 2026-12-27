@@ -231,7 +231,12 @@ def producir(t, selector):
                 tid_ctx, turno_ctx = t["id"], turno(t)
 
                 def _correr_en_hilo(i_paso: int):
-                    with ejecucion.contexto_tarea(tid_ctx, turno_ctx):
+                    with ejecucion.contexto_tarea(
+                        tid_ctx,
+                        turno_ctx,
+                        carril_preferido=str(flow.get("carril_preferido") or ""),
+                        contiene_sensibles=bool((flow.get("g0") or {}).get("contiene_sensibles")),
+                    ):
                         return i_paso, _producir_paso_individual(
                             t, selector, i_paso, generados_ola=generados_ola, base_trabajo=base_trabajo, espacio=espacio_ola
                         )
@@ -810,7 +815,12 @@ def ejecutar(tid):
             return
 
         selector = Selector(t, permitir_cli_argv=privilegios.permitir_cli_argv)
-        with ejecucion.contexto_tarea(tid, turno(t)):
+        with ejecucion.contexto_tarea(
+            tid,
+            turno(t),
+            carril_preferido=str(t["flujo"].get("carril_preferido") or ""),
+            contiene_sensibles=bool(g0["contiene_sensibles"]),
+        ):
             if t["flujo"].get("modo", "texto") == "texto":
                 memoria.sincronizar(t, proyecto_actual(t))
             if t["flujo"].get("modo", "texto") != "texto":

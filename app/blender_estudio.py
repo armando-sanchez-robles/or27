@@ -752,19 +752,90 @@ def _combinar_componentes_disjuntos(partes: list[tuple[np.ndarray, np.ndarray]])
     return np.vstack(v_all), np.vstack(f_all)
 
 
-def construir_geometria_dominio(dominio_id: str) -> dict[str, Any]:
-    """Construye geometría 3D específica y topológicamente válida para cada uno de los 9 dominios."""
+def extraer_parametros_geometricos_prompt(
+    solicitud: str = "",
+    parametros_override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Extrae dimensiones físicas, número de dientes/segmentos, escala y color PBR desde el prompt o especificación LLM (U-5.5)."""
+    txt = (solicitud or "").strip()
+    bajo = txt.casefold()
+    params: dict[str, Any] = {
+        "escala": 1.0,
+        "dientes": 12,
+        "radio_exterior_mm": 28.0,
+        "altura_mm": 18.0,
+        "subdivisiones": 2,
+        "color_rgba": None,
+    }
+    m_dientes = re.search(r"\b(\d{1,2})\s*dientes\b", bajo)
+    if m_dientes:
+        params["dientes"] = max(6, min(48, int(m_dientes.group(1))))
+    m_diam = re.search(r"\bdi[aá]metro\s*(?:de\s*)?(\d+(?:\.\d+)?)\s*mm\b", bajo)
+    if m_diam:
+        params["radio_exterior_mm"] = max(6.0, min(150.0, float(m_diam.group(1)) * 0.5))
+    else:
+        m_rad = re.search(r"\bradio\s*(?:de\s*)?(\d+(?:\.\d+)?)\s*mm\b", bajo)
+        if m_rad:
+            params["radio_exterior_mm"] = max(6.0, min(150.0, float(m_rad.group(1))))
+    m_alt = re.search(r"\b(?:altura|espesor|grosor|profundidad)\s*(?:de\s*)?(\d+(?:\.\d+)?)\s*mm\b", bajo)
+    if m_alt:
+        params["altura_mm"] = max(2.0, min(160.0, float(m_alt.group(1))))
+    m_esc = re.search(r"\bescala\s*(?:x\s*)?(\d+(?:\.\d+)?)\b", bajo)
+    if m_esc:
+        params["escala"] = max(0.25, min(5.0, float(m_esc.group(1))))
+    m_hex = re.search(r"#([0-9a-fA-F]{6})\b", txt)
+    if m_hex:
+        hx = m_hex.group(1)
+        params["color_rgba"] = (
+            round(int(hx[0:2], 16) / 255.0, 3),
+            round(int(hx[2:4], 16) / 255.0, 3),
+            round(int(hx[4:6], 16) / 255.0, 3),
+            1.0,
+        )
+    else:
+        paleta_nombres = {
+            "rojo": (0.84, 0.22, 0.20, 1.0),
+            "dorado": (0.86, 0.68, 0.22, 1.0),
+            "oro": (0.86, 0.68, 0.22, 1.0),
+            "azul": (0.18, 0.48, 0.84, 1.0),
+            "verde": (0.16, 0.68, 0.46, 1.0),
+            "cobre": (0.76, 0.44, 0.26, 1.0),
+            "blanco": (0.90, 0.91, 0.93, 1.0),
+        }
+        for nom_c, rgba_c in paleta_nombres.items():
+            if re.search(rf"\b{nom_c}\b", bajo):
+                params["color_rgba"] = rgba_c
+                break
+    if isinstance(parametros_override, dict):
+        for k, v in parametros_override.items():
+            if v is not None:
+                params[k] = v
+    return params
+
+
+def construir_geometria_dominio(
+    dominio_id: str,
+    *,
+    solicitud: str = "",
+    parametros: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Construye geometría 3D parametrizada desde el encargo y topológicamente válida para cada uno de los 9 dominios."""
+    prm = extraer_parametros_geometricos_prompt(solicitud, parametros)
+    escala_g = max(0.25, min(5.0, float(prm.get("escala") or 1.0)))
     if dominio_id == "impresion_3d":
-        # Engrane mecánico escalonado de una sola cáscara cerrada en milímetros (Z=0..22 mm, diámetro ~56 mm)
+        # Engrane mecánico escalonado de una sola cáscara cerrada en milímetros parametrizable por dientes/radio/altura
         pts_gear: list[tuple[float, float]] = []
-        dientes = 12
+        dientes = max(6, min(48, int(prm.get("dientes") or 12)))
+        rad_ext = max(6.0, min(150.0, float(prm.get("radio_exterior_mm") or 28.0))) * escala_g
+        rad_int = round(rad_ext * 0.785, 3)
+        alt_mm = max(2.0, min(160.0, float(prm.get("altura_mm") or 18.0))) * escala_g
         for k in range(dientes * 2):
             ang = 2.0 * math.pi * (k / (dientes * 2))
-            rad = 28.0 if (k % 2 == 0) else 22.0
+            rad = rad_ext if (k % 2 == 0) else rad_int
             pts_gear.append((rad * math.cos(ang), rad * math.sin(ang)))
-        verts, caras = _crear_prisma_poligonal_cerrado(pts_gear, 0.0, 18.0)
+        verts, caras = _crear_prisma_poligonal_cerrado(pts_gear, 0.0, alt_mm)
         unidad = "mm"
-        color_rgba = (0.16, 0.66, 0.52, 1.0)
+        color_rgba = prm.get("color_rgba") or (0.16, 0.66, 0.52, 1.0)
     elif dominio_id == "escultura_digital":
         verts, caras = _crear_esfera_esculpida_watertight(1.15, n_lat=32, n_lon=48, amplitud_relieve=0.16, cz=1.35, escala_z=1.18)
         unidad = "m"
@@ -829,7 +900,11 @@ def construir_geometria_dominio(dominio_id: str) -> dict[str, Any]:
         unidad = "m"
         color_rgba = (0.22, 0.72, 0.64, 1.0)
 
-    return {"vertices": verts, "caras": caras, "unidad": unidad, "color_rgba": color_rgba}
+    if dominio_id != "impresion_3d" and abs(escala_g - 1.0) > 1e-6:
+        verts = verts * escala_g
+    if prm.get("color_rgba") is not None:
+        color_rgba = tuple(float(x) for x in prm["color_rgba"])
+    return {"vertices": verts, "caras": caras, "unidad": unidad, "color_rgba": color_rgba, "parametros": prm}
 
 
 def exportar_stl_binario(vertices: np.ndarray, caras: np.ndarray, encabezado: str = "OR27 Blender 5.2 Manifold STL") -> bytes:
@@ -1221,8 +1296,15 @@ def generar_script_bpy_blender_52(
     *,
     directorio_salida: str | None = None,
     renderizar_cycles: bool = True,
+    parametros: dict[str, Any] | None = None,
 ) -> str:
     """Genera un script `bpy` reproducible 100 % compatible con `Blender 5.2.3 LTS` (y auditable por AST SAST)."""
+    prm = extraer_parametros_geometricos_prompt("", parametros)
+    rad_bpy = max(6.0, min(150.0, float(prm.get("radio_exterior_mm") or 18.0)))
+    alt_bpy = max(2.0, min(160.0, float(prm.get("altura_mm") or 14.0)))
+    verts_cil = max(12, min(96, int(prm.get("dientes") or 16) * 2))
+    esc_bpy = max(0.25, min(5.0, float(prm.get("escala") or 1.0)))
+    col_bpy = tuple(float(x) for x in (prm.get("color_rgba") or (0.18, 0.64, 0.56, 1.0)))
     out_expr = f"Path({directorio_salida!r})" if directorio_salida else "Path(__file__).resolve().parent"
     flag_render = "True" if renderizar_cycles else "False"
     script = f'''"""Script reproducible Blender 5.2.3 LTS · Dominio: {dominio_id}."""
@@ -1252,7 +1334,7 @@ if mat.node_tree is None:
     mat.use_nodes = True
 bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
 if bsdf is not None:
-    bsdf.inputs["Base Color"].default_value = (0.18, 0.64, 0.56, 1.0)
+    bsdf.inputs["Base Color"].default_value = {col_bpy!r}
     bsdf.inputs["Roughness"].default_value = 0.32
     bsdf.inputs["Metallic"].default_value = 0.25
     if DOMINIO == "diseno_producto_packshot" and "Transmission Weight" in bsdf.inputs:
@@ -1260,8 +1342,8 @@ if bsdf is not None:
         bsdf.inputs["IOR"].default_value = 1.52
 
 if DOMINIO == "impresion_3d":
-    # Pieza mecánica cilíndrica manifold con bisel y base plana en Z=0
-    bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=18.0, depth=14.0, location=(0.0, 0.0, 7.0))
+    # Pieza mecánica cilíndrica manifold parametrizada con bisel y base plana en Z=0
+    bpy.ops.mesh.primitive_cylinder_add(vertices={verts_cil}, radius={round(rad_bpy * esc_bpy, 3)}, depth={round(alt_bpy * esc_bpy, 3)}, location=(0.0, 0.0, {round(alt_bpy * esc_bpy * 0.5, 3)}))
     pieza = bpy.context.active_object
     pieza.name = "Pieza_Impresion_Manifold"
     pieza.data.materials.append(mat)
@@ -1659,6 +1741,7 @@ def construir_proyecto_blender(
     contiene_sensibles: bool = False,
     strict_region_residency: str = "",
     ejecutar_blender_real: bool | None = None,
+    parametros_geometricos: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Construye y verifica por `G2-Blender-3D` el paquete completo de artefactos 3D/VFX/CAD/Video."""
     clasif = clasificar_dominio_blender(solicitud, dominio_forzado=dominio_forzado)
@@ -1677,11 +1760,12 @@ def construir_proyecto_blender(
     else:
         usar_binario_real = bool(ejecutar_blender_real and info_blender["disponible"])
 
-    geom = construir_geometria_dominio(dom_id)
+    geom = construir_geometria_dominio(dom_id, solicitud=solicitud, parametros=parametros_geometricos)
     verts, caras = geom["vertices"], geom["caras"]
     color_rgba = geom["color_rgba"]
+    prm_geom = geom["parametros"]
 
-    script_bpy = generar_script_bpy_blender_52(dom_id, renderizar_cycles=True)
+    script_bpy = generar_script_bpy_blender_52(dom_id, renderizar_cycles=True, parametros=prm_geom)
     aud_script = auditar_script_bpy_seguro(script_bpy)
     if not aud_script["aprobado"]:
         raise ErrorSeguridadBlender("Script interno falló auditoría AST: " + "; ".join(aud_script["violaciones"]))
@@ -1772,6 +1856,7 @@ def construir_proyecto_blender(
                 dom_id,
                 directorio_salida=str(dir_b),
                 renderizar_cycles=True,
+                parametros=prm_geom,
             )
             rep_exec = ejecutar_script_blender_headless(script_real, directorio_trabajo=dir_b)
             meta_ejecucion_blender = {"ejecutado_binario_real": True, **rep_exec}
@@ -1779,6 +1864,18 @@ def construir_proyecto_blender(
                 archivos["escena_maestra.blend"] = (dir_b / "escena_maestra.blend").read_bytes()
             if (dir_b / "escena_openusd.usdc").is_file():
                 archivos["escena_openusd.usdc"] = (dir_b / "escena_openusd.usdc").read_bytes()
+            if (dir_b / "malla_exportada.stl").is_file():
+                # U-5.5: Auditar el binario STL realmente exportado por Blender 5.2 en disco
+                stl_real = (dir_b / "malla_exportada.stl").read_bytes()
+                if len(stl_real) >= 84:
+                    archivos["malla_auditada.stl"] = stl_real
+                    meta_ejecucion_blender["malla_binaria_blender_auditada"] = True
+                    if dom_id == "impresion_3d":
+                        archivos[nombre_principal] = stl_real
+                        v_real, f_real = _extraer_triangulos_desde_stl(stl_real)
+                        archivos["pieza_imprimible_manifold.3mf"] = exportar_3mf_impresion(
+                            v_real, f_real, nombre_pieza="Pieza_Manifold_Blender52"
+                        )
             if (dir_b / "render_cycles_blender52.png").is_file():
                 png_cycles = (dir_b / "render_cycles_blender52.png").read_bytes()
                 archivos["render_cycles_blender52.png"] = png_cycles

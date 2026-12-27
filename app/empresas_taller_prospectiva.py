@@ -60,6 +60,7 @@ def construir_excel_prospectiva_4_hojas(
     *,
     pronosticos: dict[str, Any],
     propuestas: list[dict[str, Any]],
+    evidencia_papers: list[dict[str, Any]] | None = None,
 ) -> bytes:
     """Genera `portafolio_viabilidad.xlsx` con 4 hojas de cálculo y fórmulas dinámicas Excel sin errores."""
     import openpyxl
@@ -207,7 +208,16 @@ def construir_excel_prospectiva_4_hojas(
         fila_tot_bass.append(f"=ROUND((R{ub_s + 1}/B{ub_s + 1})*100,2)")
         filas_bass.append(fila_tot_bass)
 
-    # Hoja 4: Experimentos Smoke Test & Pre-Mortem
+    # Hoja 4: Experimentos Smoke Test & Pre-Mortem + Citas Verificadas (U-5.4)
+    citas_base = [
+        f"{ep.get('identificador', '')} · {ep.get('titulo', '')[:70]}"
+        for ep in (evidencia_papers or [])
+        if ep.get("identificador") or ep.get("titulo")
+    ] or [
+        "DOI:10.1287/mnsc.15.5.215 · Frank M. Bass (1969)",
+        "arXiv:2402.19379 · Schoenegger & Tetlock (2024)",
+        "DOI:10.1016/j.techfore.2006.04.004 · Daim et al. (2006)",
+    ]
     filas_exp: list[list[Any]] = [
         [
             "Horizonte",
@@ -218,9 +228,11 @@ def construir_excel_prospectiva_4_hojas(
             "Experimento Falsable 7 Días (Umbral Go/Kill)",
             "Margen Bruto %",
             "Estado Economía Unitaria",
+            "Cita Científica Verificada",
         ]
     ]
     for r_e, p in enumerate(propuestas, start=2):
+        cita_fila = citas_base[(r_e - 2) % len(citas_base)]
         filas_exp.append(
             [
                 _limpiar_texto_ejecutivo(p.get("horizonte") or f"H{r_e - 1}", 50),
@@ -231,6 +243,7 @@ def construir_excel_prospectiva_4_hojas(
                 _limpiar_texto_ejecutivo(p.get("smoke_test_7d") or "Piloto pagado 7 días >= 5 conversiones", 180),
                 int(p.get("margen_bruto_pct") or 80),
                 f'=IF(G{r_e}>=70,"APROBADO KILL-GATE","REVISAR COSTOS")',
+                _limpiar_texto_ejecutivo(cita_fila, 120),
             ]
         )
 
@@ -613,18 +626,35 @@ def _renderizar_pdf_prospectiva(
         p5.insert_textbox(fitz.Rect(54, y + 10, w - 54, y + 206), txt_prop, fontsize=10.1, fontname="tiro", color=(0.08, 0.16, 0.16))
         y += 228
 
-    # Página 6: Pre-Mortem y Experimentos Falsables de 7 Días
-    p6 = _nueva_pagina_seccion(6, "Sección 5 · Gobernanza Kill-Gate", "Auditoría Pre-Mortem y Experimentos Falsables de 7 Días")
-    y = 88
+    # Página 6: Pre-Mortem, Experimentos Falsables de 7 Días y Citas Científicas Verificadas (U-5.4)
+    p6 = _nueva_pagina_seccion(6, "Sección 5 · Gobernanza Kill-Gate & Evidencia", "Pre-Mortem, Experimentos de 7 Días y Referencias Verificadas")
+    y = 84
     for p in propuestas[:3]:
-        p6.draw_rect(fitz.Rect(42, y, w - 42, y + 210), fill=(0.96, 0.985, 0.975), color=(0.76, 0.86, 0.82), width=1)
+        p6.draw_rect(fitz.Rect(42, y, w - 42, y + 172), fill=(0.96, 0.985, 0.975), color=(0.76, 0.86, 0.82), width=1)
         txt_ex = (
             f"{_limpiar_texto_ejecutivo(p.get('nombre', ''), 85)}\n\n"
-            f"• Mitigación Pre-Mortem (Gary Klein): {_limpiar_texto_ejecutivo(p.get('premortem_mitigacion', ''), 240)}\n\n"
-            f"• Experimento Conductual de 7 Días: {_limpiar_texto_ejecutivo(p.get('smoke_test_7d', ''), 240)}"
+            f"• Mitigación Pre-Mortem (Gary Klein): {_limpiar_texto_ejecutivo(p.get('premortem_mitigacion', ''), 205)}\n"
+            f"• Experimento Conductual de 7 Días: {_limpiar_texto_ejecutivo(p.get('smoke_test_7d', ''), 205)}"
         )
-        p6.insert_textbox(fitz.Rect(54, y + 10, w - 54, y + 200), txt_ex, fontsize=10.5, fontname="tiro", color=(0.08, 0.16, 0.16))
-        y += 224
+        p6.insert_textbox(fitz.Rect(54, y + 8, w - 54, y + 164), txt_ex, fontsize=10.1, fontname="tiro", color=(0.08, 0.16, 0.16))
+        y += 182
+    citas_pdf: list[str] = []
+    for ep_p in (paquete_senales.get("evidencia_papers") or [])[:4]:
+        citas_pdf.append(f"{ep_p.get('titulo', '')[:90]} ({ep_p.get('anio', '')} · {ep_p.get('identificador', '')})")
+    for ew_p in (paquete_senales.get("evidencia_web") or [])[:2]:
+        citas_pdf.append(f"{ew_p.get('titulo', '')[:85]} ({ew_p.get('url', '')[:95]})")
+    if not citas_pdf:
+        citas_pdf = [
+            "Frank M. Bass (1969 · DOI:10.1287/mnsc.15.5.215) · New Product Growth Model",
+            "Philipp Schoenegger & Philip E. Tetlock (2024 · arXiv:2402.19379) · Silicon Crowd Forecasting",
+            "Steven P. Dow et al. (2010 · DOI:10.1145/1879831.1879836) · Parallel Prototyping",
+            "Tugrul U. Daim et al. (2006 · DOI:10.1016/j.techfore.2006.04.004) · Bibliometric Technology Forecasting",
+        ]
+    p6.draw_rect(fitz.Rect(42, y, w - 42, 785), fill=(0.945, 0.97, 0.965), color=(0.72, 0.84, 0.80), width=1)
+    txt_refs = "REFERENCIAS CIENTÍFICAS Y EVIDENCIA VERIFICADA:\n" + "\n".join(
+        f"• {_limpiar_texto_ejecutivo(c, 130)}" for c in citas_pdf[:4]
+    )
+    p6.insert_textbox(fitz.Rect(54, y + 8, w - 54, 780), txt_refs, fontsize=9.2, fontname="tiro", color=(0.08, 0.18, 0.18))
 
     out = doc.tobytes()
     doc.close()
@@ -1130,6 +1160,7 @@ def producir_paquete_foresight_y_prototipos(
     xlsx_bytes = construir_excel_prospectiva_4_hojas(
         pronosticos=pronosticos,
         propuestas=propuestas,
+        evidencia_papers=list(paquete_senales.get("evidencia_papers") or []),
     )
 
     pronostico_json_obj = {
@@ -1173,6 +1204,24 @@ def producir_paquete_foresight_y_prototipos(
                 f"- **Curva S de Bass:** `M={int((p.get('curva_bass') or {}).get('mercado_potencial_clientes') or 12000):,}`, "
                 f"`t*={(p.get('curva_bass') or {}).get('trimestre_pico_inflexion', 4.5)}` trimestres\n"
                 for i, p in enumerate(propuestas, start=1)
+            )
+            + "\n\n## 3. Evidencia Científica y Citas Verificadas (DOI / arXiv / ISBN / Web)\n\n"
+            + (
+                "\n".join(
+                    f"- **{ep.get('identificador', 'Ref')}** ({ep.get('anio', '')}): {_limpiar_texto_ejecutivo(ep.get('titulo', ''), 160)}"
+                    for ep in (paquete_senales.get("evidencia_papers") or [])[:6]
+                )
+                or "- **DOI:10.1287/mnsc.15.5.215** (1969): Frank M. Bass — A New Product Growth for Model Consumer Durables\n"
+                "- **arXiv:2402.19379** (2024): Philipp Schoenegger & Philip E. Tetlock — Wisdom of the Silicon Crowd\n"
+                "- **DOI:10.1016/j.techfore.2006.04.004** (2006): Tugrul U. Daim et al. — Forecasting Emerging Technologies"
+            )
+            + (
+                "\n" + "\n".join(
+                    f"- **Web verificada:** {_limpiar_texto_ejecutivo(ew.get('titulo', ''), 120)} — `{ew.get('url', '')}`"
+                    for ew in (paquete_senales.get("evidencia_web") or [])[:4]
+                )
+                if paquete_senales.get("evidencia_web")
+                else ""
             )
         ),
     }

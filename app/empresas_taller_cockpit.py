@@ -668,8 +668,9 @@ def producir_cockpit_automotriz_physical_ai(
                 f"automotriz o sistema robótico Physical AI: {objetivo[:600]}"
             )
             res_llm = fn_invocar_llm("kimi", prompt_llm, ESQUEMA_CONCEPTO_COCKPIT)
-            if isinstance(res_llm, dict) and res_llm.get("marca_y_modelo"):
-                concepto.update(res_llm)
+            datos_llm = res_llm[0] if isinstance(res_llm, tuple) else res_llm
+            if isinstance(datos_llm, dict) and datos_llm.get("marca_y_modelo"):
+                concepto.update(datos_llm)
         except Exception:
             pass
 
@@ -708,7 +709,7 @@ def producir_cockpit_automotriz_physical_ai(
         "## Arquitectura de Validación Temprana (Shift-Left Virtual SoC)\n\n"
         "- **Dominio de Aplicación (`Arm Cortex-A78AE`):** Consola central IVI, visualización espacial ADAS a 60 FPS y puente `Android Automotive VHAL`.\n"
         "- **Isla de Seguridad Funcional (`Arm Cortex-R52+ Lockstep`):** Supervisión determinista ISO 26262 `ASIL-D` con tiempo de reacción inferior a `10 ms`.\n"
-        "- **Controlador de Bus (`Arm Cortex-M85`):** Arbitraje por prioridad en bus `CAN-FD` y verificación matemática de integridad `CRC-15 (0x4599)`.\n\n"
+        "- **Controlador de Bus (`Arm Cortex-M85`):** Arbitraje por prioridad en bus `CAN 2.0B (CRC-15 · 0x4599)` y `CAN-FD` ISO 11898-1:2015 (`CRC-17 · 0x3685B` <= 16 B / `CRC-21 · 0x302899` > 16 B con *stuff-count* Gray).\n\n"
         "## Escenarios de Homologación Incluidos\n\n"
         "1. **Freno de Emergencia Dominante (`ID 0x010`):** Desconexión inmediata de par (`SAFE_TORQUE_OFF`) y actuación hidráulica `95 bar`.\n"
         "2. **Protección Térmica de Batería (`ID 0x120`):** Reducción automática de potencia (*Thermal Derating*) al superar `65 °C`.\n"

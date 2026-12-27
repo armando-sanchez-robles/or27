@@ -316,11 +316,11 @@ def construir_catalogo_12_unidades_foresight() -> list[dict[str, Any]]:
             "literatura_base": [
                 {
                     "tipo_obra": "paper_cientifico",
-                    "titulo": "Forecasting Emerging Technologies with Bibliometric and Patent Network Signals",
-                    "autores": "Technological Forecasting and Social Change Synthesis (Daim, Porter & Newman)",
-                    "anio": 2023,
-                    "identificador_externo": "DOI:10.1016/j.techfore.bibliometric-signals",
-                    "fuente": "Cienciometría y Pronóstico Tecnológico",
+                    "titulo": "Forecasting Emerging Technologies: Use of Bibliometrics and Patent Analysis",
+                    "autores": "Tugrul U. Daim, Guillermo Rueda, Hilary Martin & Pisek Gerdsri",
+                    "anio": 2006,
+                    "identificador_externo": "DOI:10.1016/j.techfore.2006.04.004",
+                    "fuente": "Technological Forecasting and Social Change 73(8)",
                     "contenido": (
                         "La combinación de curvas de crecimiento bibliométrico, convergencia entre clústeres científicos "
                         "antes aislados y caída de costos unitarios predice con alta anticipación el nacimiento de nuevas categorías."
@@ -480,11 +480,11 @@ def construir_catalogo_12_unidades_foresight() -> list[dict[str, Any]]:
                 },
                 {
                     "tipo_obra": "paper_cientifico",
-                    "titulo": "Artificial Intelligence and Its Impact on Creativity and Diversity: An Empirical Study of LLM-Generated Product Ideas",
-                    "autores": "Christian Terwiesch, Lennart Meincke, Karan Girotra, Ethan Mollick, Gideon Nave & Karl T. Ulrich",
-                    "anio": 2026,
-                    "identificador_externo": "DOI:10.1177/10591478261474243",
-                    "fuente": "The Wharton School / Production and Operations Management",
+                    "titulo": "Prompting Diverse Ideas: Increasing AI Idea Variance (Multi-Model Tournament Study)",
+                    "autores": "Lennart Meincke, Ethan Mollick & Christian Terwiesch",
+                    "anio": 2024,
+                    "identificador_externo": "arXiv:2402.01727",
+                    "fuente": "The Wharton School · Generative AI Labs",
                     "contenido": (
                         "Mientras un LLM aislado sufre convergencia semántica, combinar semillas independientes entre distintos "
                         "proveedores de modelos con perspectivas ortogonales y selección tipo torneo restaura la diversidad humana y eleva 7x la presencia en el decil superior de compra."
@@ -1012,6 +1012,7 @@ def escanear_senales_debiles_y_frontera(
     *,
     tiene_pii: bool = False,
     offline: bool | None = None,
+    fn_invocar_llm: Callable[[str, str, dict[str, Any]], tuple[dict[str, Any] | None, str]] | None = None,
 ) -> dict[str, Any]:
     """Ejecuta el escaneo empírico de señales débiles (CIPHER) y cienciometría temprana (`arXiv`/`OpenAlex` + `Tavily`)."""
     es_offline = ((os.getenv("OR27_EMPRESAS_MODO_OFFLINE") or "").strip() == "1") if offline is None else bool(offline)
@@ -1021,7 +1022,7 @@ def escanear_senales_debiles_y_frontera(
     evidencia_web: list[dict[str, Any]] = []
 
     if not es_offline and not tiene_pii:
-        # 1) Cienciometría temprana en arXiv / OpenAlex (indicadores con 18-60 meses de ventaja)
+        # 1) Cienciometría temprana en arXiv y OpenAlex (indicadores con 18-60 meses de ventaja)
         try:
             from . import empresas_academia
 
@@ -1037,6 +1038,19 @@ def escanear_senales_debiles_y_frontera(
                 )
             if papers_ax:
                 fuentes_vivas_consultadas.append("arxiv_open_access")
+            papers_oa = empresas_academia.buscar_papers_openalex(f"{dominio} technology forecasting", max_resultados=2)
+            for po in papers_oa[:2]:
+                if po.get("identificador_externo"):
+                    evidencia_papers.append(
+                        {
+                            "titulo": po["titulo"],
+                            "identificador": po["identificador_externo"],
+                            "anio": po["anio"],
+                            "fuente": "OpenAlex Peer-Reviewed Corpus",
+                        }
+                    )
+            if papers_oa:
+                fuentes_vivas_consultadas.append("openalex_scientific")
         except Exception:
             pass
 

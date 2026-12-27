@@ -711,6 +711,7 @@ class DecisionSillaCeoSolicitud(BaseModel):
     decision: Literal["aprobar", "rechazar"]
     propuesta_seleccionada: int = Field(default=1, ge=1, le=5)
     directriz_ceo: str = Field(default="", max_length=800)
+    sincrono: bool = False
 
 
 class PromoverMaquetaHubSolicitud(BaseModel):
@@ -2005,6 +2006,7 @@ def empresas_resolver_silla_ceo_endpoint(request: Request, corrida_id: str, body
             decision=body.decision,
             propuesta_seleccionada=body.propuesta_seleccionada,
             directriz_ceo=body.directriz_ceo,
+            ejecutar_en_hilo=not bool(body.sincrono),
         )
     except KeyError as exc:
         raise HTTPException(404, str(exc)) from exc

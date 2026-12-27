@@ -651,6 +651,224 @@ class VerificarIteracion14OR27(unittest.TestCase):
         ver_1ra = lim_tpm.verificar_y_consumir("tenant:test-primera", rpm_limit=60, tpm_limit=1000, tokens_estimados=5000)
         self.assertFalse(ver_1ra["permitido"])
 
+    def test_08_bloque5_empresas_selector_modo_degradado_canfd_y_blender(self):
+        """Valida U-5.1..U-5.10: Selector en #empresas, modo_degradado->INCIERTO, 4 bugs online, CAN-FD CRC-17/21 y Blender paramétrico."""
+        import json
+        from types import SimpleNamespace
+        from app import (
+            axion_physical_ai,
+            blender_estudio,
+            ejecucion,
+            empresas_academia,
+            empresas_corporativo,
+            empresas_gemelas,
+            empresas_kit_redes,
+            empresas_libro_editorial,
+            empresas_taller_cockpit,
+            estado as db,
+            finops,
+            lyria_integracion,
+            minimax_multimodal,
+            proveedores as cli,
+        )
+
+        empresas_academia._TABLAS_ACADEMIA_LISTAS.clear()
+        empresas_gemelas._TABLAS_EMPRESAS_LISTAS.clear()
+        empresas_gemelas._SEMILLAS_CARGADAS.clear()
+        empresas_gemelas.asegurar_tablas_empresas()
+        empresas_gemelas.sembrar_empresas_iniciales()
+
+        # 1) U-5.6: Cero DOIs / arXiv / ISBN sintéticos en las bibliotecas sembradas
+        for emp_id in ("estudio-imagineering-hub", "agencia-radar-maquetas-saas"):
+            obras = empresas_academia.listar_estanteria_empresa(emp_id)
+            self.assertGreaterEqual(len(obras), 10)
+            for ob in obras:
+                ident = str(ob.get("identificador_externo") or "")
+                for falso in ("9780812993011-DG", "interactive-narrative-hci", "software-verification-g2", "bibliometric-signals", "10591478261474243"):
+                    self.assertNotIn(falso, ident)
+
+        # 2) U-5.1 y U-5.2: En modo online (OR27_EMPRESAS_MODO_OFFLINE=0), si fallan los motores IA reales y cae a plantillas,
+        # devuelve modo_degradado=True y status='incierta' (veredicto INCIERTO, jamás APROBADO).
+        with patch.dict(os.environ, {"OR27_EMPRESAS_MODO_OFFLINE": "0"}, clear=False):
+            with patch.object(cli, "invocar", side_effect=cli.Fallo("cuota", "Sin cuota simulada")):
+                c_deg = empresas_gemelas.iniciar_corrida_empresa(
+                    empresa_id="estudio-imagineering-hub",
+                    objetivo="Crea una guía ágil de arquitectura web limpia.",
+                    escala="agil",
+                    modo_ceo=False,
+                    ejecutar_en_hilo=False,
+                )
+                self.assertEqual(c_deg["status"], "incierta")
+                self.assertTrue(c_deg["expediente"]["modo_degradado"])
+                self.assertEqual(c_deg["expediente"]["veredicto"], "INCIERTO")
+                t_deg = db.obtener(c_deg["task_id"])
+                self.assertEqual(t_deg["veredicto"], "INCIERTO")
+                self.assertEqual(t_deg["status"], "incierta")
+
+            # Cuando sí responde un LLM real vía Selector, registra en cost_ledger y completa en APROBADO (0 modo_degradado)
+            def _fake_online_emp(ruta, prompt, schema):
+                props = (schema or {}).get("properties") or {}
+                if "aceptado_como_input" in props:
+                    return {"aceptado_como_input": True, "defectos_detectados": []}, ruta.canonico, None
+                if "sintesis_ejecutiva" in props:
+                    return {
+                        "sintesis_ejecutiva": "Síntesis online verificada por Selector con arquitectura limpia y pruebas automatizadas.",
+                        "hallazgos_o_criticas": ["Separar dominio y transporte HTTP", "Incluir endpoint /healthz determinista"],
+                    }, ruta.canonico, None
+                return {}, ruta.canonico, None
+
+            with patch.object(cli, "invocar", side_effect=_fake_online_emp):
+                c_ok = empresas_gemelas.iniciar_corrida_empresa(
+                    empresa_id="agencia-radar-maquetas-saas",
+                    objetivo="Explora herramientas SaaS de telemetría operativa B2B.",
+                    escala="agil",
+                    modo_ceo=False,
+                    ejecutar_en_hilo=False,
+                )
+                self.assertEqual(c_ok["status"], "completada")
+                self.assertFalse(c_ok["expediente"]["modo_degradado"])
+                self.assertEqual(c_ok["expediente"]["veredicto"], "APROBADO")
+                res_fin = finops.resumen_costo_tarea(c_ok["task_id"])
+                self.assertGreater(res_fin["operaciones"], 0)
+
+        # 3) U-5.3: 4 bugs online de Empresa #1 corregidos
+        # 3a) consultar_presupuesto_cuotas_line_producer lee semanal_restante_pct (ej. 12.5% < 20% -> mmx_video_h3_disponible=False)
+        with patch.dict(os.environ, {"OR27_EMPRESAS_MODO_OFFLINE": "0"}, clear=False), patch.object(
+            minimax_multimodal,
+            "consultar_cuota_minimax",
+            return_value={"disponible": True, "semanal_restante_pct": 12.5},
+        ):
+            pres_lp = empresas_corporativo.consultar_presupuesto_cuotas_line_producer()
+            self.assertEqual(pres_lp["mmx_cuota_semanal_restante_pct"], 12.5)
+            self.assertFalse(pres_lp["mmx_video_h3_disponible"])
+
+        # 3b) generar_clip_video_mmx existe, valida G0 PII y G2-Media + U-5.9 ffprobe_ejecutado explícito
+        clip_out = self.base / "clip_test_h3.mp4"
+        def _runner_mmx_fake(args, _env):
+            idx_out = args.index("--output-file") + 1
+            Path(args[idx_out]).write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 64)
+            return SimpleNamespace(returncode=0, stdout=b"{}", stderr=b"")
+
+        res_clip = minimax_multimodal.generar_clip_video_mmx(
+            "Panorámica aérea de faro costero al amanecer",
+            ruta_salida=clip_out,
+            mmx_runner=_runner_mmx_fake,
+            ffprobe_runner=lambda _a: SimpleNamespace(returncode=1, stdout=b"", stderr=b""),
+        )
+        self.assertTrue(res_clip["ok"])
+        self.assertFalse(res_clip["ffprobe_ejecutado"])
+        self.assertNotIn("ffprobe_streams_y_duracion", res_clip["verificaciones_ejecutadas"])
+
+        # 3c) empresas_taller_cockpit desempaqueta tupla (datos_llm, modelo) devuelta por fn_invocar_llm
+        paq_ck = empresas_taller_cockpit.producir_cockpit_automotriz_physical_ai(
+            task_id="t-ck-tuple",
+            objetivo="Diseña cockpit eléctrico deportivo",
+            fn_invocar_llm=lambda _fam, _prm, _esq: (
+                {
+                    "marca_y_modelo": "Aether GT Armv9",
+                    "subtitulo_comercial": "Cockpit Dual & Bus CAN-FD",
+                    "perfil_vehiculo": "Sedán EV ASIL-D",
+                    "modos_conduccion": ["ECO", "SPORT", "TRACK"],
+                },
+                "kimi:k3.1",
+            ),
+        )
+        self.assertEqual(paq_ck["titulo_obra"], "Aether GT Armv9")
+
+        # 3d) Sin fuga de #1Corintios13 ni del cuento del abuelo Mateo en encargos no relacionados
+        kit_mareas = empresas_kit_redes.generar_kit_redes_sociales_editorial(
+            titulo_obra="Cuaderno de las Mareas Vivas",
+            escenas=[{"numero": i, "referencia": f"Escena {i:02d}", "texto_version_libre": "Las mareas siguen a la luna.", "frase_conexion": "Observar el mar enseña paciencia."} for i in range(1, 13)],
+        )
+        self.assertNotIn("#1Corintios13", str(kit_mareas["archivos"]["kit_redes/pies_de_foto_y_hashtags.md"]))
+        ms_mareas = empresas_libro_editorial._manuscrito_respaldo_literario("Cuento infantil sobre las mareas y los cangrejos")
+        self.assertNotIn("abuelo Mateo", json.dumps(ms_mareas, ensure_ascii=False))
+
+        # 4) U-5.4: Juez LLM Anti-MAST en Turnover Input Gate rechaza input defectuoso en modo online
+        unidades_hub = {u["id"]: u for u in empresas_corporativo.construir_catalogo_12_unidades_hub()}
+        with patch.dict(os.environ, {"OR27_EMPRESAS_MODO_OFFLINE": "0"}, clear=False):
+            ver_turn = empresas_corporativo.validar_compuerta_recepcion_input(
+                depto_emisor=unidades_hub["story_y_arquitectura_ux"],
+                depto_receptor=unidades_hub["estudio_sonoro_audiovisual"],
+                paquete_entrante={"emisor_id": "story_y_arquitectura_ux", "resumen_salida": "Entrega preliminar corta"},
+                fn_validador_input=lambda _p: (True, []),
+                fn_juez_llm_input=lambda fam, _prm, _esq: (
+                    {"aceptado_como_input": False, "defectos_detectados": [f"Falta desglose vocal detectado por {fam}"]},
+                    f"{fam}:juez-vivo",
+                ),
+            )
+            self.assertFalse(ver_turn["aceptado_como_input"])
+            self.assertTrue(any("Falta desglose vocal" in d for d in ver_turn["defectos_detectados"]))
+
+        # 5) U-5.5: Geometría paramétrica en Blender guiada por el prompt
+        g_def = blender_estudio.construir_geometria_dominio("impresion_3d", solicitud="Engrane estándar")
+        g_custom = blender_estudio.construir_geometria_dominio(
+            "impresion_3d",
+            solicitud="Engrane planetario de 20 dientes con diámetro 80 mm y altura 24 mm color dorado",
+        )
+        self.assertNotEqual(len(g_def["vertices"]), len(g_custom["vertices"]))
+        self.assertEqual(g_custom["parametros"]["dientes"], 20)
+        self.assertEqual(g_custom["parametros"]["radio_exterior_mm"], 40.0)
+
+        # 6) U-5.7: CAN 2.0B (CRC-15) vs CAN-FD ISO 11898-1:2015 (CRC-17 <= 16B y CRC-21 > 16B con stuff-count Gray)
+        crc_fd17 = axion_physical_ai.calcular_crc_can_fd(b"\x00" * 12, can_id=0x120)
+        crc_fd21 = axion_physical_ai.calcular_crc_can_fd(b"\xAA" * 24, can_id=0x120)
+        self.assertEqual(crc_fd17["algoritmo"], "CRC-17")
+        self.assertGreater(crc_fd17["stuff_bits"], 0)
+        self.assertEqual(crc_fd21["algoritmo"], "CRC-21")
+        sim_can = axion_physical_ai.SimuladorSoCVirtualOR27()
+        sim_can.emitir_trama_can(0x100, b"1234", fd=False)
+        sim_can.emitir_trama_can(0x210, b"CANFD_16_BYTES!!", fd=True)
+        sim_can.emitir_trama_can(0x220, b"X" * 24, fd=True, corromper_crc=True)
+        desp = sim_can.arbitrar_y_despachar_bus_can()
+        self.assertEqual(desp[0]["crc_algoritmo"], "CRC-15")
+        self.assertTrue(desp[0]["aceptada"])
+        self.assertEqual(desp[1]["crc_algoritmo"], "CRC-17")
+        self.assertTrue(desp[1]["aceptada"])
+        self.assertFalse(desp[2]["aceptada"])
+        self.assertEqual(desp[2]["motivo"], "CRC21_MISMATCH")
+
+        # 7) U-5.8: Lyria registra token_source='estimated' cuando Interactions API omite usage
+        wav_48k = lyria_integracion._sintetizar_wav_estereo_respaldo(dur_s=1.0, sample_rate=48000)
+        fake_client = SimpleNamespace(
+            interactions=SimpleNamespace(
+                create=lambda **_kw: SimpleNamespace(
+                    id="inter-lyria-test",
+                    status="completed",
+                    output_audio=SimpleNamespace(data=wav_48k, mime_type="audio/wav"),
+                    output_text="[Verse] Luz de aurora",
+                    usage=None,
+                )
+            )
+        )
+        tid_ly = db.crear("Canción Lyria test", modo="texto")
+        with patch.object(lyria_integracion, "resolver_credencial_gemini_api", return_value=("AIza" + "A" * 35, "test", True)):
+            lyria_integracion.generar_musica_lyria(
+                " Instrumental acoustic guitar sunrise 48kHz ",
+                formato_salida="wav",
+                task_id=tid_ly,
+                client_factory=lambda: fake_client,
+            )
+        with db.conexion() as conn_l:
+            fila_ly = conn_l.execute("SELECT token_source FROM cost_ledger WHERE task_id = ?", (tid_ly,)).fetchone()
+        self.assertEqual(fila_ly["token_source"], "estimated")
+
+        # 8) U-5.10: carril_preferido se propaga vía contexto_tarea a ejecucion.ejecutar_proyecto en modo='texto'
+        from app import gcp_ejecucion
+
+        captura_rt = {}
+        def _fake_gcp_proy(archivos, patron="test*.py", directorio_evidencias=None, arranque_web=False, *, task_id="", turno=1, runtime_spec=None):
+            captura_rt["runtime_spec"] = runtime_spec
+            return {"ok": True, "salida": "OK", "error": "", "motor": "E2B Sandbox"}
+
+        with patch.dict(os.environ, {"OR27_MOTOR_PRUEBAS": "auto"}, clear=False), patch.object(
+            ejecucion, "_carril_externo_listo", return_value=(True, "listo")
+        ), patch.object(gcp_ejecucion, "ejecutar_proyecto", side_effect=_fake_gcp_proy):
+            with ejecucion.contexto_tarea("t-carril-txt", 1, carril_preferido="e2b_sandbox", contiene_sensibles=False):
+                r_proy = ejecucion.ejecutar_proyecto([{"ruta": "test_a.py", "contenido": "pass"}])
+            self.assertTrue(r_proy["ok"])
+            self.assertEqual((captura_rt.get("runtime_spec") or {}).get("runtime"), "e2b_sandbox")
+
 
 if __name__ == "__main__":
     unittest.main()

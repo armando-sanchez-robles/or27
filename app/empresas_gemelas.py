@@ -462,7 +462,7 @@ def investigar_y_crear_empresa_gemela(
                     "titulo": f"Estado del Arte Organizacional y Flujos de Excelencia en {giro[:80]}",
                     "autores": "Academia Etnográfica OR27",
                     "anio": 2026,
-                    "identificador_externo": f"OR27-ETHNO:{slug_base}",
+                    "identificador_externo": f"local:etnografia-{slug_base}",
                     "fuente": "Compilador Organizacional OR27",
                     "contenido": (
                         f" síntesis etnográfica para {nom} ({giro}): separación estricta entre exploración creativa, "
@@ -666,6 +666,64 @@ def _departamentos_por_escala(empresa: dict[str, Any], escala: str) -> list[dict
     return activos
 
 
+def invocar_llm_gobernado_empresa(
+    *,
+    task_id: str,
+    familia_preferida: str,
+    prompt: str,
+    esquema: dict[str, Any],
+    etapa: str = "empresa_depto",
+    rol: str = "texto",
+    familias_excluidas: set[str] | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """Invoca modelos frontera a través de `Selector` (con `cost_ledger`, `Circuit Breakers`, cuotas FinOps y confinamiento G0 PII · U-5.1)."""
+    if (os.getenv("OR27_EMPRESAS_MODO_OFFLINE") or "").strip() == "1":
+        return None, f"{familia_preferida}:sintesis-determinista"
+    from .selector import Selector
+
+    try:
+        t_obj = db.obtener(task_id)
+    except Exception:
+        return None, f"{familia_preferida}:fallback-resiliente"
+
+    g0_p = compuertas.evaluar_g0(prompt)
+    g0_t = (t_obj.get("flujo") or {}).get("g0") or {}
+    tiene_pii = bool(g0_p["contiene_sensibles"] or g0_t.get("contiene_sensibles"))
+
+    excl = {f.casefold() for f in (familias_excluidas or set()) if f}
+    autores_excluidos = {
+        r.clave
+        for r in proveedores.RUTAS.values()
+        if r.familia.casefold() in excl
+    }
+    candidatas_fam = sorted(
+        [
+            r
+            for r in proveedores.RUTAS.values()
+            if r.binario and r.prioridad and r.familia == familia_preferida and r.familia.casefold() not in excl
+        ],
+        key=lambda r: r.prioridad.get(rol, r.prioridad.get("texto", 99)),
+    )
+    pref_previa = t_obj["flujo"].get("preferencia", "")
+    if candidatas_fam:
+        t_obj["flujo"]["preferencia"] = candidatas_fam[0].clave
+    sel = Selector(t_obj, permitir_cli_argv=not tiene_pii)
+    try:
+        datos, clave_modelo, _ = sel.pedir(
+            etapa,
+            rol,
+            prompt,
+            esquema,
+            lambda d: d,
+            autores=autores_excluidos,
+        )
+        return datos, clave_modelo
+    except Exception:
+        return None, f"{familia_preferida}:fallback-resiliente"
+    finally:
+        t_obj["flujo"]["preferencia"] = pref_previa
+
+
 def _intentar_sintesis_llm_departamento(
     *,
     task_id: str,
@@ -673,23 +731,15 @@ def _intentar_sintesis_llm_departamento(
     prompt_depto: str,
     esquema: dict[str, Any],
 ) -> tuple[dict[str, Any] | None, str]:
-    """Si hay un modelo frontera vivo de la familia asignada (y no está forzado modo offline), lo invoca bajo P0."""
-    if (os.getenv("OR27_EMPRESAS_MODO_OFFLINE") or "").strip() == "1":
-        return None, f"{familia_preferida}:sintesis-determinista"
-    candidatas = [
-        r
-        for r in proveedores.RUTAS.values()
-        if r.binario and r.prioridad and r.familia == familia_preferida
-    ]
-    if not candidatas:
-        return None, f"{familia_preferida}:sintesis-determinista"
-    ruta = sorted(candidatas, key=lambda r: r.prioridad.get("texto", 99))[0]
-    try:
-        with proveedores.contexto_llamada(task_id=task_id, turno=1, etapa="empresa_depto", perfil_mcp="P0"):
-            datos, modelo_real, _ = proveedores.invocar(ruta, prompt_depto, esquema)
-            return datos, f"{ruta.cli}:{modelo_real}"
-    except Exception:
-        return None, f"{familia_preferida}:fallback-resiliente"
+    """Enruta cada departamento a través de `Selector` (con `cost_ledger`, `Circuit Breakers` y confinamiento G0 PII · U-5.1)."""
+    return invocar_llm_gobernado_empresa(
+        task_id=task_id,
+        familia_preferida=familia_preferida,
+        prompt=prompt_depto,
+        esquema=esquema,
+        etapa="empresa_depto",
+        rol="texto",
+    )
 
 
 def _extraer_tema_limpio(objetivo: str) -> str:
@@ -1985,6 +2035,7 @@ def ejecutar_flujo_corrida(corrida_id: str, *, reanudando_ceo: bool = False) -> 
         paquete_senales_fs = corrida["expediente"].get("foresight_senales") or empresas_prospectiva.escanear_senales_debiles_y_frontera(
             corrida["objetivo"],
             tiene_pii=tiene_pii,
+            fn_invocar_llm=_invocar_llm_foresight,
         )
         pronosticos_fs = corrida["expediente"].get("foresight_pronosticos") or empresas_prospectiva.ejecutar_ensamble_superforecasting_silicon_crowd(
             paquete_senales_fs,
@@ -2307,12 +2358,24 @@ def ejecutar_flujo_corrida(corrida_id: str, *, reanudando_ceo: bool = False) -> 
                 estados[emisor_principal["id"]]["resumen_salida"] = nuevo_res
                 return {**pkt, "estado_emisor": "aprobado", "resumen_salida": nuevo_res}
 
+            def _juez_llm_turnover(fam_insp: str, prm_insp: str, esq_insp: dict[str, Any], _fam_em: str = emisor_principal["familia_ia"]):
+                return invocar_llm_gobernado_empresa(
+                    task_id=corrida["task_id"],
+                    familia_preferida=fam_insp,
+                    prompt=prm_insp,
+                    esquema=esq_insp,
+                    etapa="turnover_input_gate",
+                    rol="revision",
+                    familias_excluidas={_fam_em},
+                )
+
             traspaso = corp.ejecutar_traspaso_bilateral_con_devolucion(
                 depto_emisor=emisor_principal,
                 depto_receptor=dep,
                 paquete_actual=paquete_upstream,
                 fn_validador_input_receptor=_validar_recepcion,
                 fn_retrabajo_emisor=_retrabajo_emisor,
+                fn_juez_llm_input=_juez_llm_turnover,
                 on_devolucion=lambda tk, _did=did: (
                     corrida["expediente"]["devoluciones_turnover"].append(tk),
                     _registrar_evento_corrida(
@@ -2844,16 +2907,57 @@ def ejecutar_flujo_corrida(corrida_id: str, *, reanudando_ceo: bool = False) -> 
     if not rep_sec.get("aprobado", True):
         raise ErrorEmpresaGemela(f"Veto G2-Sec en entregables de la empresa gemela: {rep_sec}")
 
+    # U-5.2: Evaluación honesta de Modo Degradado (jamás emitir APROBADO en producción online sobre plantillas o WAV senoidal)
+    es_modo_offline = (os.getenv("OR27_EMPRESAS_MODO_OFFLINE") or "").strip() == "1"
+    motivos_degradacion: list[str] = []
+    modelos_deptos = [str((st or {}).get("modelo_ejecutado") or "") for st in estados.values()]
+    deptos_reales = [
+        m
+        for m in modelos_deptos
+        if m and not m.endswith((":sintesis-determinista", ":fallback-resiliente"))
+    ]
+    if not es_modo_offline:
+        if not deptos_reales:
+            motivos_degradacion.append("Ningún departamento pudo ejecutar síntesis LLM real (caída a plantillas deterministas).")
+        marca_autor_ed = str(biblia_final.get("modelo_autor_editorial") or "")
+        if marca_autor_ed.startswith(("fallback:", "editorial-fiel:", "offline:")):
+            motivos_degradacion.append(f"Autoría editorial degradada a plantilla preescrita ({marca_autor_ed}).")
+        motor_mus = str(biblia_final.get("motor_musical") or "")
+        if motor_mus in ("sintesis_armonica_local_48khz", "sintesis_tonal_local"):
+            motivos_degradacion.append(f"Audio musical degradado a síntesis senoidal local ({motor_mus}).")
+        mezcla_meta = biblia_final.get("mezcla_audio") if isinstance(biblia_final, dict) else None
+        if isinstance(mezcla_meta, dict) and str(mezcla_meta.get("motor_voces") or "") in ("sintesis_tonal_local", "espeak_offline"):
+            motivos_degradacion.append(f"Locución degradada a síntesis local ({mezcla_meta.get('motor_voces')}).")
+
+    modo_degradado = (not es_modo_offline) and (len(motivos_degradacion) > 0)
+    veredicto_corrida = "INCIERTO" if modo_degradado else "APROBADO"
+    status_corrida = "incierta" if modo_degradado else "completada"
+    stage_tarea = (
+        "Entrega en modo degradado (plantilla/síntesis local) · Requiere motor IA real"
+        if modo_degradado
+        else "Producto terminado y verificado por G2"
+    )
+
     t_or27["flujo"]["g2_sec"] = rep_sec
     t_or27["flujo"]["corrida_empresa_id"] = corrida["id"]
+    t_or27["flujo"]["modo_degradado"] = modo_degradado
+    t_or27["flujo"]["motivos_degradacion"] = motivos_degradacion
     if producto_principal:
         t_or27["flujo"]["producto_principal"] = producto_principal
     if titulo_producto:
         t_or27["flujo"]["titulo_producto"] = titulo_producto
     if g2_producto_meta:
         t_or27["flujo"]["g2_producto"] = g2_producto_meta
+    nota_deg_md = (
+        "\n> **Aviso de Honestidad Funcional (`modo_degradado=True`):** La corrida cayó a plantillas locales o síntesis acústica de respaldo:\n"
+        + "\n".join(f"> - {m}" for m in motivos_degradacion)
+        + "\n\n"
+        if modo_degradado
+        else ""
+    )
     resumen_final = (
-        f"# Veredicto: APROBADO\n\n"
+        f"# Veredicto: {veredicto_corrida}\n\n"
+        + nota_deg_md
         + (f"**Producto Final Terminado:** `{producto_principal}` — *{titulo_producto}*\n" if producto_principal else "")
         + f"**Empresa Gemela:** {empresa['nombre']} (`{corrida['escala']}`)\n"
         f"**Evolución OpenUSD:** `v0.1 → v1.0` a través de `{len(deptos)}` departamentos heterogéneos.\n"
@@ -2862,9 +2966,9 @@ def ejecutar_flujo_corrida(corrida_id: str, *, reanudando_ceo: bool = False) -> 
     )
     db.actualizar(
         t_or27,
-        status="completada",
-        stage="Producto terminado y verificado por G2",
-        veredicto="APROBADO",
+        status=status_corrida,
+        stage=stage_tarea,
+        veredicto=veredicto_corrida,
         review=resumen_final,
     )
 
@@ -2882,10 +2986,14 @@ def ejecutar_flujo_corrida(corrida_id: str, *, reanudando_ceo: bool = False) -> 
     if not rep_sop["aprobado"]:
         raise ErrorEmpresaGemela(f"Veto SOP RFC 2119 en entregables de empresa gemela: {rep_sop['violaciones']}")
 
-    corrida["status"] = "completada"
+    corrida["status"] = status_corrida
     corrida["depto_activo"] = ""
     corrida["version_usd"] = "v1.0"
     corrida["entregables"] = lista_entregables
+    corrida["expediente"]["modo_simulado_offline"] = es_modo_offline
+    corrida["expediente"]["modo_degradado"] = modo_degradado
+    corrida["expediente"]["motivos_degradacion"] = motivos_degradacion
+    corrida["expediente"]["veredicto"] = veredicto_corrida
     if producto_principal:
         corrida["expediente"]["producto_principal"] = producto_principal
     if titulo_producto:
@@ -2893,16 +3001,22 @@ def ejecutar_flujo_corrida(corrida_id: str, *, reanudando_ceo: bool = False) -> 
     if g2_producto_meta:
         corrida["expediente"]["g2_producto"] = g2_producto_meta
     corrida["expediente"]["verificacion_g2"] = {
-        "aprobado": True,
+        "aprobado": not modo_degradado,
+        "integridad_binaria_ok": True,
+        "modo_degradado": modo_degradado,
         "archivos_inspeccionados": len(reportes_g2),
         "sast_ok": True,
         "sop_rfc2119_ok": True,
     }
     _registrar_evento_corrida(
         corrida,
-        "COMPANY_RUN_COMPLETED",
+        "COMPANY_RUN_DEGRADED" if modo_degradado else "COMPANY_RUN_COMPLETED",
         deptos[-1]["id"],
-        f"Producto v1.0 terminado con {len(lista_entregables)} entregables verificados por G2 y listo para Preview en Cloud Run.",
+        (
+            f"Entrega generada en MODO DEGRADADO (INCIERTO): {'; '.join(motivos_degradacion)}"
+            if modo_degradado
+            else f"Producto v1.0 terminado con {len(lista_entregables)} entregables verificados por G2 y listo para Preview en Cloud Run."
+        ),
     )
     _guardar_corrida_db(corrida)
     from . import memoria_episodica
@@ -2917,8 +3031,9 @@ def resolver_silla_ceo(
     decision: str,
     propuesta_seleccionada: int = 1,
     directriz_ceo: str = "",
+    ejecutar_en_hilo: bool = False,
 ) -> dict[str, Any]:
-    """Resuelve la pausa HITL de la Silla del CEO para continuar a Producción o detener la corrida."""
+    """Resuelve la pausa HITL de la Silla del CEO para continuar a Producción (en background vía DespachadorDurable o síncrono · U-5.1)."""
     corrida = obtener_corrida_empresa(corrida_id)
     if corrida["status"] != "esperando_aprobacion":
         raise ErrorEmpresaGemela("Esta corrida no está esperando decisión en la Silla del CEO.")
@@ -2941,6 +3056,34 @@ def resolver_silla_ceo(
         db.actualizar(t_or27, status="bloqueada", stage="Detenida por decisión en Silla del CEO")
         _guardar_corrida_db(corrida)
         return obtener_corrida_empresa(corrida_id)
+
+    def _despachar_continuacion_ceo() -> dict[str, Any]:
+        if ejecutar_en_hilo:
+            from . import cola
+
+            sello_ceo = int(time.time() * 1000)
+            job = cola.encolar_trabajo(
+                corrida["task_id"],
+                turno=1,
+                kind="ejecutar_corrida_empresa",
+                payload={"corrida_id": corrida_id, "reanudando_ceo": True},
+                idempotency_key=f"empresa-corrida:{corrida_id}:ceo:{sello_ceo}",
+                max_attempts=5,
+            )
+            corrida["expediente"]["durable_job_id"] = job["id"]
+            _guardar_corrida_db(corrida)
+            desp = cola.despachador_activo()
+            if desp is not None:
+                desp.despertar()
+            else:
+                threading.Thread(
+                    target=ejecutar_flujo_corrida,
+                    args=(corrida_id,),
+                    kwargs={"reanudando_ceo": True},
+                    daemon=True,
+                ).start()
+            return obtener_corrida_empresa(corrida_id)
+        return ejecutar_flujo_corrida(corrida_id, reanudando_ceo=True)
 
     corrida["propuesta_seleccionada"] = max(1, min(3, int(propuesta_seleccionada or 1)))
     esperando_cp = int(corrida["expediente"].get("esperando_checkpoint") or 0)
@@ -2975,7 +3118,7 @@ def resolver_silla_ceo(
         )
         db.actualizar(t_or27, status="ejecutando", stage=f"Punto de Control {esperando_cp}/{total_cp} aprobado · Avanzando")
         _guardar_corrida_db(corrida)
-        return ejecutar_flujo_corrida(corrida_id, reanudando_ceo=True)
+        return _despachar_continuacion_ceo()
 
     corrida["expediente"]["ceo_aprobado"] = True
     corrida["expediente"]["directriz_ceo"] = directriz_nueva
@@ -2989,7 +3132,7 @@ def resolver_silla_ceo(
     )
     db.actualizar(t_or27, status="ejecutando", stage="Aprobada por CEO · Producción en marcha")
     _guardar_corrida_db(corrida)
-    return ejecutar_flujo_corrida(corrida_id, reanudando_ceo=True)
+    return _despachar_continuacion_ceo()
 
 
 def promover_maqueta_al_hub_evolucion(

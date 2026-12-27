@@ -670,11 +670,26 @@ def generar_musica_lyria(
     if not insp_g2["valido"]:
         raise ErrorLyriaOR27("Veto G2-Media: los bytes devueltos por Lyria no conforman un contenedor MP3/WAV íntegro.")
 
-    # 6) Registro contable FOCUS en `cost_ledger` (tarifa plana oficial por solicitud exitosa)
+    # 6) Registro contable FOCUS en `cost_ledger` (tarifa plana oficial por solicitud exitosa; U-5.8 token_source honesto)
     tid_ctx, turno_ctx = ejecucion.obtener_contexto_tarea()
     tid_real = task_id or tid_ctx
     turno_real = int(turno or turno_ctx or 1)
     proveedor_finops = "vertex" if (usar_vertex or cubierto_gcp) else "gemini-api"
+    uso_raw = getattr(interaction, "usage", None) or getattr(interaction, "usage_metadata", None)
+    uso_dict = (
+        uso_raw
+        if isinstance(uso_raw, dict)
+        else (uso_raw.model_dump() if hasattr(uso_raw, "model_dump") else (vars(uso_raw) if uso_raw is not None and hasattr(uso_raw, "__dict__") else None))
+    )
+    toks_api = finops.extraer_tokens_dict_uso(uso_dict) if isinstance(uso_dict, dict) else None
+    if toks_api and (toks_api.get("input_tokens", 0) > 0 or toks_api.get("output_tokens", 0) > 0):
+        fuente_toks = "exact"
+        in_toks = int(toks_api.get("input_tokens", 0))
+        out_toks = int(toks_api.get("output_tokens", 0))
+    else:
+        fuente_toks = "estimated"
+        in_toks = finops.estimar_tokens_texto(texto_prompt)
+        out_toks = 0
     reg_finops = finops.registrar_uso_y_costo(
         task_id=tid_real,
         turno=turno_real,
@@ -683,9 +698,9 @@ def generar_musica_lyria(
         modelo=mod,
         familia="gemini",
         region="global",
-        token_source="exact",
-        input_tokens=finops.estimar_tokens_texto(texto_prompt),
-        output_tokens=0,
+        token_source=fuente_toks,
+        input_tokens=in_toks,
+        output_tokens=out_toks,
         costo_reportado_proveedor_usd=cuota_info["costo_solicitud_usd"],
     )
 
@@ -704,7 +719,11 @@ def generar_musica_lyria(
         "song_plan_y_letra": extraido["song_plan_y_letra"],
         "audio_bytes": audio_bytes,
         "g2_media": insp_g2,
-        "provenance": {"synthid_watermark": True, "c2pa_metadata": mod == "lyria-4"},
+        "provenance": {
+            "synthid_watermark": True,
+            "c2pa_metadata": mod == "lyria-4",
+            "c2pa_atom_detectado": bool(b"c2pa" in audio_bytes.lower() or b"jumb" in audio_bytes.lower()),
+        },
         "finops": {
             "api_equivalente_usd": reg_finops["api_equivalente_usd"],
             "desembolso_neto_usd": reg_finops["desembolso_neto_usd"],

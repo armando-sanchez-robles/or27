@@ -337,8 +337,8 @@ def producir_estudio_blender_3d_comercial(
             subtitulo_obra = corp.limpiar_jerga_texto_comercial(str(sal.get("subtitulo_tecnico") or subtitulo_obra))[:110]
             notas_mat = corp.limpiar_jerga_texto_comercial(str(sal.get("notas_materiales_e_iluminacion") or notas_mat))[:400]
 
-    # Preparar malla normalizada para el visor interactivo 360° en navegador
-    geom = blender_estudio.construir_geometria_dominio(dom_id)
+    # Preparar malla normalizada parametrizada por el objetivo para el visor interactivo 360° en navegador
+    geom = blender_estudio.construir_geometria_dominio(dom_id, solicitud=objetivo)
     verts = geom["vertices"]
     centro = (verts.min(axis=0) + verts.max(axis=0)) * 0.5
     v_c = verts - centro

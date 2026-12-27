@@ -1162,15 +1162,21 @@
     }
 
     const verMostrar = estadoEmp.colaAnimacion.length ? estadoEmp.versionVisualActiva : (c.version_usd || "v0.1");
-    statusPill.className = "pill " + (tones[c.status] || "wait");
-    statusPill.textContent = stateNames[c.status] || c.status;
+    const esDegradada = Boolean(c.expediente?.modo_degradado) || c.status === "incierta";
+    statusPill.className = "pill " + (esDegradada ? "wait" : (tones[c.status] || "wait"));
+    statusPill.textContent = esDegradada
+      ? "Modo degradado · INCIERTO"
+      : (stateNames[c.status] || c.status);
     verPill.textContent = "OpenUSD " + verMostrar;
+    if (esDegradada && Array.isArray(c.expediente?.motivos_degradacion) && c.expediente.motivos_degradacion.length) {
+      mostrarAvisoCorrida("Modo degradado (INCIERTO — sin motor IA vivo): " + c.expediente.motivos_degradacion.join(" · "));
+    }
 
     const hrefTarea = taskHash(c.task_id);
     linkWs.href = hrefTarea;
     linkWs.hidden = false;
     linkWsBottom.href = hrefTarea;
-    linkWsBottom.hidden = c.status !== "completada";
+    linkWsBottom.hidden = !["completada", "incierta"].includes(c.status);
 
     // Banner Silla del CEO y Puntos de Control Multi-Etapa (1..K HITL)
     if (c.status === "esperando_aprobacion") {

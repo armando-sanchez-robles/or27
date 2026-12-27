@@ -57,6 +57,41 @@ class VerificarIntegracionVivaOR27(unittest.TestCase):
         }
         self.assertEqual(len(estados), 13)
 
+    def test_03_validador_contrato_harbor_atif_v17(self):
+        from app import memoria_episodica
+
+        doc_ok = {
+            "schema_version": "ATIF-v1.7",
+            "session_id": "20261227-010203-abcdef1234",
+            "agent": {"name": "or27-orchestrator", "version": "7.0.0"},
+            "steps": [
+                {"step_id": 1, "timestamp": "2026-12-27T00:00:00Z", "source": "user", "message": "Crea modulo"},
+                {"step_id": 2, "timestamp": "2026-12-27T00:00:05Z", "source": "agent", "message": "Verificado por G2"},
+            ],
+        }
+        rep_ok = memoria_episodica.validar_esquema_atif_v17(doc_ok)
+        self.assertTrue(rep_ok["valido"], rep_ok)
+        rep_mal = memoria_episodica.validar_esquema_atif_v17({**doc_ok, "schema_version": "ATIF-v0.9"})
+        self.assertFalse(rep_mal["valido"])
+
+    @unittest.skipUnless(
+        (os.getenv("OR27_RUN_LIVE_LYRIA4") or "").strip() == "1",
+        "Sonda generativa en vivo de Lyria 4 es opt-in ($0.10/solicitud; activa OR27_RUN_LIVE_LYRIA4=1).",
+    )
+    def test_04_sonda_viva_lyria_4_opt_in(self):
+        from app import lyria_integracion
+
+        est = lyria_integracion.estado_lyria()
+        if not est.get("disponible"):
+            self.skipTest("Credencial Gemini API / Vertex AI no configurada para Lyria 4.")
+        res = lyria_integracion.generar_musica_lyria(
+            "A 45-second calm solo acoustic piano miniature in C major at 88 BPM.",
+            modelo="lyria-4",
+            formato_salida="mp3",
+        )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["g2_media"]["valido"])
+
 
 if __name__ == "__main__":
     unittest.main()

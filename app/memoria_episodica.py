@@ -1078,6 +1078,38 @@ def exportar_trayectoria_atif_v17(id_sesion_o_tarea: str) -> dict[str, Any]:
     return doc_atif
 
 
+def validar_esquema_atif_v17(doc: dict[str, Any]) -> dict[str, Any]:
+    """Validador estructural estricto del contrato Harbor / Terminal-Bench `ATIF-v1.7` (U-5.10)."""
+    errores: list[str] = []
+    if not isinstance(doc, dict):
+        return {"valido": False, "errores": ["El documento ATIF debe ser un objeto JSON."]}
+    if doc.get("schema_version") != "ATIF-v1.7":
+        errores.append(f"schema_version inválido: {doc.get('schema_version')!r} (se esperaba 'ATIF-v1.7').")
+    sid = str(doc.get("session_id") or "")
+    if not sid or ":" in sid:
+        errores.append("session_id ausente o contiene ':' prohibido en ATIF.")
+    ag = doc.get("agent")
+    if not isinstance(ag, dict) or not str(ag.get("name") or "").strip() or not str(ag.get("version") or "").strip():
+        errores.append("Campo agent.{name,version} obligatorio en ATIF-v1.7.")
+    steps = doc.get("steps")
+    if not isinstance(steps, list) or not steps:
+        errores.append("steps debe ser una lista no vacía.")
+    else:
+        for idx, st in enumerate(steps, start=1):
+            if not isinstance(st, dict):
+                errores.append(f"step[{idx}] no es un objeto.")
+                continue
+            if st.get("step_id") != idx:
+                errores.append(f"step[{idx}].step_id={st.get('step_id')!r} no es monotónico desde 1.")
+            if st.get("source") not in ("user", "agent", "system"):
+                errores.append(f"step[{idx}].source inválido: {st.get('source')!r}.")
+            if not isinstance(st.get("timestamp"), str) or not st["timestamp"]:
+                errores.append(f"step[{idx}].timestamp obligatorio.")
+            if not isinstance(st.get("message"), str):
+                errores.append(f"step[{idx}].message debe ser cadena.")
+    return {"valido": len(errores) == 0, "errores": errores, "steps_validados": len(steps) if isinstance(steps, list) else 0}
+
+
 # ---------------------------------------------------------------------------
 # 4. Ganchos Automáticos No Intrusivos para `motor.py` y `empresas_gemelas.py`
 # ---------------------------------------------------------------------------

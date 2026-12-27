@@ -28,17 +28,33 @@ _CTX_TAREA = threading.local()
 
 
 @contextmanager
-def contexto_tarea(task_id: str, turno: int = 1):
+def contexto_tarea(
+    task_id: str,
+    turno: int = 1,
+    *,
+    carril_preferido: str = "",
+    contiene_sensibles: bool = False,
+):
     previo = getattr(_CTX_TAREA, "actual", None)
+    previo_meta = getattr(_CTX_TAREA, "meta", None)
     _CTX_TAREA.actual = (task_id, int(turno or 1))
+    _CTX_TAREA.meta = {
+        "carril_preferido": (carril_preferido or "").strip().casefold(),
+        "contiene_sensibles": bool(contiene_sensibles),
+    }
     try:
         yield
     finally:
         _CTX_TAREA.actual = previo
+        _CTX_TAREA.meta = previo_meta
 
 
 def obtener_contexto_tarea() -> tuple[str, int]:
     return getattr(_CTX_TAREA, "actual", None) or ("", 1)
+
+
+def obtener_meta_contexto_tarea() -> dict:
+    return dict(getattr(_CTX_TAREA, "meta", None) or {})
 
 
 def _docker(*args):
@@ -194,9 +210,33 @@ def contrato_web(plan, archivos=None):
     return contratos.CONTRATO_ARRANQUE_WEB if arranque_web(plan, archivos) else ""
 
 
-def ejecutar_proyecto(archivos, patron="test*.py", directorio_evidencias=None, arranque_web=False, *, task_id="", turno=1, runtime_spec=None):
+def ejecutar_proyecto(
+    archivos,
+    patron="test*.py",
+    directorio_evidencias=None,
+    arranque_web=False,
+    *,
+    task_id="",
+    turno=1,
+    runtime_spec=None,
+    carril_preferido="",
+):
     if not task_id:
         task_id, turno = obtener_contexto_tarea()
+    meta_ctx = obtener_meta_contexto_tarea()
+    carril_eff = (carril_preferido or str((runtime_spec or {}).get("runtime") or "") or meta_ctx.get("carril_preferido") or "").strip().casefold()
+    pii_eff = bool((runtime_spec or {}).get("contiene_sensibles") or meta_ctx.get("contiene_sensibles"))
+    if runtime_spec is None and carril_eff and carril_eff not in ("auto", "cloud_run_job"):
+        runtime_spec = {"runtime": carril_eff, "contiene_sensibles": pii_eff}
+    modo_env = (os.getenv("OR27_MOTOR_PRUEBAS") or "auto").strip().casefold()
+    if modo_env in ("gcp", "auto") and carril_eff and carril_eff not in ("auto", "cloud_run_job"):
+        es_axion_gcp = carril_eff in ("axion_arm64", "axion_spot", "gcp_axion")
+        if (es_axion_gcp or not pii_eff) and _carril_externo_listo(carril_eff) is not None:
+            from . import gcp_ejecucion
+            return gcp_ejecucion.ejecutar_proyecto(
+                archivos, patron, directorio_evidencias, arranque_web,
+                task_id=task_id, turno=turno, runtime_spec=runtime_spec,
+            )
     motor = _motor_resuelto()
     if motor == "gcp":
         from . import gcp_ejecucion
@@ -287,6 +327,12 @@ def ejecutar_proyecto(archivos, patron="test*.py", directorio_evidencias=None, a
 def ejecutar(codigo, *, task_id="", turno=1, runtime_spec=None):
     if not task_id:
         task_id, turno = obtener_contexto_tarea()
+    meta_ctx = obtener_meta_contexto_tarea()
+    if runtime_spec is None and meta_ctx.get("carril_preferido") and meta_ctx["carril_preferido"] not in ("auto", "cloud_run_job"):
+        runtime_spec = {
+            "runtime": meta_ctx["carril_preferido"],
+            "contiene_sensibles": bool(meta_ctx.get("contiene_sensibles")),
+        }
     modo = (os.getenv("OR27_MOTOR_PRUEBAS") or "auto").strip().casefold()
     if modo in ("gcp", "auto"):
         from . import gcp_ejecucion

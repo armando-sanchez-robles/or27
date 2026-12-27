@@ -148,6 +148,19 @@ def generar_kit_redes_sociales_editorial(
     acento_oscuro_hex = "#7C2D12"
     ratio_principal = vui.ratio_contraste_wcag(txt_principal_hex, bg_card_hex)
     ratio_acento = vui.ratio_contraste_wcag(acento_oscuro_hex, bg_card_hex)
+    es_1cor13 = any("1 cor 13" in str(e.get("referencia") or "").casefold() for e in escenas)
+    palabras_tag = [p.capitalize() for p in "".join(c if c.isalnum() else " " for c in (titulo_obra or "")).split() if len(p) >= 3][:3]
+    tag_tema = "#" + ("".join(palabras_tag)[:28] or "EdicionIlustrada")
+    hashtags_verticales = (
+        "`#AmorEnConducta` `#1Corintios13` `#LecturaVisual` `#ReflexionCotidiana`"
+        if es_1cor13
+        else f"`{tag_tema}` `#LecturaVisual` `#EdicionIlustrada` `#ReflexionCotidiana`"
+    )
+    hashtags_carruseles = (
+        "`#AmorQuePermanece` `#1Corintios13` `#LibroIlustradoDigital`"
+        if es_1cor13
+        else f"`{tag_tema}` `#LibroIlustradoDigital` `#CulturaVisual`"
+    )
 
     # 1) 12–16 Verticales 1080x1920
     zs = ZONA_SEGURA_VERTICAL_1080X1920
@@ -175,7 +188,9 @@ def generar_kit_redes_sociales_editorial(
 
         y_txt = zs["y_min"] + 462
         x_txt = zs["x_min"] + 36
-        ref_str = f"{esc.get('referencia', f'1 Cor 13:{idx}')} · Versión libre"
+        ref_defecto = f"1 Cor 13:{idx}" if es_1cor13 else f"Escena {idx:02d}"
+        suf_ref = "Versión libre" if es_1cor13 else "Edición ilustrada"
+        ref_str = f"{esc.get('referencia') or ref_defecto} · {suf_ref}"
         draw.text((x_txt, y_txt), ref_str, fill=_hex_a_rgb(acento_oscuro_hex), font=f_ref)
         y_txt += 52
 
@@ -214,21 +229,28 @@ def generar_kit_redes_sociales_editorial(
         pies_md.append(
             f"- **`vertical_{idx:02d}.png` ({ref_str}):** «{frase_con[:140]}»  \n"
             f"  *Pie sugerido:* {cuerpo_libre[:150]}... ¿En qué gesto cotidiano lo viste hoy?  \n"
-            f"  *Hashtags:* `#AmorEnConducta` `#1Corintios13` `#LecturaVisual` `#ReflexionCotidiana`"
+            f"  *Hashtags:* {hashtags_verticales}"
         )
 
     # 2) 8 Carruseles 1080x1350 de 4 láminas cada uno (32 láminas totales)
     pies_md.extend(["", "## 2. Ocho Carruseles `1080×1350` (4 Láminas por Carrusel)", ""])
     temas_carrusel = escenas[:8] if len(escenas) >= 8 else (escenas * 3)[:8]
     for c_idx, esc_c in enumerate(temas_carrusel, start=1):
-        ref_c = f"{esc_c.get('referencia', f'1 Cor 13:{c_idx}')} · Versión libre"
+        ref_c_def = f"1 Cor 13:{c_idx}" if es_1cor13 else f"Escena {c_idx:02d}"
+        suf_c_ref = "Versión libre" if es_1cor13 else "Edición ilustrada"
+        ref_c = f"{esc_c.get('referencia') or ref_c_def} · {suf_c_ref}"
         texto_c = str(esc_c.get("texto_version_libre") or esc_c.get("texto_literario") or "")
         frase_c = str(esc_c.get("frase_conexion") or esc_c.get("frase_destacada") or "")
         idea_v = str(esc_c.get("idea_visual_es") or "Escena cotidiana luminosa sin artificios.")
+        pie_lam3 = (
+            "El amor del capítulo se verifica en cómo tratamos al otro."
+            if es_1cor13
+            else "Las grandes ideas cobran sentido cuando se vuelven práctica diaria."
+        )
         laminas_texto = [
-            (f"Carrusel {c_idx}/8 · Lámina 1/4", frase_c or titulo_obra, "Desliza para leer el pasaje en lenguaje actual →"),
-            (f"{ref_c} · Lámina 2/4", texto_c, "Texto en versión libre fiel al argumento original."),
-            (f"Conducta, no pose · Lámina 3/4", idea_v, "El amor del capítulo se verifica en cómo tratamos al otro."),
+            (f"Carrusel {c_idx}/8 · Lámina 1/4", frase_c or titulo_obra, "Desliza para leer la escena completa →"),
+            (f"{ref_c} · Lámina 2/4", texto_c, "Texto editorial fiel al argumento de la obra."),
+            (f"Idea en acción · Lámina 3/4", idea_v, pie_lam3),
             (f"Para guardar o regalar · Lámina 4/4", f"«{frase_c[:130]}»", f"De la edición digital «{titulo_obra}»."),
         ]
         for l_num, (kicker, cuerpo_l, pie_l) in enumerate(laminas_texto, start=1):
@@ -257,7 +279,7 @@ def generar_kit_redes_sociales_editorial(
 
         pies_md.append(
             f"- **Carrusel `{c_idx:02d}` (`carrusel_{c_idx:02d}_lamina_1..4.png` — {ref_c}):** "
-            f"{frase_c[:140]} · Hashtags: `#AmorQuePermanece` `#1Corintios13` `#LibroIlustradoDigital`"
+            f"{frase_c[:140]} · Hashtags: {hashtags_carruseles}"
         )
 
     manifiesto_zs = {

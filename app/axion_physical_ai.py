@@ -51,6 +51,11 @@ MAQUINA_AXION_DEFECTO = "c4a-highcpu-2"
 SEGUNDOS_POR_HORA = 3600
 POLINOMIO_CRC15_CAN = 0x4599
 MASCARA_CRC15 = 0x7FFF
+# ISO 11898-1:2015 CAN-FD: CRC-17 (payload <= 16 B, gen 0x3685B) y CRC-21 (payload > 16 B, gen 0x302899)
+POLINOMIO_CRC17_CAN_FD = 0x1685B
+MASCARA_CRC17 = 0x1FFFF
+POLINOMIO_CRC21_CAN_FD = 0x102899
+MASCARA_CRC21 = 0x1FFFFF
 _FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -351,11 +356,11 @@ def auditar_portabilidad_arm64_axion(archivos: list[dict[str, Any]]) -> dict[str
 
 
 # ---------------------------------------------------------------------------
-# 3. Bus `CAN-FD` con `CRC-15` Real y Simulador de SoC Virtual Heterogéneo (`VSI`)
+# 3. Bus `CAN 2.0B (CRC-15)` + `CAN-FD (CRC-17 / CRC-21 + Stuff Count)` y SoC Virtual (`VSI`)
 # ---------------------------------------------------------------------------
 
 def calcular_crc15_can(datos: bytes, can_id: int = 0) -> int:
-    """Calcula el CRC-15 estándar ISO 11898-1 (polinomio `0x4599`) sobre cabecera + carga útil."""
+    """Calcula el CRC-15 de CAN 2.0A/2.0B Clásico ISO 11898-1 (polinomio `0x4599`, tramas <= 8 bytes)."""
     cabecera = int(can_id & 0x1FFFFFFF).to_bytes(4, "big") + bytes([len(datos) & 0xFF])
     trama = cabecera + bytes(datos)
     crc = 0
@@ -367,6 +372,73 @@ def calcular_crc15_can(datos: bytes, can_id: int = 0) -> int:
                 crc ^= POLINOMIO_CRC15_CAN
             crc &= MASCARA_CRC15
     return crc
+
+
+def _aplicar_bit_stuffing_can_fd(trama_bytes: bytes) -> tuple[list[int], int]:
+    """Inserta bits de relleno dinámicos ISO 11898-1:2015 tras 5 bits idénticos consecutivos (SOF=0 incluido)."""
+    flujo_con_relleno: list[int] = [0]  # SOF dominante
+    ultimo_bit = 0
+    racha = 1
+    stuff_bits = 0
+    for byte in trama_bytes:
+        for shift in range(7, -1, -1):
+            b = (byte >> shift) & 1
+            flujo_con_relleno.append(b)
+            if b == ultimo_bit:
+                racha += 1
+            else:
+                ultimo_bit = b
+                racha = 1
+            if racha == 5:
+                relleno = 1 - ultimo_bit
+                flujo_con_relleno.append(relleno)
+                stuff_bits += 1
+                ultimo_bit = relleno
+                racha = 1
+    return flujo_con_relleno, stuff_bits
+
+
+def calcular_crc_can_fd(datos: bytes, can_id: int = 0) -> dict[str, Any]:
+    """Calcula `CRC-17` (`0x3685B`, carga `<= 16 B`) o `CRC-21` (`0x302899`, carga `17..64 B`) con *stuff-count* Gray + paridad según ISO 11898-1:2015 (U-5.7)."""
+    carga = bytes(datos)[:64]
+    cabecera = int(can_id & 0x1FFFFFFF).to_bytes(4, "big") + bytes([0xFD, len(carga) & 0xFF])
+    flujo_stuffed, stuff_bits = _aplicar_bit_stuffing_can_fd(cabecera + carga)
+    sc_mod8 = stuff_bits % 8
+    stuff_gray = sc_mod8 ^ (sc_mod8 >> 1)  # Código Gray de 3 bits ISO 11898-1:2015 Table 5
+    paridad_par = bin(stuff_gray).count("1") % 2
+
+    if len(carga) <= 16:
+        ancho = 17
+        polinomio = POLINOMIO_CRC17_CAN_FD
+        mascara = MASCARA_CRC17
+        algoritmo = "CRC-17"
+        poli_hex = "0x3685B"
+    else:
+        ancho = 21
+        polinomio = POLINOMIO_CRC21_CAN_FD
+        mascara = MASCARA_CRC21
+        algoritmo = "CRC-21"
+        poli_hex = "0x302899"
+
+    # En CAN-FD el registro CRC se inicializa con 1 en el MSB (1 << (ancho - 1)) y procesa el flujo con stuff bits incluidos
+    crc = 1 << (ancho - 1)
+    msb_mask = 1 << (ancho - 1)
+    for bit in flujo_stuffed:
+        crc_nxt = bit ^ (1 if (crc & msb_mask) else 0)
+        crc = (crc << 1) & mascara
+        if crc_nxt:
+            crc = (crc ^ polinomio) & mascara
+
+    return {
+        "modo_can": "CAN-FD",
+        "algoritmo": algoritmo,
+        "polinomio_hex": poli_hex,
+        "crc": int(crc),
+        "stuff_bits": int(stuff_bits),
+        "stuff_count_mod8": int(sc_mod8),
+        "stuff_count_gray": int(stuff_gray),
+        "paridad_stuff": int(paridad_par),
+    }
 
 
 class SimuladorSoCVirtualOR27:
@@ -419,6 +491,7 @@ class SimuladorSoCVirtualOR27:
         origen: str = "cortex_m_ecu",
         timestamp_ms: float = 0.0,
         corromper_crc: bool = False,
+        fd: bool | None = None,
     ) -> dict[str, Any]:
         if isinstance(payload, str):
             raw = payload.encode("utf-8")[:64]
@@ -426,15 +499,37 @@ class SimuladorSoCVirtualOR27:
             raw = bytes(int(x) & 0xFF for x in payload[:64])
         else:
             raw = bytes(payload[:64])
-        crc = calcular_crc15_can(raw, can_id)
+        es_fd = bool(fd) if fd is not None else (len(raw) > 8)
+        crc15 = calcular_crc15_can(raw[:8], can_id)
+        if es_fd:
+            meta_fd = calcular_crc_can_fd(raw, can_id)
+            crc_alg = meta_fd["algoritmo"]
+            crc_val = meta_fd["crc"]
+            stuff_bits = meta_fd["stuff_bits"]
+            stuff_gray = meta_fd["stuff_count_gray"]
+            paridad_stuff = meta_fd["paridad_stuff"]
+        else:
+            crc_alg = "CRC-15"
+            crc_val = crc15
+            stuff_bits = 0
+            stuff_gray = 0
+            paridad_stuff = 0
         if corromper_crc:
-            crc ^= 0x1357
+            crc15 ^= 0x1357
+            crc_val ^= 0x1357
         trama = {
             "can_id": int(can_id),
+            "modo_can": "CAN-FD" if es_fd else "CAN-2.0B",
+            "fd": es_fd,
             "dlc": len(raw),
             "payload_hex": raw.hex(),
             "payload_bytes": raw,
-            "crc15": crc,
+            "crc15": crc15,
+            "crc_algoritmo": crc_alg,
+            "crc_valor": crc_val,
+            "stuff_bits": stuff_bits,
+            "stuff_count_gray": stuff_gray,
+            "paridad_stuff": paridad_stuff,
             "origen": origen,
             "timestamp_ms": round(float(timestamp_ms), 3),
         }
@@ -442,7 +537,7 @@ class SimuladorSoCVirtualOR27:
         return trama
 
     def arbitrar_y_despachar_bus_can(self) -> list[dict[str, Any]]:
-        """Arbitra colisiones simultáneas en el bus CAN (menor `can_id` tiene prioridad dominante)."""
+        """Arbitra colisiones simultáneas en el bus CAN 2.0B / CAN-FD (menor `can_id` tiene prioridad dominante)."""
         if self.can_bus_off:
             self.uart_log.append("[CAN-FD] Nodo en estado BUS-OFF; transmisión bloqueada por confinamiento.")
             return []
@@ -450,18 +545,31 @@ class SimuladorSoCVirtualOR27:
         self.cola_can = []
         despachadas: list[dict[str, Any]] = []
         for idx, tr in enumerate(ordenadas):
-            crc_esperado = calcular_crc15_can(tr["payload_bytes"], tr["can_id"])
-            crc_ok = tr["crc15"] == crc_esperado
+            es_fd = bool(tr.get("fd"))
+            if es_fd:
+                esperado_fd = calcular_crc_can_fd(tr["payload_bytes"], tr["can_id"])
+                crc_ok = (
+                    tr.get("crc_valor") == esperado_fd["crc"]
+                    and tr.get("stuff_count_gray") == esperado_fd["stuff_count_gray"]
+                    and tr.get("paridad_stuff") == esperado_fd["paridad_stuff"]
+                )
+                motivo_err = f"{esperado_fd['algoritmo'].replace('-', '')}_MISMATCH"
+                etiqueta_crc = esperado_fd["algoritmo"]
+            else:
+                crc_esperado = calcular_crc15_can(tr["payload_bytes"][:8], tr["can_id"])
+                crc_ok = tr["crc15"] == crc_esperado
+                motivo_err = "CRC15_MISMATCH"
+                etiqueta_crc = "CRC-15"
             if not crc_ok:
                 self.can_rec += 8
                 self.can_tec += 8
                 if self.can_tec >= 256:
                     self.can_bus_off = True
                 self.uart_log.append(
-                    f"[{tr['timestamp_ms']:.3f} ms] [CAN-ERR] Trama 0x{tr['can_id']:03X} descartada por fallo CRC-15 "
-                    f"(TEC={self.can_tec}, REC={self.can_rec})."
+                    f"[{tr['timestamp_ms']:.3f} ms] [CAN-ERR] Trama 0x{tr['can_id']:03X} ({tr.get('modo_can', 'CAN-2.0B')}) "
+                    f"descartada por fallo {etiqueta_crc} (TEC={self.can_tec}, REC={self.can_rec})."
                 )
-                despachadas.append({**{k: v for k, v in tr.items() if k != "payload_bytes"}, "aceptada": False, "motivo": "CRC15_MISMATCH"})
+                despachadas.append({**{k: v for k, v in tr.items() if k != "payload_bytes"}, "aceptada": False, "motivo": motivo_err})
                 continue
 
             # Aplicar semántica determinista de SoC automotriz/robótico según ID CAN estándar

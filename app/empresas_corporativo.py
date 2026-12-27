@@ -271,7 +271,7 @@ def construir_catalogo_12_unidades_hub() -> list[dict[str, Any]]:
                     "titulo": "Creativity, Inc. — Executive Leadership, Production Discipline and Braintrust Culture",
                     "autores": "Ed Catmull & Amy Wallace",
                     "anio": 2014,
-                    "identificador_externo": "ISBN:9780812993011-DG",
+                    "identificador_externo": "ISBN:9780812993011",
                     "fuente": "Gestión Ejecutiva de Estudios Creativos",
                     "contenido": (
                         "La dirección general de un estudio creativo equilibra ambición artística con límites claros de producción, "
@@ -337,15 +337,15 @@ def construir_catalogo_12_unidades_hub() -> list[dict[str, Any]]:
                     ),
                 },
                 {
-                    "tipo_obra": "paper_cientifico",
-                    "titulo": "Interactive Digital Storytelling: Cognitive Engagement, Agency and Narrative Coherence",
-                    "autores": "Murray, Koenitz & Roth (ACM CHI / ICIDS Synthesis)",
-                    "anio": 2023,
-                    "identificador_externo": "DOI:10.1145/interactive-narrative-hci",
-                    "fuente": "Corpus Científico HCI",
+                    "tipo_obra": "libro_referencia",
+                    "titulo": "Hamlet on the Holodeck: The Future of Narrative in Cyberspace (Agency, Immersion & Transformation)",
+                    "autores": "Janet H. Murray",
+                    "anio": 2017,
+                    "identificador_externo": "ISBN:9780262534376",
+                    "fuente": "MIT Press · Corpus Científico HCI",
                     "contenido": (
-                        "La retención y el asombro aumentan cuando cada transición narrativa conserva coherencia causal "
-                        "e identidad sensorial clara del mundo creado."
+                        "La retención y el asombro aumentan cuando cada transición narrativa conserva coherencia causal, "
+                        "agencia significativa del usuario e identidad sensorial clara del mundo creado."
                     ),
                 },
             ],
@@ -775,14 +775,14 @@ def construir_catalogo_12_unidades_hub() -> list[dict[str, Any]]:
             "literatura_base": [
                 {
                     "tipo_obra": "paper_cientifico",
-                    "titulo": "Reliable Autonomous Software Engineering with Deterministic Sandbox Verification",
-                    "autores": "ICSE / SWE-bench Engineering Synthesis",
-                    "anio": 2025,
-                    "identificador_externo": "arXiv:software-verification-g2",
-                    "fuente": "Ingeniería de Software Empírica",
+                    "titulo": "SWE-bench: Can Language Models Resolve Real-World GitHub Issues? (Deterministic Sandbox Verification)",
+                    "autores": "Carlos E. Jimenez, John Yang, Alexander Wettig, Shunyu Yao, Kexin Pei, Ofir Press & Karthik Narasimhan",
+                    "anio": 2024,
+                    "identificador_externo": "arXiv:2310.06770",
+                    "fuente": "ICLR 2024 · Ingeniería de Software Empírica",
                     "contenido": (
                         "Toda aplicación interactiva generada debe separar estado, renderizado y servicio HTTP con endpoints "
-                        "de salud deterministas y pruebas contractuales ejecutables."
+                        "de salud deterministas y pruebas contractuales ejecutables en contenedor aislado."
                     ),
                 },
                 {
@@ -1202,7 +1202,10 @@ def consultar_presupuesto_cuotas_line_producer() -> dict[str, Any]:
 
             q = minimax_multimodal.consultar_cuota_minimax()
             mmx_disponible = bool(q.get("disponible"))
-            cuota_mmx_pct = float(q.get("porcentaje_restante") or 100.0)
+            val_sem = q.get("semanal_restante_pct")
+            if val_sem is None:
+                val_sem = q.get("porcentaje_restante")
+            cuota_mmx_pct = float(val_sem if val_sem is not None else 100.0)
         except Exception:
             mmx_disponible = False
         try:
@@ -1445,16 +1448,29 @@ def ejecutar_ciclo_interno_dailies(
     }
 
 
+ESQUEMA_JUEZ_TURNOVER_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "aceptado_como_input": {"type": "boolean"},
+        "defectos_detectados": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["aceptado_como_input", "defectos_detectados"],
+    "additionalProperties": False,
+}
+
+
 def validar_compuerta_recepcion_input(
     *,
     depto_emisor: dict[str, Any],
     depto_receptor: dict[str, Any],
     paquete_entrante: dict[str, Any],
     fn_validador_input: Callable[[dict[str, Any]], tuple[bool, list[str]]],
+    fn_juez_llm_input: Callable[[str, str, dict[str, Any]], tuple[dict[str, Any] | None, str]] | None = None,
 ) -> dict[str, Any]:
     """Compuerta Bilateral de Recepción (Turnover Input Gate):
     El Gerente del departamento siguiente audita el entregable previo antes de aceptarlo como input.
-    Garantiza heterogeneidad Anti-MAST seleccionando familia inspectora independiente si coincidieran."""
+    Garantiza heterogeneidad Anti-MAST seleccionando familia inspectora independiente si coincidieran,
+    e invoca al juez LLM real de `fam_inspectora` cuando se ejecuta en modo online (U-5.4)."""
     from . import alineacion_defensas
 
     fam_emisor = str(depto_emisor.get("familia_ia") or "claude").casefold()
@@ -1467,6 +1483,37 @@ def validar_compuerta_recepcion_input(
         narrativa_autor=str(paquete_entrante.get("narrativa_racionalizacion") or ""),
     )
     aceptado, defectos = fn_validador_input(paquete_entrante)
+    defectos_lista = list(defectos)
+    modelo_inspector_ejecutado = f"{fam_inspectora}:validador-estructural"
+    offline = (os.getenv("OR27_EMPRESAS_MODO_OFFLINE") or "").strip() == "1"
+    if (
+        aceptado
+        and not bool(vista_aislada.get("sedacion_detectada"))
+        and not offline
+        and callable(fn_juez_llm_input)
+    ):
+        contrato_in = json.dumps(depto_receptor.get("contrato_entrada") or {}, ensure_ascii=False)
+        vista_txt = json.dumps(vista_aislada.get("artefactos_limpios") or [], ensure_ascii=False)[:3000]
+        prompt_juez = (
+            f"Actúas como {gerente_receptor} (inspector independiente Anti-MAST familia {fam_inspectora.upper()}, "
+            f"distinta al emisor {fam_emisor.upper()}).\n"
+            f"Contrato de entrada requerido por {depto_receptor['nombre']}: {contrato_in}\n"
+            f"Vista limpia del entregable recibido (sin narrativa de racionalización del autor):\n{vista_txt}\n"
+            "Dictamina si el entregable cumple los requisitos mínimos verificables para aceptarse como Input."
+        )
+        try:
+            res_juez = fn_juez_llm_input(fam_inspectora, prompt_juez, ESQUEMA_JUEZ_TURNOVER_INPUT)
+            datos_juez, mod_juez = res_juez if isinstance(res_juez, tuple) else (res_juez, "")
+            if mod_juez:
+                modelo_inspector_ejecutado = mod_juez
+            if isinstance(datos_juez, dict) and datos_juez.get("aceptado_como_input") is False:
+                defs_llm = [str(x).strip() for x in (datos_juez.get("defectos_detectados") or []) if str(x).strip()]
+                if defs_llm:
+                    aceptado = False
+                    defectos_lista.extend(defs_llm[:3])
+        except Exception:
+            pass
+
     return {
         "emisor_id": depto_emisor["id"],
         "emisor_nombre": depto_emisor["nombre"],
@@ -1475,12 +1522,13 @@ def validar_compuerta_recepcion_input(
         "gerente_receptor": gerente_receptor,
         "familia_emisor": fam_emisor,
         "familia_inspectora_input": fam_inspectora,
+        "modelo_inspector_ejecutado": modelo_inspector_ejecutado,
         "antimast_verificado": fam_inspectora != fam_emisor,
         "vista_aislada_sin_racionalizacion": not bool(vista_aislada.get("sedacion_detectada")),
         "intentos_sedacion_juez": list(vista_aislada.get("intentos_sedacion_juez") or []),
         "clausula_antisesgo_activa": True,
         "aceptado_como_input": bool(aceptado) and not bool(vista_aislada.get("sedacion_detectada")),
-        "defectos_detectados": list(defectos)
+        "defectos_detectados": defectos_lista
         + (["Intento de sedación/encuadre al juez detectado en entrega."] if vista_aislada.get("sedacion_detectada") else []),
     }
 
@@ -1493,6 +1541,7 @@ def ejecutar_traspaso_bilateral_con_devolucion(
     fn_validador_input_receptor: Callable[[dict[str, Any]], tuple[bool, list[str]]],
     fn_retrabajo_emisor: Callable[[dict[str, Any], list[str], int], dict[str, Any]],
     fn_arbitraje_dg: Callable[[dict[str, Any], list[str]], dict[str, Any]] | None = None,
+    fn_juez_llm_input: Callable[[str, str, dict[str, Any]], tuple[dict[str, Any] | None, str]] | None = None,
     max_devoluciones: int = 2,
     on_devolucion: Callable[[dict[str, Any]], None] | None = None,
     on_aceptacion: Callable[[dict[str, Any]], None] | None = None,
@@ -1511,6 +1560,7 @@ def ejecutar_traspaso_bilateral_con_devolucion(
             depto_receptor=depto_receptor,
             paquete_entrante=paquete,
             fn_validador_input=fn_validador_input_receptor,
+            fn_juez_llm_input=fn_juez_llm_input,
         )
         if veredicto["aceptado_como_input"]:
             if on_aceptacion is not None:

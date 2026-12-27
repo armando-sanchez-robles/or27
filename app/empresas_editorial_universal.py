@@ -481,13 +481,9 @@ def _sintetizar_guion_universal_llm_o_fiel(
     offline = (os.getenv("OR27_EMPRESAS_MODO_OFFLINE") or "").strip() == "1"
 
     if not offline:
-        familias = ("claude", "openai", "gemini", "kimi", "qwen", "deepseek")
-        candidatas = []
-        for fam in familias:
-            rutas_fam = [r for r in proveedores.RUTAS.values() if r.binario and r.prioridad and r.familia == fam]
-            if rutas_fam:
-                candidatas.append(sorted(rutas_fam, key=lambda r: r.prioridad.get("texto", 99))[0])
+        from . import empresas_gemelas
 
+        familias = ("claude", "openai", "gemini", "kimi", "qwen", "deepseek")
         prompt_completo = (
             "Actúas como Director Editorial y Autor Literario Contemporáneo.\n"
             f"Genera exactamente {n_obj} escenas completas cumpliendo EL 100% de las reglas, tono, estructura, "
@@ -498,24 +494,21 @@ def _sintetizar_guion_universal_llm_o_fiel(
             f"--- NOTAS DE DIRECCIÓN CREATIVA ---\n{contexto_creativo_interno[:3200]}\n"
             + (f"\nDirectriz ejecutiva del cliente/CEO: {directriz_ceo}\n" if directriz_ceo else "")
         )
-        for ruta in candidatas[:4]:
-            try:
-                with proveedores.contexto_llamada(
-                    task_id=task_id,
-                    turno=1,
-                    etapa="autoria_editorial_universal",
-                    perfil_mcp="P0",
-                    rol="ejecucion",
-                ):
-                    datos, mod_real, _ = proveedores.invocar(ruta, prompt_completo, ESQUEMA_LIBRO_UNIVERSAL_LLM)
-                    if (
-                        isinstance(datos, dict)
-                        and manifiesto["min_escenas"] <= len(datos.get("escenas") or []) <= manifiesto["max_escenas"]
-                        and not corp.detectar_jerga_interna(json.dumps(datos, ensure_ascii=False))
-                    ):
-                        return datos, f"{ruta.cli}:{mod_real}"
-            except Exception:
-                continue
+        for fam in familias[:4]:
+            datos, mod_res = empresas_gemelas.invocar_llm_gobernado_empresa(
+                task_id=task_id,
+                familia_preferida=fam,
+                prompt=prompt_completo,
+                esquema=ESQUEMA_LIBRO_UNIVERSAL_LLM,
+                etapa="autoria_editorial_universal",
+                rol="texto",
+            )
+            if (
+                isinstance(datos, dict)
+                and manifiesto["min_escenas"] <= len(datos.get("escenas") or []) <= manifiesto["max_escenas"]
+                and not corp.detectar_jerga_interna(json.dumps(datos, ensure_ascii=False))
+            ):
+                return datos, mod_res
 
     if es_1cor13:
         return _guion_fiel_1_corintios_13(n_obj, directriz_ceo=directriz_ceo), "editorial-fiel:1-corintios-13-koine"

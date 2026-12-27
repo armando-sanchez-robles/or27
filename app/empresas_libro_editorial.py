@@ -137,16 +137,93 @@ def _sanitizar_texto_comercial(texto: str) -> str:
     return re.sub(r"[ \t]{2,}", " ", s).strip()
 
 
+def _manuscrito_tematico_respaldo(objetivo: str) -> dict[str, Any]:
+    """Manuscrito literario temático parametrizado sobre el encargo real del usuario para modo offline/respaldo (U-5.3)."""
+    limpio = re.sub(
+        r"^(?:diseñame|disename|diseña|crea|escribe|haz|produce)\s+(?:un\s+|una\s+)?(?:cuento|libro|álbum|album|historia|fábula|fabula)"
+        r"(?:\s+ilustrado)?(?:\s+en\s+pdf)?(?:\s+para\s+niñ[oa]s)?(?:\s+sobre\s+|\s+acerca\s+de\s+)?",
+        "",
+        _sanitizar_texto_comercial(objetivo),
+        flags=re.I,
+    ).strip(" .,:;")
+    tema = (limpio.splitlines()[0][:64].strip() if limpio else "las maravillas del mundo natural")
+    titulo_obra = f"El Faro de {tema[0].upper() + tema[1:]}"[:68]
+    colores_fondo = ("#FFF9EE", "#F5F3FF", "#EFF6FF", "#FEFCE8", "#ECFDF5", "#FFF7ED", "#FDF2F8", "#F0FDFA")
+    colores_acento = ("#B45309", "#5B21B6", "#1D4ED8", "#A16207", "#047857", "#C2410C", "#9D174D", "#0F766E")
+    etapas = [
+        ("Una pregunta junto a la ventana", "Toda gran aventura comienza cuando alguien se detiene a observar con curiosidad."),
+        ("El cuaderno de los mapas pequeños", "Anotar lo que no entendemos todavía convierte el misterio en un camino."),
+        ("El primer paso hacia afuera", "Salir a explorar exige escuchar con paciencia los ritmos que nos rodean."),
+        ("Cuando el viento cambió de rumbo", "Los tropiezos enseñan pistas que nunca aparecen cuando todo sale a la primera."),
+        ("Una pista escondida a simple vista", "Mirar de cerca revela conexiones sorprendentes entre las cosas más sencillas."),
+        ("Dos pares de manos trabajan mejor", "Compartir una duda con un amigo multiplica las ideas y la alegría."),
+        ("La gran prueba de ingenio y calma", "Respirar hondo permite encontrar equilibrio incluso en medio del movimiento."),
+        ("Una historia nueva para contar en casa", "Lo que aprendemos con asombro ilumina el camino de quienes vienen detrás."),
+    ]
+    capitulos = []
+    for idx, (tit_c, frase_c) in enumerate(etapas, start=1):
+        capitulos.append(
+            {
+                "numero": idx,
+                "titulo_capitulo": tit_c,
+                "texto_literario": (
+                    f"Aquella mañana luminosa, Clara abrió su libreta de tapas verdes decidida a comprender el secreto de {tema}. "
+                    f"Con su lupa de latón en el bolsillo y botas listas para caminar, observó cada detalle con ojos atentos y preguntas nuevas.\n\n"
+                    f"—Mira cómo todo guarda un ritmo propio cuando le damos tiempo —dijo sonriendo mientras trazaba un dibujo cuidadoso. "
+                    f"Paso a paso, el misterio de {tema} dejó de parecer lejano y se transformó en un descubrimiento cálido para compartir."
+                ),
+                "frase_destacada": frase_c,
+                "prompt_ilustracion_en": (
+                    f"Warm hand-painted children's picture book watercolor and soft gouache, strictly no text, no letters: "
+                    f"an 8-year-old curious girl named Clara in a green raincoat with a brass magnifying glass exploring {tema[:80]}, chapter {idx}."
+                ),
+                "color_fondo_hex": colores_fondo[idx - 1],
+                "color_acento_hex": colores_acento[idx - 1],
+            }
+        )
+    return {
+        "titulo": titulo_obra,
+        "subtitulo": f"Una aventura ilustrada sobre {tema}, la curiosidad y el cuidado mutuo",
+        "coleccion_editorial": "Colección Lucérnaga de Papel · Álbum Ilustrado",
+        "edad_recomendada": "Recomendado de 5 a 9 años · Ideal para lectura en familia",
+        "dedicatoria": "Para todas las niñas y niños que hacen preguntas grandes frente a las maravillas cotidianas.",
+        "guia_visual_personajes_en": (
+            "An 8-year-old girl named Clara with braided dark hair, warm expressive eyes, wearing a sage green raincoat "
+            "and carrying a small brass magnifying glass, hand-painted children's picture book watercolor and soft gouache, no text."
+        ),
+        "prompt_portada_en": (
+            f"Children's picture book cover illustration in warm hand-painted watercolor and soft gouache, no text, no letters: "
+            f"an 8-year-old girl in a sage green raincoat holding a glowing lantern while discovering {tema[:90]}."
+        ),
+        "capitulos": capitulos,
+        "guia_familia_titulo": "Para conversar y explorar juntos después de leer",
+        "guia_familia_intro": (
+            f"Este álbum invita a conversar en familia sobre {tema} despertando la observación tranquila, la empatía y el asombro:"
+        ),
+        "preguntas_conversacion": [
+            f"¿Qué fue lo que más te sorprendió o te dio curiosidad acerca de {tema} en esta historia?",
+            "Si tuvieras una libreta de explorador como la de Clara, ¿qué tres cosas dibujarías hoy?",
+            "¿A quién te gustaría contarle o enseñarle lo que descubrimos en este cuento?",
+        ],
+        "actividad_recuerdo": (
+            f"Actividad en familia · Mi Bitácora de Descubrimientos: doblen dos hojas blancas por la mitad y dibujen juntos "
+            f"su escena favorita sobre {tema}, anotando una pregunta nueva para investigar esta semana."
+        ),
+        "sinopsis_contraportada": (
+            f"Clara guarda en su bolsillo una lupa de latón y una pregunta enorme sobre {tema}. A lo largo de ocho escenas llenas de luz, "
+            "descubrirá que observar despacio y compartir el camino transforma cualquier duda en una aventura inolvidable."
+        ),
+    }
+
+
 def _manuscrito_respaldo_literario(objetivo: str) -> dict[str, Any]:
     """Manuscrito literario íntegro y cálido para modo offline/CI (100 % libre de jerga técnica)."""
     obj_low = (objetivo or "").casefold()
     es_abuelo = "abuelo" in obj_low or "duelo" in obj_low or "muerte" in obj_low
-    titulo_obra = "El Martes de las Estrellas de Papel" if es_abuelo else "El Faro de las Semillas Viajeras"
-    subtitulo_obra = (
-        "Un cuento para descubrir que el amor verdadero sigue iluminando cada paso"
-        if es_abuelo
-        else "Una aventura ilustrada sobre la curiosidad, la valentía y el cuidado mutuo"
-    )
+    if not es_abuelo:
+        return _manuscrito_tematico_respaldo(objetivo)
+    titulo_obra = "El Martes de las Estrellas de Papel"
+    subtitulo_obra = "Un cuento para descubrir que el amor verdadero sigue iluminando cada paso"
     return {
         "titulo": titulo_obra,
         "subtitulo": subtitulo_obra,
@@ -344,18 +421,23 @@ def _redactar_manuscrito_llm(
         "Cada `prompt_ilustracion_en` y `prompt_portada_en` debe describir la escena visual concreta repitiendo los rasgos clave del protagonista y prohibiendo texto dentro de la imagen.\n"
         "4. PALETA SUAVE DE PAPEL IMPRIMIBLE: En cada capítulo, `color_fondo_hex` debe ser un tono pastel muy claro de papel (#FFF9EE, #F5F3FF, #EFF6FF, #ECFDF5, #FFF7ED, #FDF2F8, #F0FDFA) "
         "y `color_acento_hex` un tono oscuro elegante con alto contraste de lectura.\n\n"
-        f"Dirección creativa interna del estudio (úsala solo como inspiración invisible, NO la cites como notas técnicas):\n{contexto_creativo_interno[:2400]}\n\n"
-        f"Tema solicitado por el cliente:\n{objetivo[:1600]}\n"
+        f"Dirección creativa interna del estudio (úsala solo como inspiración invisible, NO la cites como notas técnicas):\n{contexto_creativo_interno[:3200]}\n\n"
+        f"Brief íntegro solicitado por el cliente:\n{objetivo[:24000]}\n"
     )
 
-    for ruta in candidatas[:3]:
-        try:
-            with proveedores.contexto_llamada(task_id=task_id, turno=1, etapa="autoria_libro_final", perfil_mcp="P0"):
-                datos, modelo_real, _ = proveedores.invocar(ruta, prompt_editorial, ESQUEMA_MANUSCRITO_EDITORIAL)
-                if isinstance(datos, dict) and len(datos.get("capitulos") or []) == 8:
-                    return datos, f"{ruta.cli}:{modelo_real}"
-        except Exception:
-            continue
+    from . import empresas_gemelas
+
+    for fam in orden_familias:
+        datos, modelo_res = empresas_gemelas.invocar_llm_gobernado_empresa(
+            task_id=task_id,
+            familia_preferida=fam,
+            prompt=prompt_editorial,
+            esquema=ESQUEMA_MANUSCRITO_EDITORIAL,
+            etapa="autoria_libro_final",
+            rol="texto",
+        )
+        if isinstance(datos, dict) and len(datos.get("capitulos") or []) == 8:
+            return datos, modelo_res
 
     return _manuscrito_respaldo_literario(objetivo), "fallback:manuscrito-editorial"
 
