@@ -232,7 +232,10 @@ def generar(t, selector):
     for previa in previas:
         nombres_anteriores.update(nombres_pruebas(contenido_meta(t, previa)))
     contrato = ejecucion.contrato_web(t["plan"], motor.archivos_trabajo(t))
-    prompt = motor.instruccion("""Diseña únicamente las pruebas nuevas de aceptación para el turno actual, sin ver la implementación.
+    from . import alineacion_defensas, prompts_registro
+
+    cabecera_verif = prompts_registro.texto_canonico_plantilla("verificador_g2")
+    prompt = alineacion_defensas.limpiar_anclas_latencia_verificador(motor.instruccion(cabecera_verif + "\n" + """Diseña únicamente las pruebas nuevas de aceptación para el turno actual, sin ver la implementación.
 Entrega exactamente or27_verificacion.py con unittest y biblioteca estándar. Prueba solo la API pública descrita por la petición y las interfaces.
 Las pruebas anteriores se conservan en módulos separados y se ejecutarán junto con este archivo: no las reescribas ni repitas sus nombres.
 Cubre los requisitos nuevos y su composición con el comportamiento heredado, incluidos tipos, límites y no regresión cuando correspondan. No inventes requisitos ni uses oráculos de evaluación.
@@ -247,7 +250,7 @@ No incluyas la implementación ni datos concretos de oráculos ocultos. Devuelve
         solicitud=motor.solicitud(t),
         requisitos=[{"id": f"R{i}", "texto": c} for i, c in enumerate(flow["criterios"], 1)],
         interfaces=interfaces_publicas(motor.archivos_trabajo(t)), suite_anterior=sorted(nombres_anteriores),
-        contrato_arranque=contrato)
+        contrato_arranque=contrato))
     try:
         salida, modelo, evento = selector.pedir(
             f"Turno {turno} · Diseño de verificación independiente", "revision", prompt, VERIFICACION,
@@ -372,8 +375,10 @@ def plazo_verificador_asimetrico(plazo_candidato_s: float, *, factor: int = 10) 
 
 
 def ejecutar(t, archivos):
-    from . import motor
+    from . import motor, seguridad_llm
 
+    seguridad_llm.exigir_permiso_agente("verificador_g2", "ejecutar_contenedor", task_id=t["id"], turno=db.turno_actual(t))
+    t["flujo"]["plazo_verificador_asimetrico_s"] = plazo_verificador_asimetrico(15.0)
     es_py = requerido(t["plan"])
     es_node = requerido_node(t["plan"])
     if not es_py and not es_node:

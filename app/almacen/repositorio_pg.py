@@ -352,9 +352,12 @@ def indexar_fragmentos_pg(proyecto: str, tarea: str, turno: int, entradas: list[
 
 
 def indexar_embeddings_pg(proyecto: str, ids_nuevos: list[int]) -> tuple[bool, str]:
+    from .. import memoria
+
     ok, motivo = embeddings_gcp.disponible_gcp()
     if not ok:
         return False, motivo
+    memoria.verificar_o_fijar_modelo_embeddings(embeddings_gcp.MODELO_GCP)
     with postgres.conexion_pg() as conn:
         filas = conn.execute(
             """SELECT id, texto FROM memoria.chunks
@@ -450,13 +453,19 @@ def recuperar_pg(proyecto: str, consulta: str, limite: int = 8) -> tuple[list[di
             else:
                 candidatos[fila["id"]] = [dict(fila), 1 / (60 + rango), "vector"]
 
+    from .. import memoria
+
     ordenados = sorted(candidatos.values(), key=lambda x: (-x[1], -x[0]["turno"], x[0]["ruta"]))
+    pool_items = [dict(fila, origen=origen, _score_fusion=sc) for fila, sc, origen in ordenados]
+    equilibrados = memoria.repartir_pool_equitativo_por_tipo(pool_items, max(limite * 2, 16), campo_tipo="ambito")
     salida, por_ruta = [], {}
-    for fila, _, origen in ordenados:
-        if por_ruta.get(fila["ruta"], 0) >= 2:
+    for item in equilibrados:
+        item.pop("_score_fusion", None)
+        ruta_i = item["ruta"]
+        if por_ruta.get(ruta_i, 0) >= 2:
             continue
-        por_ruta[fila["ruta"]] = por_ruta.get(fila["ruta"], 0) + 1
-        salida.append(dict(fila, origen=origen))
+        por_ruta[ruta_i] = por_ruta.get(ruta_i, 0) + 1
+        salida.append(item)
         if len(salida) >= limite:
             break
     return salida, round(time.monotonic() - inicio, 4)

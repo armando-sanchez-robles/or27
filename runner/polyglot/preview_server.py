@@ -22,6 +22,7 @@ UID_NOBODY = 65534
 GID_NOBODY = 65534
 PR_SET_NO_NEW_PRIVS = 38
 MAX_INPUT_BYTES = 100 * 1024 * 1024
+MAX_PROXY_BODY_BYTES = 16 * 1024 * 1024
 
 HTML_CONSOLA_API = """<!doctype html>
 <html lang="es-MX">
@@ -287,6 +288,12 @@ def main() -> int:
     py_tools = "/opt/or27-tools/bin/python" if Path("/opt/or27-tools/bin/python").is_file() else sys.executable
     cmd_app, descripcion_motor = _detectar_comando_app(workspace, puerto_interno, py_tools)
 
+    database_url_externa = (os.environ.pop("DATABASE_URL", "") or "").strip()
+    upstash_ns = (os.environ.pop("UPSTASH_REDIS_NAMESPACE", "") or "").strip()
+    # Garantizar que jamás pasen tokens maestros de Upstash/QStash si existieran en el entorno externo
+    os.environ.pop("UPSTASH_REDIS_REST_TOKEN", None)
+    os.environ.pop("QSTASH_TOKEN", None)
+
     env_app = {
         "PATH": "/opt/or27-tools/bin:/usr/local/bin:/usr/bin:/bin",
         "HOME": "/tmp",
@@ -298,10 +305,12 @@ def main() -> int:
         "HOST": "127.0.0.1",
         "PORT": str(puerto_interno),
         "DB_PATH": str(db_path),
-        "DATABASE_URL": f"sqlite:///{db_path.as_posix()}",
+        "DATABASE_URL": database_url_externa or f"sqlite:///{db_path.as_posix()}",
         "OR27_DB_PATH": str(db_path),
         "NO_PROXY": "127.0.0.1,localhost",
     }
+    if upstash_ns:
+        env_app["UPSTASH_REDIS_NAMESPACE"] = upstash_ns
 
     print(f"[OR27-PREVIEW] Iniciando {descripcion_motor} en 127.0.0.1:{puerto_interno}", flush=True)
     proc_app = subprocess.Popen(
@@ -356,7 +365,11 @@ def main() -> int:
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(cuerpo)))
             self.send_header("Cache-Control", "no-store")
-            for k, v in (extra_headers or {}).items():
+            if isinstance(extra_headers, dict):
+                pares_hdr = list(extra_headers.items())
+            else:
+                pares_hdr = list(extra_headers or ())
+            for k, v in pares_hdr:
                 self.send_header(k, v)
             self.end_headers()
             if self.command != "HEAD":
@@ -374,7 +387,16 @@ def main() -> int:
                 self._responder_bytes(200, HTML_CONSOLA_API.encode("utf-8"), "text/html; charset=utf-8")
                 return
 
-            body_len = int(self.headers.get("Content-Length") or "0")
+            try:
+                body_len = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                body_len = -1
+            if body_len < 0 or body_len > MAX_PROXY_BODY_BYTES:
+                err_413 = json.dumps(
+                    {"error": f"Content-Length inválido o superior al límite permitido ({MAX_PROXY_BODY_BYTES} bytes)."}
+                ).encode("utf-8")
+                self._responder_bytes(413, err_413, "application/json; charset=utf-8")
+                return
             body = self.rfile.read(body_len) if body_len > 0 else None
 
             fwd_headers = {}
@@ -393,11 +415,11 @@ def main() -> int:
             try:
                 with opener.open(req, timeout=45) as resp:
                     status = resp.status
-                    resp_headers = dict(resp.headers.items())
+                    raw_header_pairs = list(resp.headers.items())
                     resp_body = resp.read()
             except urllib.error.HTTPError as exc:
                 status = exc.code
-                resp_headers = dict(exc.headers.items()) if exc.headers else {}
+                raw_header_pairs = list(exc.headers.items()) if exc.headers else []
                 resp_body = exc.read() if exc.fp else b""
             except Exception as exc:
                 cola_log = bytes(ultimos_logs[-4096:]).decode("utf-8", "replace").strip()
@@ -424,13 +446,15 @@ def main() -> int:
                 self._responder_bytes(200, HTML_CONSOLA_API.encode("utf-8"), "text/html; charset=utf-8")
                 return
 
-            ct = resp_headers.get("Content-Type", "application/octet-stream")
-            limpios = {
-                k: v
-                for k, v in resp_headers.items()
-                if k.lower() not in ("content-length", "transfer-encoding", "connection", "content-encoding", "server", "date")
-            }
-            self._responder_bytes(status, resp_body, ct, limpios)
+            ct = "application/octet-stream"
+            limpios_pares = []
+            for k, v in raw_header_pairs:
+                kl = k.lower()
+                if kl == "content-type":
+                    ct = v
+                elif kl not in ("content-length", "transfer-encoding", "connection", "content-encoding", "server", "date"):
+                    limpios_pares.append((k, v))
+            self._responder_bytes(status, resp_body, ct, limpios_pares)
 
         do_GET = _manejar
         do_POST = _manejar

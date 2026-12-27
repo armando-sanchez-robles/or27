@@ -89,11 +89,28 @@ def _escanear_python_ast(ruta: str, contenido: str) -> list[dict]:
                     _hallazgo("SEC-PY-OS-SYSTEM", "HIGH", ruta, "os.system expone a inyección de comandos; usa subprocess con lista de argumentos.", getattr(nodo, "lineno", 1), "CWE-78")
                 )
             elif nombre_fn.startswith("subprocess.") and any(
-                kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True for kw in nodo.keywords
+                kw.arg == "shell"
+                and not (isinstance(kw.value, ast.Constant) and kw.value.value in (False, None))
+                for kw in nodo.keywords
             ):
                 hallazgos.append(
-                    _hallazgo("SEC-PY-SUBPROCESS-SHELL-TRUE", "HIGH", ruta, "subprocess con shell=True detectado.", getattr(nodo, "lineno", 1), "CWE-78")
+                    _hallazgo("SEC-PY-SUBPROCESS-SHELL-TRUE", "HIGH", ruta, "subprocess con shell=True o dinámico detectado.", getattr(nodo, "lineno", 1), "CWE-78")
                 )
+
+            # 2b) SSRF hacia servicios de metadata cloud o URL directa sin validar desde request/input (CWE-918)
+            elif nombre_fn in (
+                "urllib.request.urlopen",
+                "urlopen",
+                "requests.get",
+                "requests.post",
+                "httpx.get",
+                "httpx.post",
+            ) and nodo.args:
+                volcado_url = ast.unparse(nodo.args[0]) if hasattr(ast, "unparse") else ast.dump(nodo.args[0])
+                if any(m_host in volcado_url for m_host in ("169.254.169.254", "metadata.google.internal", "100.100.100.200")):
+                    hallazgos.append(
+                        _hallazgo("SEC-PY-SSRF-CLOUD-METADATA", "CRITICAL", ruta, "Acceso SSRF hacia endpoint de metadata cloud.", getattr(nodo, "lineno", 1), "CWE-918")
+                    )
 
             # 3) SQL Injection por f-string o concatenación directa en .execute(...) (CWE-89)
             elif nombre_fn.endswith(".execute") and nodo.args:
@@ -135,6 +152,14 @@ def _escanear_js_html(ruta: str, contenido: str) -> list[dict]:
         if re.search(r"\beval\s*\(", linea):
             hallazgos.append(
                 _hallazgo("SEC-JS-EVAL", "HIGH", ruta, "Uso de eval() en JavaScript/TypeScript.", num, "CWE-95")
+            )
+        if re.search(r"\bnew\s+Function\s*\(", linea):
+            hallazgos.append(
+                _hallazgo("SEC-JS-NEW-FUNCTION", "HIGH", ruta, "Uso de new Function(...) equivalente a eval dinámico.", num, "CWE-95")
+            )
+        if any(m_host in linea for m_host in ("169.254.169.254", "metadata.google.internal")):
+            hallazgos.append(
+                _hallazgo("SEC-WEB-SSRF-CLOUD-METADATA", "CRITICAL", ruta, "Referencia a endpoint de metadata cloud en JS/HTML.", num, "CWE-918")
             )
     return hallazgos
 

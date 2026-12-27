@@ -569,6 +569,88 @@ class VerificarIteracion14OR27(unittest.TestCase):
         self.assertFalse(ver_hueco["integro"])
         self.assertEqual(ver_hueco["corrupciones"][0]["motivo"], "EVENTO_SIN_HASH_POSTERIOR_A_CADENA_ACTIVA")
 
+    def test_07_bloque4_conectores_gobierno_preview_dag_y_bd(self):
+        """U-4.3 a U-4.10: despacho MCP sandbox directo, rotación pepper N-1 + stale-on-error, PLAN_DAG/prompts.json/MCPS_CIENTIFICOS_8, G2-Sec y TPM inicial."""
+        import secrets
+        from . import (
+            contratos,
+            e2b_integracion,
+            gobierno_claves,
+            mcp_servidor,
+            perfiles_mcp,
+            prompts_registro,
+            resiliencia,
+            secretos_gcp,
+            verificacion_seguridad_codigo,
+        )
+        from .verificar_gobierno_claves import TransporteSecretManagerEnMemoria
+
+        # 1) U-4.3: PuenteControlOR27.ejecutar_sandbox_directo invoca firmas reales ejecutar_sandbox_e2b / ejecutar_sandbox_modal / ejecucion.ejecutar
+        puente = mcp_servidor.PuenteControlOR27(modo_backend="direct")
+        with patch.object(e2b_integracion, "ejecutar_sandbox_e2b", return_value={"ok": True, "stdout": "42"}) as m_e2b:
+            r_sb = puente.ejecutar_sandbox_directo(codigo="print(6*7)", carril="e2b_sandbox", lenguaje="python")
+            self.assertTrue(r_sb["ok"])
+            m_e2b.assert_called_once()
+
+        # 2) U-4.4: Rotación de pepper HMAC en Secret Manager autentica llaves emitidas con versión N-1 + stale-on-error ante fallo transitorio
+        reloj = [100.0]
+        backend_sm = TransporteSecretManagerEnMemoria()
+        backend_sm.asegurar_secreto(secretos_gcp.SECRETO_PEPPER_VIRTUAL_KEYS)
+        backend_sm.agregar_version(secretos_gcp.SECRETO_PEPPER_VIRTUAL_KEYS, b"pepper_v1_" + secrets.token_bytes(24))
+        gestor_sm = secretos_gcp.GestorSecretosGCP(transporte=backend_sm, clock=lambda: reloj[0], ttl_defecto_s=60.0)
+
+        vk_v1 = gobierno_claves.emitir_clave_virtual(nombre="SDK Cliente", tenant_id="equipo-a", gestor_secretos=gestor_sm)
+        # Rotar el secreto pepper a v2 manteniendo v1 ENABLED (max_versiones_activas=2)
+        gestor_sm.rotar_secreto(
+            secretos_gcp.SECRETO_PEPPER_VIRTUAL_KEYS,
+            b"pepper_v2_" + secrets.token_bytes(24),
+            max_versiones_activas=2,
+        )
+        autenticada = gobierno_claves.autenticar_clave_virtual(vk_v1["api_key"], gestor_secretos=gestor_sm)
+        self.assertEqual(autenticada["id"], vk_v1["id"])
+
+        # Stale-on-error: expira TTL y el siguiente acceso remoto falla transitoriamente -> sirve caché previa sin caer a pepper efímero aleatorio
+        reloj[0] += 120.0
+        backend_sm.fallar_proximo_acceso_403 = True
+        autenticada_stale = gobierno_claves.autenticar_clave_virtual(vk_v1["api_key"], gestor_secretos=gestor_sm)
+        self.assertEqual(autenticada_stale["id"], vk_v1["id"])
+
+        # 3) U-4.6: PLAN y PLAN_DAG están unificados con depende_de, prompts_registro provee texto canónico vivo, MCPS_CIENTIFICOS_8 se montan y P2 está oculto en UI
+        self.assertIs(contratos.PLAN, contratos.PLAN_DAG)
+        self.assertIn("depende_de", contratos.PLAN["properties"]["pasos"]["items"]["properties"])
+        self.assertIn("AST", prompts_registro.texto_canonico_plantilla("planificador"))
+
+        cfg_sci = perfiles_mcp.generar_config_perfil_cli(
+            "claude",
+            "P1",
+            self.base / "mcp_sci",
+            solicitud="Busca papers en arXiv y OpenAlex sobre verificación formal",
+        )
+        mcp_json = Path(cfg_sci["archivos_generados"][0]).read_text(encoding="utf-8")
+        self.assertIn('"openalex"', mcp_json)
+        self.assertIn('"arxiv"', mcp_json)
+
+        html_index = (Path(__file__).resolve().parent / "index.html").read_text(encoding="utf-8")
+        self.assertIn('<option value="P2" hidden disabled>', html_index)
+
+        # 4) U-4.10: G2-Sec bloquea new Function(...) y SSRF metadata; LimitadorCuotasTenant bloquea desde la 1ra petición si excede tpm_limit
+        rep_sec = verificacion_seguridad_codigo.escanear_seguridad_entregables(
+            [
+                {"ruta": "plugin.js", "contenido": "const fn = new Function('a', 'return a');\n"},
+                {"ruta": "fetch_meta.py", "contenido": "import urllib.request\nurllib.request.urlopen('http://169.254.169.254/latest/meta-data/')\n"},
+            ],
+            usar_semgrep_cli=False,
+            usar_osv_sca=False,
+        )
+        self.assertFalse(rep_sec["aprobado"])
+        reglas_sec = {h["regla"] for h in rep_sec["bloqueantes"]}
+        self.assertIn("SEC-JS-NEW-FUNCTION", reglas_sec)
+        self.assertIn("SEC-PY-SSRF-CLOUD-METADATA", reglas_sec)
+
+        lim_tpm = resiliencia.LimitadorCuotasTenant()
+        ver_1ra = lim_tpm.verificar_y_consumir("tenant:test-primera", rpm_limit=60, tpm_limit=1000, tokens_estimados=5000)
+        self.assertFalse(ver_1ra["permitido"])
+
 
 if __name__ == "__main__":
     unittest.main()

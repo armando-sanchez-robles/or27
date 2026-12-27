@@ -538,6 +538,65 @@ def _acotar_set_cookie_preview(valor_set_cookie: str, task_id: str) -> str | Non
     return "; ".join([par_principal, *atributos])
 
 
+def refrescar_urls_firmadas_preview_si_expiradas(
+    task_id: str,
+    meta_preview: dict,
+    *,
+    umbral_edad_s: float = 45 * 60,
+) -> dict:
+    """Renueva las Signed URLs V4 (TTL 60 min) en Cloud Run si la instancia escalada a cero despierta tras >45 min (U-4.5)."""
+    if not isinstance(meta_preview, dict) or meta_preview.get("estado") != "activo":
+        return meta_preview
+    edad = time.time() - float(meta_preview.get("actualizado") or 0.0)
+    if edad < float(umbral_edad_s):
+        return meta_preview
+    ok_cfg, cfg, _ = gcp_ejecucion.gcp_runner_disponible()
+    if not ok_cfg or cfg is None:
+        return meta_preview
+    service_name = str(meta_preview.get("service_name") or nombre_servicio_preview(task_id))
+    blob_app = f"previews/{service_name}/app.zip"
+    blob_db = f"previews/{service_name}/db.sqlite3"
+    try:
+        url_input = gcp_storage.url_firmada_v4(blob_app, metodo="GET", minutos=60)
+        url_db_put = gcp_storage.url_firmada_v4(blob_db, metodo="PUT", minutos=60, content_type="application/octet-stream")
+        existe_db = False
+        try:
+            cli_gcs, _ = gcp_storage._cliente_gcs()
+            existe_db = cli_gcs.bucket(cfg.bucket).blob(blob_db).exists()
+        except Exception:
+            existe_db = False
+        url_db_get = gcp_storage.url_firmada_v4(blob_db, metodo="GET", minutos=60) if existe_db else ""
+
+        sesion = gcp_ejecucion._sesion_autorizada()
+        service_full = f"projects/{cfg.project_id}/locations/{cfg.region}/services/{service_name}"
+        r_get = sesion.get(f"https://run.googleapis.com/v2/{service_full}", timeout=15)
+        if r_get.status_code != 200:
+            return meta_preview
+        actual_svc = r_get.json()
+        conts = ((actual_svc.get("template") or {}).get("containers")) or []
+        if not conts:
+            return meta_preview
+        nuevas_vars = {"OR27_INPUT_URL": url_input, "OR27_DB_GET_URL": url_db_get, "OR27_DB_PUT_URL": url_db_put}
+        env_existente = [e for e in (conts[0].get("env") or []) if isinstance(e, dict) and e.get("name") not in nuevas_vars]
+        for k_e, v_e in nuevas_vars.items():
+            env_existente.append({"name": k_e, "value": v_e})
+        conts[0]["env"] = env_existente
+        r_patch = sesion.patch(
+            f"https://run.googleapis.com/v2/{service_full}?updateMask=template.containers",
+            json={"template": actual_svc["template"]},
+            timeout=25,
+        )
+        if r_patch.status_code < 400:
+            _esperar_operacion_run(sesion, r_patch.json().get("name", ""), plazo_s=90.0)
+            copia = dict(meta_preview)
+            copia["actualizado"] = time.time()
+            copia["urls_firmadas_refrescadas"] = True
+            return copia
+    except Exception:
+        return meta_preview
+    return meta_preview
+
+
 def proxificar_peticion_preview(
     service_uri: str,
     metodo: str,
@@ -572,7 +631,7 @@ def proxificar_peticion_preview(
 
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _SinRedirecciones())
 
-    def _enviar(forzar_refresco: bool = False) -> tuple[int, dict[str, str], bytes]:
+    def _enviar(forzar_refresco: bool = False) -> tuple[int, list[tuple[str, str]], bytes]:
         tok = obtener_id_token_oidc(base_srv, forzar_refresco=forzar_refresco)
         hdrs = dict(cabeceras_base)
         hdrs["Authorization"] = f"Bearer {tok}"
@@ -584,19 +643,20 @@ def proxificar_peticion_preview(
         )
         try:
             with opener.open(req, timeout=60) as resp:
-                return resp.status, dict(resp.headers.items()), resp.read()
+                return resp.status, list(resp.headers.items()), resp.read()
         except urllib.error.HTTPError as exc:
             raw_err = exc.read() if exc.fp else b""
-            hdr_err = dict(exc.headers.items()) if exc.headers else {}
+            hdr_err = list(exc.headers.items()) if exc.headers else []
             return exc.code, hdr_err, raw_err
 
-    status, resp_headers, resp_body = _enviar(forzar_refresco=False)
-    if status == 401 and "www-authenticate" in {k.lower() for k in resp_headers}:
-        status, resp_headers, resp_body = _enviar(forzar_refresco=True)
+    status, resp_header_pairs, resp_body = _enviar(forzar_refresco=False)
+    if status == 401 and "www-authenticate" in {k.lower() for k, _ in resp_header_pairs}:
+        status, resp_header_pairs, resp_body = _enviar(forzar_refresco=True)
 
     limpias: dict[str, str] = {}
+    cookies_acotadas: list[str] = []
     content_type = "application/octet-stream"
-    for k, v in resp_headers.items():
+    for k, v in resp_header_pairs:
         kl = k.lower()
         if kl == "content-type":
             content_type = v
@@ -606,9 +666,12 @@ def proxificar_peticion_preview(
         elif kl == "set-cookie":
             acotada = _acotar_set_cookie_preview(v, task_id)
             if acotada:
+                cookies_acotadas.append(acotada)
                 limpias["Set-Cookie"] = acotada
         elif kl in ("cache-control", "x-request-id", "www-authenticate", "access-control-allow-origin"):
             limpias[k] = v
+    if len(cookies_acotadas) > 1:
+        limpias["X-OR27-Set-Cookie-Multi"] = json.dumps(cookies_acotadas)
 
     if "text/html" in content_type.lower() and metodo.upper() != "HEAD":
         resp_body = reescribir_html_preview(resp_body, task_id)

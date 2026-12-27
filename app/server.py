@@ -222,6 +222,18 @@ async def preview_origin_proxy_cloud_run(request: Request, tid: str, subpath: st
             "El sandbox interactivo de esta tarea no está activo. Despliégalo desde el panel de OR27.",
         )
     cuerpo = await request.body()
+    if len(cuerpo) > 16 * 1024 * 1024:
+        raise HTTPException(413, "El cuerpo de la petición al sandbox preview excede el límite de 16 MiB.")
+    prev_refrescado = await asyncio.to_thread(gcp_preview.refrescar_urls_firmadas_preview_si_expiradas, tid, prev)
+    if prev_refrescado.get("urls_firmadas_refrescadas"):
+        with lock:
+            try:
+                t_up = db.obtener(tid)
+                t_up["flujo"]["preview"] = prev_refrescado
+                db.actualizar(t_up)
+            except Exception:
+                pass
+        prev = prev_refrescado
     try:
         status, hdrs, resp_body = await asyncio.to_thread(
             gcp_preview.proxificar_peticion_preview,
@@ -235,7 +247,14 @@ async def preview_origin_proxy_cloud_run(request: Request, tid: str, subpath: st
         )
     except gcp_preview.ErrorPreviewGCP as exc:
         raise HTTPException(502, str(exc)) from exc
-    return Response(content=resp_body, status_code=status, headers=hdrs)
+    multi_cookies_raw = hdrs.pop("X-OR27-Set-Cookie-Multi", "")
+    if multi_cookies_raw:
+        hdrs.pop("Set-Cookie", None)
+    resp_out = Response(content=resp_body, status_code=status, headers=hdrs)
+    if multi_cookies_raw:
+        for ck in json.loads(multi_cookies_raw):
+            resp_out.headers.append("set-cookie", ck)
+    return resp_out
 
 
 async def _iniciar_listener_preview_secundario() -> tuple[uvicorn.Server | None, asyncio.Task | None, socket.socket | None]:

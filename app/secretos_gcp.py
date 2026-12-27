@@ -154,14 +154,24 @@ class GestorSecretosGCP:
         _validar_id_secreto(secret_id, version)
         llave = (secret_id, str(version))
         ahora = float(self._clock())
+        entrada_previa = None
         if not forzar_recarga:
             with self._lock:
                 entrada = self._cache.get(llave)
                 if entrada is not None and ahora < entrada[1]:
                     self._aciertos_cache += 1
                     return entrada[0]
+                entrada_previa = entrada
 
-        valor, ver_resuelta = self._cliente().acceder_version(secret_id, str(version))
+        try:
+            valor, ver_resuelta = self._cliente().acceder_version(secret_id, str(version))
+        except ErrorSecretManagerGCP:
+            # U-4.4 Stale-on-error: ante fallo transitorio tras expirar TTL (sin invalidación explícita), conservar secreto válido previo
+            if entrada_previa is not None and not forzar_recarga:
+                with self._lock:
+                    self._cache[llave] = (entrada_previa[0], ahora + min(60.0, self._ttl_defecto_s), entrada_previa[2])
+                return entrada_previa[0]
+            raise
         expira = ahora + (self._ttl_defecto_s if ttl_s is None else max(1.0, float(ttl_s)))
         with self._lock:
             self._lecturas_remotas += 1
@@ -238,7 +248,7 @@ _PEPPER_LOCAL_EFIMERO = secrets.token_bytes(32)
 
 
 def obtener_pepper_hmac_claves(*, gestor: GestorSecretosGCP | None = None) -> tuple[bytes, str]:
-    """Obtiene el pepper HMAC desde Secret Manager en GCP o usa un CSPRNG efímero en memoria para pruebas offline."""
+    """Obtiene el pepper HMAC desde Secret Manager en GCP o usa un CSPRNG estable en memoria para pruebas offline."""
     g = gestor or GESTOR_SECRETOS
     try:
         raw = g.obtener_bytes(SECRETO_PEPPER_VIRTUAL_KEYS)
@@ -247,3 +257,26 @@ def obtener_pepper_hmac_claves(*, gestor: GestorSecretosGCP | None = None) -> tu
     except (ErrorSecretManagerGCP, ErrorSeguridadGCP):
         pass
     return _PEPPER_LOCAL_EFIMERO, "memoria_efimera_local"
+
+
+def obtener_peppers_hmac_vigentes(*, gestor: GestorSecretosGCP | None = None) -> list[tuple[bytes, str]]:
+    """Devuelve el pepper HMAC activo (latest) y, si existe en Secret Manager, la versión N-1 habilitada para rotación sin caída (U-4.4)."""
+    g = gestor or GESTOR_SECRETOS
+    primario, fuente = obtener_pepper_hmac_claves(gestor=g)
+    candidatos: list[tuple[bytes, str]] = [(primario, fuente)]
+    if fuente != "gcp_secret_manager":
+        return candidatos
+    try:
+        versiones = g._cliente().listar_versiones(SECRETO_PEPPER_VIRTUAL_KEYS)
+        habilitadas = sorted(
+            (v["version"] for v in versiones if v.get("state") == "ENABLED" and str(v.get("version") or "").isdigit()),
+            key=int,
+            reverse=True,
+        )
+        for ver_num in habilitadas[:2]:
+            raw_v = g.obtener_bytes(SECRETO_PEPPER_VIRTUAL_KEYS, version=ver_num)
+            if len(raw_v) >= 16 and not any(raw_v == prev[0] for prev in candidatos):
+                candidatos.append((raw_v, f"gcp_secret_manager:v{ver_num}"))
+    except (ErrorSecretManagerGCP, ErrorSeguridadGCP):
+        pass
+    return candidatos

@@ -235,27 +235,69 @@ def registrar_turno_episodico(
                     if ex:
                         chunks_deduplicados += 1
                     else:
-                        conn.execute(
-                            """INSERT INTO memoria.chunks
-                               (proyecto, tarea, turno, ambito, ruta, simbolo, tipo,
-                                linea_inicio, linea_fin, sha256, snapshot, vigente, modelo, texto)
-                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s, %s)""",
-                            (
-                                PROYECTO_EPISODICO,
-                                sid,
-                                seq_actual,
-                                AMBITO_EPISODICO,
-                                ruta_meta,
-                                simbolo_meta,
-                                btype,
-                                b_idx,
-                                s_idx,
-                                chunk_id,
-                                repo,
-                                "",
-                                trozo,
-                            ),
-                        )
+                        vec_ep = None
+                        mod_ep = ""
+                        if (os.getenv("OR27_EMBEDDINGS") or "1").strip() != "0":
+                            try:
+                                from . import embeddings_gcp
+
+                                if embeddings_gcp.disponible_gcp()[0]:
+                                    memoria.verificar_o_fijar_modelo_embeddings(
+                                        embeddings_gcp.MODELO_GCP,
+                                        clave_meta="episodic_embedding_model_fijo",
+                                    )
+                                    vecs = embeddings_gcp.generar_vectores([trozo], tarea="RETRIEVAL_DOCUMENT")
+                                    if vecs:
+                                        vec_ep = vecs[0]
+                                        mod_ep = embeddings_gcp.MODELO_GCP
+                            except Exception:
+                                vec_ep = None
+                                mod_ep = ""
+                        if vec_ep is not None:
+                            conn.execute(
+                                """INSERT INTO memoria.chunks
+                                   (proyecto, tarea, turno, ambito, ruta, simbolo, tipo,
+                                    linea_inicio, linea_fin, sha256, snapshot, vigente, modelo, texto, embedding)
+                                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s, %s, %s::vector)""",
+                                (
+                                    PROYECTO_EPISODICO,
+                                    sid,
+                                    seq_actual,
+                                    AMBITO_EPISODICO,
+                                    ruta_meta,
+                                    simbolo_meta,
+                                    btype,
+                                    b_idx,
+                                    s_idx,
+                                    chunk_id,
+                                    repo,
+                                    mod_ep,
+                                    trozo,
+                                    vec_ep,
+                                ),
+                            )
+                        else:
+                            conn.execute(
+                                """INSERT INTO memoria.chunks
+                                   (proyecto, tarea, turno, ambito, ruta, simbolo, tipo,
+                                    linea_inicio, linea_fin, sha256, snapshot, vigente, modelo, texto)
+                                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s, %s)""",
+                                (
+                                    PROYECTO_EPISODICO,
+                                    sid,
+                                    seq_actual,
+                                    AMBITO_EPISODICO,
+                                    ruta_meta,
+                                    simbolo_meta,
+                                    btype,
+                                    b_idx,
+                                    s_idx,
+                                    chunk_id,
+                                    repo,
+                                    "",
+                                    trozo,
+                                ),
+                            )
                         chunks_insertados += 1
             else:
                 with memoria.conexion() as conn:

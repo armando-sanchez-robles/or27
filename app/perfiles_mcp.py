@@ -264,6 +264,24 @@ def generar_config_perfil_cli(
                 "command": sys.executable,
                 "args": ["-X", "utf8", "-B", "-m", "app.memoria_episodica", "--mcp-stdio"],
             }
+        # U-4.6: Montar efectivamente los 8 conectores científicos en servidores_mcp cuando la intención es ciencia_y_sdks
+        urls_mcps_cientificos = {
+            "openalex": "https://api.openalex.org",
+            "arxiv": "https://export.arxiv.org/api/query",
+            "semantic-scholar": "https://api.semanticscholar.org/graph/v1",
+            "crossref": "https://api.crossref.org/works",
+            "pubmed": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils",
+            "europepmc": "https://www.ebi.ac.uk/europepmc/webservices/rest",
+            "google-scholar": "https://scholar.google.com",
+            "core": "https://api.core.ac.uk/v3",
+        }
+        for srv_sci in MCPS_CIENTIFICOS_8:
+            if srv_sci in conectores:
+                servidores_mcp[srv_sci] = {
+                    "command": sys.executable,
+                    "args": ["-X", "utf8", "-B", "-m", "app.empresas_academia", "--mcp-stdio", "--fuente", srv_sci],
+                    "env": {"OR27_SCI_SOURCE": srv_sci, "OR27_SCI_ENDPOINT": urls_mcps_cientificos[srv_sci]},
+                }
 
         if cli_norm in ("claude", "qwen"):
             arch = base / "mcp_p1.json"
@@ -303,6 +321,12 @@ def generar_config_perfil_cli(
                     py_esc = sys.executable.replace("\\", "\\\\")
                     lineas.append(
                         f'\n[mcp_servers.{srv_local}]\ncommand = "{py_esc}"\nargs = ["-X", "utf8", "-B", "-m", "{mod_py}", "--mcp-stdio"]'
+                    )
+            for srv_sci in MCPS_CIENTIFICOS_8:
+                if srv_sci in servidores_mcp:
+                    py_esc = sys.executable.replace("\\", "\\\\")
+                    lineas.append(
+                        f'\n[mcp_servers.{srv_sci}]\ncommand = "{py_esc}"\nargs = ["-X", "utf8", "-B", "-m", "app.empresas_academia", "--mcp-stdio", "--fuente", "{srv_sci}"]'
                     )
             arch.write_text("\n".join(lineas) + "\n", encoding="utf-8")
             return {"cli": cli_norm, "perfil": "P1", "intencion": ruta_esp["intencion"], "conectores_montados": conectores, "archivos_generados": [str(arch)], "flags_extra": ["-c", f"config_file={arch}"], "env_extra": env_codex}
@@ -345,6 +369,12 @@ def generar_config_perfil_cli(
                     mcp_oc[srv_local] = {
                         "type": "local",
                         "command": [sys.executable, "-X", "utf8", "-B", "-m", mod_py, "--mcp-stdio"],
+                    }
+            for srv_sci in MCPS_CIENTIFICOS_8:
+                if srv_sci in servidores_mcp:
+                    mcp_oc[srv_sci] = {
+                        "type": "local",
+                        "command": [sys.executable, "-X", "utf8", "-B", "-m", "app.empresas_academia", "--mcp-stdio", "--fuente", srv_sci],
                     }
             cfg_oc = {
                 "permission": {"*": "deny", "webfetch": "allow", "mcp": "allow"},

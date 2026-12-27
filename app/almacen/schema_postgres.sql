@@ -116,10 +116,10 @@ CREATE TABLE IF NOT EXISTS orquestador.captures (
     PRIMARY KEY (task_id, stage, profile, input_sha256)
 );
 
--- Registro append-only de eventos OR27Event (compatible AG-UI / SSE Last-Event-ID)
+-- Registro append-only de eventos OR27Event (compatible AG-UI / SSE Last-Event-ID; admite task_id sintéticos de conectores/sistema sin romper FK)
 CREATE TABLE IF NOT EXISTS orquestador.event_log (
     seq BIGSERIAL PRIMARY KEY,
-    task_id TEXT NOT NULL REFERENCES orquestador.tasks(id) ON DELETE RESTRICT,
+    task_id TEXT NOT NULL,
     turno INTEGER NOT NULL DEFAULT 1,
     event_type TEXT NOT NULL,
     trace_id TEXT NOT NULL DEFAULT '',
@@ -143,7 +143,7 @@ $$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS event_log_inmutable_trg ON orquestador.event_log;
 CREATE TRIGGER event_log_inmutable_trg
-BEFORE UPDATE OR DELETE ON orquestador.event_log
+BEFORE DELETE OR UPDATE ON orquestador.event_log
 FOR EACH ROW EXECUTE FUNCTION orquestador.impedir_mutacion_event_log();
 
 -- Libro mayor financiero append-only (FinOps for AI / FOCUS)

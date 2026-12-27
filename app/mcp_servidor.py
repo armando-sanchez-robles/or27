@@ -666,28 +666,36 @@ class PuenteControlOR27:
             )
 
         if carril_sel == "e2b_sandbox":
-            return e2b_integracion.ejecutar_codigo_e2b(
+            return e2b_integracion.ejecutar_sandbox_e2b(
                 codigo,
                 lenguaje=lenguaje,
                 permitir_red=False,
                 timeout_s=max(10, min(600, int(timeout_s))),
                 task_id="mcp-e2b-direct",
+                contiene_sensibles=tiene_pii,
             )
         if carril_sel == "modal_gpu":
             if lenguaje != "python":
                 raise ValueError("El carril modal_gpu ejecuta scripts Python.")
-            return modal_integracion.ejecutar_sandbox_gpu_modal(
+            return modal_integracion.ejecutar_sandbox_modal(
                 codigo,
                 gpu=gpu or "T4",
                 timeout_s=max(10, min(900, int(timeout_s))),
                 task_id="mcp-modal-direct",
+                contiene_sensibles=tiene_pii,
             )
         if lenguaje != "python":
             raise ValueError(f"El carril {carril_sel!r} directo soporta lenguaje='python'.")
-        import tempfile
-
-        with tempfile.TemporaryDirectory(prefix="or27-mcp-exec-") as tmp:
-            return ejecucion.ejecutar(codigo, Path(tmp), carril_preferido=carril_sel, contiene_sensibles=tiene_pii)
+        return ejecucion.ejecutar(
+            codigo,
+            task_id="mcp-sandbox-direct",
+            runtime_spec={
+                "runtime": "python",
+                "carril": carril_sel,
+                "contiene_sensibles": tiene_pii,
+                "timeout_s": max(10, min(900, int(timeout_s))),
+            },
+        )
 
     def consultar_wolfram(self, expresion: str, valor_propuesto: str = "") -> dict:
         _asegurar_backend_directo()

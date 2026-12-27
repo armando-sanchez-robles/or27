@@ -80,7 +80,13 @@ class PoolCloudSQL:
         from psycopg.rows import dict_row
 
         if self._dsn:
-            conn = psycopg.connect(self._dsn, autocommit=False, row_factory=dict_row)
+            conn = psycopg.connect(
+                self._dsn,
+                autocommit=False,
+                row_factory=dict_row,
+                connect_timeout=10,
+                options="-c statement_timeout=30000",
+            )
         else:
             connector = self._asegurar_connector()
             conn = connector.connect(
@@ -89,15 +95,26 @@ class PoolCloudSQL:
                 user=self._cfg.iam_db_user,
                 db=self._cfg.database,
                 enable_iam_auth=True,
+                connect_timeout=10,
             )
             conn.row_factory = dict_row
             conn.autocommit = False
+            try:
+                conn.execute("SET statement_timeout = 30000")
+                conn.commit()
+            except Exception:
+                conn.rollback()
         try:
             from pgvector.psycopg import register_vector
 
             register_vector(conn)
+            # U-4.9: Cerrar la transacción implícita abierta por register_vector para entregar la conexión en estado IDLE (no INTRANS)
+            conn.commit()
         except Exception:
-            pass
+            try:
+                conn.rollback()
+            except Exception:
+                pass
         return conn
 
     def obtener(self):

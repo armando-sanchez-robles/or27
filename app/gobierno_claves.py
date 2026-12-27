@@ -519,7 +519,11 @@ def autenticar_clave_virtual(
         )
         raise ErrorGobiernoClave(401, "Formato de Virtual API Key inválido.", motivo="invalid_format", key_prefix=pref)
 
-    hmac_buscado, _ = calcular_hmac_clave(limpia, gestor_secretos=gestor_secretos)
+    peppers_candidatos = secretos_gcp.obtener_peppers_hmac_vigentes(gestor=gestor_secretos)
+    hmacs_buscados = [
+        hmac.new(pep, limpia.encode("utf-8"), hashlib.sha256).hexdigest()
+        for pep, _ in peppers_candidatos
+    ]
     if es_postgres():
         from .almacen import postgres
 
@@ -538,7 +542,8 @@ def autenticar_clave_virtual(
     coincidencia = None
     for candidata in fila:
         d_cand = dict(candidata)
-        if hmac.compare_digest(str(d_cand.get("key_hmac_sha256") or ""), hmac_buscado):
+        almacenado = str(d_cand.get("key_hmac_sha256") or "")
+        if any(hmac.compare_digest(almacenado, h_cand) for h_cand in hmacs_buscados):
             coincidencia = d_cand
             break
 

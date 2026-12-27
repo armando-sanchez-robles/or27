@@ -227,8 +227,10 @@ class VerificarIntegracionKaggle(unittest.TestCase):
                 subidos.append((Path(ruta_local).read_bytes(), blob_name, content_type))
 
             @staticmethod
-            def firmar_url_v4(blob_name, metodo="GET", minutos=60):
+            def url_firmada_v4(blob_name, metodo="GET", minutos=60, content_type=None):
                 return f"https://storage.googleapis.com/or27-artefactos-14036266998/{blob_name}?X-Goog-Expires={minutos*60}&m={metodo}"
+
+            firmar_url_v4 = url_firmada_v4
 
         tid = db.crear("Entrenar clasificador con dataset real")
         res = kaggle_integracion.ingestar_dataset_a_gcs_staging(

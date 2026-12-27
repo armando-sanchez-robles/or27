@@ -2382,7 +2382,8 @@ function renderGovKeysTable(claves) {
   const tbody = node("tbody");
   for (const k of claves) {
     const tr = node("tr");
-    const stTone = k.status === "active" ? "ok" : k.status === "rotating" ? "wait" : "bad";
+    const esRotacionGracia = k.status === "rotating_grace" || k.status === "rotating";
+    const stTone = k.status === "active" ? "ok" : esRotacionGracia ? "wait" : "bad";
     const tdStatus = node("td");
     tdStatus.append(node("span", "pill " + stTone, k.status));
     const tdActs = node("td");
@@ -2397,8 +2398,9 @@ function renderGovKeysTable(claves) {
             headers: {"Content-Type": "application/json"},
             body: JSON.stringify({ventana_gracia_s: 3600, ttl_dias: 90})
           });
-          if (res.nueva?.api_key) {
-            label("govIssuedKeyValue", res.nueva.api_key);
+          const claveEmitida = res.new_key?.api_key || res.nueva?.api_key || res.api_key || "";
+          if (claveEmitida) {
+            label("govIssuedKeyValue", claveEmitida);
             $("govIssuedKeyBanner").hidden = false;
           }
           await loadGovernance();
@@ -2558,7 +2560,7 @@ async function loadGovernance() {
   }
   if (clavesRes.status === "fulfilled") {
     const listaK = clavesRes.value.claves || [];
-    const activas = listaK.filter(x => x.status === "active" || x.status === "rotating").length;
+    const activas = listaK.filter(x => x.status === "active" || x.status === "rotating_grace" || x.status === "rotating").length;
     label("govKpiActiveKeys", `${activas} activas (${listaK.length} total)`);
     renderGovKeysTable(listaK);
   }
@@ -2568,13 +2570,18 @@ async function loadGovernance() {
   }
   if (gcpKeysRes.status === "fulfilled") {
     const gk = gcpKeysRes.value;
-    const hall = (gk.hallazgos || []).length;
+    const hall = gk.claves_con_riesgo != null ? Number(gk.claves_con_riesgo) : (gk.hallazgos || []).length;
     label("govKpiGcpKeys", hall === 0 ? "0 riesgos detectados" : `${hall} alertas IAM`);
   } else {
     label("govKpiGcpKeys", "Protegido IAM");
   }
   if (audRes.status === "fulfilled") {
-    renderGovAuditTable(audRes.value.eventos_locales || audRes.value.eventos || []);
+    renderGovAuditTable(
+      audRes.value.virtual_keys_audit?.eventos ||
+      audRes.value.eventos_locales ||
+      audRes.value.eventos ||
+      []
+    );
   }
 
   // Poblar selector de tareas para auditoría Merkle SHA-256

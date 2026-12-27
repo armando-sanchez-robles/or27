@@ -72,6 +72,15 @@ def cargar_registro_prompts(ruta: Path | None = None) -> dict:
     return _cargar_cacheado(str(p.resolve()), st.st_mtime_ns)
 
 
+def texto_canonico_plantilla(clave_plantilla: str, *, ruta: Path | None = None) -> str:
+    """Devuelve el texto contractual canónico activo de `inventario/prompts.json` para inyección viva en prompts (U-4.6)."""
+    reg = cargar_registro_prompts(ruta)
+    pl = reg["plantillas"].get(clave_plantilla)
+    if not isinstance(pl, dict):
+        raise ErrorRegistroPrompts(f"Plantilla desconocida en prompts.json: {clave_plantilla!r}")
+    return str(pl["resumen_canonico"]).strip()
+
+
 def metadatos_prompt_para_llamada(rol: str, prompt_renderizado: str, *, etapa: str = "") -> dict:
     """Devuelve prompt_id, prompt_version, template_sha256 y prompt_sha256 para auditoría en captures y OTel."""
     reg = cargar_registro_prompts()

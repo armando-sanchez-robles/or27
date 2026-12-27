@@ -911,7 +911,8 @@ def ingestar_dataset_a_gcs_staging(
             ruta_zip = Path(tmp) / f"{slug}.zip"
             ruta_zip.write_bytes(zip_bytes)
             stg.subir_artefacto(ruta_zip, blob_name, content_type="application/zip")
-            signed_url_get = stg.firmar_url_v4(blob_name, metodo="GET", minutos=60)
+            fn_firmar = getattr(stg, "url_firmada_v4", None) or getattr(stg, "firmar_url_v4")
+            signed_url_get = fn_firmar(blob_name, metodo="GET", minutos=60)
             subido_gcs = True
 
     with _LOCK_METRICAS:

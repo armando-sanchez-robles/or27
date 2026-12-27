@@ -106,7 +106,7 @@ class LimitadorCuotasTenant:
                 mas_antigua = q_req[0] if q_req else ahora
                 retry_s = max(1, int(math.ceil(self._ventana_s - max(0.0, ahora - mas_antigua))))
                 motivo = f"Rate limit RPM excedido para {scope} ({usadas_req}/{rpm_max} req/min)."
-            elif (usados_tok + tok_req) > tpm_max and usados_tok > 0:
+            elif (usados_tok + tok_req) > tpm_max:
                 mas_antiguo_t = q_tok[0][0] if q_tok else ahora
                 retry_s = max(1, int(math.ceil(self._ventana_s - max(0.0, ahora - mas_antiguo_t))))
                 motivo = f"Cuota TPM excedida para {scope} ({usados_tok + tok_req}/{tpm_max} tokens/min)."
@@ -175,7 +175,7 @@ class LimitadorCuotasTenant:
                 "X-RateLimit-Limit-Tokens": str(tpm_max),
                 "X-RateLimit-Remaining-Tokens": str(rem_tok),
             }
-            if usadas_req > rpm_max or (usados_tok > tpm_max and usados_tok > tok_req):
+            if usadas_req > rpm_max or usados_tok > tpm_max:
                 with self._lock:
                     self._rechazos_429 += 1
                 headers["Retry-After"] = str(retry_s)

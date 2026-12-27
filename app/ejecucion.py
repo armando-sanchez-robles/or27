@@ -38,7 +38,7 @@ def contexto_tarea(task_id: str, turno: int = 1):
 
 
 def obtener_contexto_tarea() -> tuple[str, int]:
-    return getattr(_CTX_TAREA, "actual", ("", 1))
+    return getattr(_CTX_TAREA, "actual", None) or ("", 1)
 
 
 def _docker(*args):

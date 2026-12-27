@@ -24,11 +24,10 @@ def opciones(*items):
 
 TEXTO = {"type": "string"}
 ENTERO = {"type": "integer"}
-PLAN = objeto(limite=TEXTO, criterios=lista(TEXTO), pasos=lista(objeto(
-    titulo=TEXTO, instruccion=TEXTO, tipo=opciones("texto", "codigo", "complejo"), rutas=lista(TEXTO))))
 PLAN_DAG = objeto(limite=TEXTO, criterios=lista(TEXTO), pasos=lista(objeto(
     titulo=TEXTO, instruccion=TEXTO, tipo=opciones("texto", "codigo", "complejo"),
     rutas=lista(TEXTO), depende_de=lista(ENTERO))))
+PLAN = PLAN_DAG
 ENTREGA = objeto(archivos=lista(objeto(ruta=TEXTO, contenido=TEXTO)))
 EDICION_ITEM = objeto(target=TEXTO, replacement=TEXTO)
 ENTREGA_PARCHES = objeto(parches=lista(objeto(ruta=TEXTO, ediciones=lista(EDICION_ITEM))))
@@ -49,6 +48,8 @@ def exigir(ok, motivo):
 def validar(obj, schema):
     # Vibe no impone el esquema de contenido. Se aplican las mismas comprobaciones a todos.
     if schema["type"] == "object":
+        if "depende_de" in schema["properties"] and isinstance(obj, dict) and "depende_de" not in obj:
+            obj["depende_de"] = []
         exigir(isinstance(obj, dict) and obj.keys() == schema["properties"].keys(), "Faltan campos o sobran campos en la respuesta.")
         for k, spec in schema["properties"].items():
             validar(obj[k], spec)
@@ -56,6 +57,8 @@ def validar(obj, schema):
         exigir(isinstance(obj, list), "Se esperaba una lista.")
         for item in obj:
             validar(item, schema["items"])
+    elif schema["type"] == "integer":
+        exigir(isinstance(obj, int) and not isinstance(obj, bool), "Se esperaba un número entero.")
     else:
         exigir(isinstance(obj, str) and "\0" not in obj and not re.search(r"[\ud800-\udfff]", obj),
                "Se recibió texto inválido.")
