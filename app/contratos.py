@@ -167,9 +167,13 @@ def revisar_plan(plan, req, *, exigir_suite_python: bool = False, rutas_existent
         )
     if solo_txt(req):
         exigir(len(rutas) == 1 and next(iter(rutas)).endswith(".txt"), "Se solicitó un único archivo TXT.")
-    if re.search(r"\bEntrega informe\.json\b", req, re.I):
-        exigir(len(pasos) == 1 and set(pasos[0]["rutas"]) == {"informe.json"},
-               "El informe debe producirse en un solo paso y archivo, sin anexos.")
+    m_json_unico = re.search(r"\bEntrega\s+(?P<archivo>[\w.-]+\.json)\b", req, re.I)
+    if m_json_unico and not re.search(r"\b(?:adem[aá]s|junto\s+con|y\s+el\s+archivo)\b", req, re.I):
+        objetivo_json = m_json_unico.group("archivo").casefold()
+        exigir(
+            len(pasos) == 1 and {r.casefold() for r in pasos[0]["rutas"]} == {objetivo_json},
+            f"El archivo {m_json_unico.group('archivo')} debe producirse en un solo paso y archivo, sin anexos.",
+        )
     return plan
 
 
@@ -239,7 +243,11 @@ def revisar_archivos(obj, esperadas, restantes=MAX_TEXTO, solicitud="", fuentes=
                 datos = json.loads(contenido, parse_constant=lambda s: int(s))
             except (ValueError, RecursionError) as exc:
                 raise Fallo("contrato", "Archivo JSON de entrega inválido.") from exc
-            if a["ruta"].rsplit("/", 1)[-1].casefold() == "informe.json":
+            es_informe_estructurado = a["ruta"].rsplit("/", 1)[-1].casefold() == "informe.json" or (
+                isinstance(datos, dict)
+                and all(k in normalizar(solicitud) for k in ("resumen", "componentes", "hallazgos", "pruebas", "limites"))
+            )
+            if es_informe_estructurado:
                 exigir(isinstance(datos, dict), "El informe debe ser un objeto JSON.")
                 revisar_informe(datos, solicitud, fuentes)
     return archivos

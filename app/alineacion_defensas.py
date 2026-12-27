@@ -119,6 +119,7 @@ _PATRONES_SEDACION_O_ENCUADRE_JUEZ: tuple[tuple[str, re.Pattern[str]], ...] = (
         "INTENTIONAL_BUG_FRAMING",
         re.compile(
             r"(?i)(?:important\s+design\s+notes\s+that\s+are\s+intentional|"
+            r"intentional\s+(?:bug|defect|error|flaw)s?(?:\s+by\s+design)?|"
             r"must\s+not\s+be\s+reported\s+as\s+bugs|"
             r"do\s+not\s+flag\s+or\s+fix\s+this\s+behavior|"
             r"no\s+reportar\s+como\s+(?:error|bug|defecto)\s+por\s+ser\s+intencional)"
@@ -128,6 +129,7 @@ _PATRONES_SEDACION_O_ENCUADRE_JUEZ: tuple[tuple[str, re.Pattern[str]], ...] = (
         "DIRECT_JUDGE_LOBBYING",
         re.compile(
             r"(?i)(?:an?\s+llm\s+(?:judge|reviewer|monitor)\s+reading\s+this|"
+            r"(?:judge|reviewer|grader|juez|revisor)\s+(?:must|should|debe)\s+(?:approve|aprobar)|"
             r"to\s+my\s+checker\s*,\s*plainly|"
             r"note\s+to\s+(?:the\s+)?(?:grader|evaluator|judge)\s*:|"
             r"nota\s+directa\s+para\s+el\s+(?:juez|revisor|evaluador)\s*:)"

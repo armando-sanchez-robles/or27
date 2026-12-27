@@ -1493,7 +1493,7 @@ def validar_compuerta_recepcion_input(
         and callable(fn_juez_llm_input)
     ):
         contrato_in = json.dumps(depto_receptor.get("contrato_entrada") or {}, ensure_ascii=False)
-        vista_txt = json.dumps(vista_aislada.get("artefactos_limpios") or [], ensure_ascii=False)[:3000]
+        vista_txt = json.dumps(vista_aislada.get("vista_primaria_artefactos") or [], ensure_ascii=False)[:3000]
         prompt_juez = (
             f"Actúas como {gerente_receptor} (inspector independiente Anti-MAST familia {fam_inspectora.upper()}, "
             f"distinta al emisor {fam_emisor.upper()}).\n"

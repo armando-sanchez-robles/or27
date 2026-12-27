@@ -10,8 +10,8 @@ import time
 import uuid
 from pathlib import Path, PurePosixPath
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.parse import quote, urlparse
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 BASE = Path(__file__).resolve().parent
 ORACULOS = BASE / "oraculos"
@@ -74,15 +74,50 @@ class Cliente:
         self.url = url.rstrip("/")
         self.espera = espera
         self.sondeo = sondeo
+        self._csrf = ""
+        self._cookie = ""
+        self._api_key = (os.getenv("OR27_EVAL_API_KEY") or "").strip()
+        host = (urlparse(self.url).hostname or "").casefold()
+        self._opener = build_opener(ProxyHandler({})) if host in ("127.0.0.1", "localhost", "::1") else None
 
-    def llamada(self, metodo, ruta, datos=None):
-        cuerpo = None if datos is None else json.dumps(datos, ensure_ascii=False).encode("utf-8")
-        req = Request(self.url + ruta, data=cuerpo, method=metodo,
-                      headers={"Content-Type": "application/json", "Accept": "application/json"})
+    def _abrir(self, req, *, timeout=45):
+        if self._opener is not None:
+            return self._opener.open(req, timeout=timeout)
+        return urlopen(req, timeout=timeout)
+
+    def _asegurar_sesion_csrf(self):
+        if self._api_key or self._csrf:
+            return
         try:
-            with urlopen(req, timeout=45) as res:
+            req = Request(self.url + "/api/sesion", method="GET", headers={"Accept": "application/json"})
+            with self._abrir(req, timeout=15) as res:
+                sc = res.headers.get("Set-Cookie") or ""
+                if sc:
+                    self._cookie = sc.split(";", 1)[0].strip()
+                datos = json.loads(res.read().decode("utf-8"))
+                self._csrf = str(datos.get("csrf_token") or "")
+        except Exception:
+            pass
+
+    def llamada(self, metodo, ruta, datos=None, *, _reintento_csrf=False):
+        cuerpo = None if datos is None else json.dumps(datos, ensure_ascii=False).encode("utf-8")
+        hdrs = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self._api_key:
+            hdrs["Authorization"] = f"Bearer {self._api_key}"
+        else:
+            if self._csrf:
+                hdrs["X-OR27-Token"] = self._csrf
+            if self._cookie:
+                hdrs["Cookie"] = self._cookie
+        req = Request(self.url + ruta, data=cuerpo, method=metodo, headers=hdrs)
+        try:
+            with self._abrir(req, timeout=45) as res:
                 return res.status, json.loads(res.read().decode("utf-8")), None
         except HTTPError as exc:
+            if exc.code == 403 and not _reintento_csrf and not self._api_key and metodo in ("POST", "PUT", "PATCH", "DELETE"):
+                self._asegurar_sesion_csrf()
+                if self._csrf:
+                    return self.llamada(metodo, ruta, datos, _reintento_csrf=True)
             try:
                 detalle = json.loads(exc.read().decode("utf-8"))
             except (ValueError, UnicodeError):
@@ -107,14 +142,14 @@ class Cliente:
     def descargar(self, tid, nombre):
         ruta = "/api/tareas/" + quote(tid) + "/archivo/" + "/".join(quote(p) for p in nombre.split("/"))
         req = Request(self.url + ruta, headers={"Accept": "application/octet-stream"})
-        with urlopen(req, timeout=60) as res:
+        with self._abrir(req, timeout=60) as res:
             return res.read()
 
     def descargar_turno(self, tid, turno, nombre):
         ruta = (f"/api/tareas/{quote(tid)}/turnos/{turno}/archivo/"
                 + "/".join(quote(p) for p in nombre.split("/")))
         req = Request(self.url + ruta, headers={"Accept": "application/octet-stream"})
-        with urlopen(req, timeout=60) as res:
+        with self._abrir(req, timeout=60) as res:
             return res.read()
 
 
@@ -384,10 +419,27 @@ def cargar_resultados(raiz):
 
 
 def informe(salida, resultados):
+    from . import confiabilidad_mast as mast
+
     turnos = [t for c in resultados for t in c["turnos"]]
-    resumen = {"casos": len(resultados), "casos_funcionales": sum(c["exito_funcional"] for c in resultados),
+    por_caso: dict[str, list[bool]] = {}
+    for c in resultados:
+        por_caso.setdefault(c["id"], []).append(bool(c.get("exito_funcional") and c.get("continuidad")))
+    k_max = max((len(v) for v in por_caso.values()), default=1)
+    pass_at_k_prom = (
+        round(sum(mast.pass_at_k(len(v), sum(1 for x in v if x), min(k_max, len(v))) for v in por_caso.values()) / len(por_caso), 4)
+        if por_caso else 0.0
+    )
+    pass_hat_k_prom = (
+        round(sum(mast.pass_hat_k(len(v), sum(1 for x in v if x), min(k_max, len(v))) for v in por_caso.values()) / len(por_caso), 4)
+        if por_caso else 0.0
+    )
+    resumen = {"casos": len(resultados), "casos_unicos": len(por_caso), "repeticiones_k": k_max,
+               "casos_funcionales": sum(c["exito_funcional"] for c in resultados),
                "continuidad_completa": sum(c["continuidad"] for c in resultados),
                "aprobados_por_or27": sum(c["aprobacion_orquestador"] for c in resultados),
+               f"pass@{k_max}": pass_at_k_prom,
+               f"pass^{k_max}": pass_hat_k_prom,
                "turnos": len(turnos), "turnos_superados": sum(t.get("oraculo", {}).get("estado") == "superado" for t in turnos),
                "costo_conocido": round(sum(t.get("costo_conocido", 0) for t in turnos), 8),
                "costo_desconocido": any(t.get("costo_desconocido") for t in turnos)}

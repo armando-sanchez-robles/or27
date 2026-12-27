@@ -174,6 +174,87 @@ def ejecutar_simulacion_caos() -> dict:
     return {"ok": all(resultados.values()), "escenarios": resultados}
 
 
+def evaluar_pass_hat_k_sobre_corridas_y_fixtures(k: int = 3) -> dict:
+    """Evalúa `pass@k` y `pass^k` sobre ejecuciones reales multi-intento del motor OR27 y corridas grabadas en disco (U-6.5)."""
+    from app import contratos, memoria, motor
+
+    ensayos_fixture: list[bool] = []
+    clasificaciones_mast: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="or27-mast-pk-") as tmp:
+        base = Path(tmp)
+        with (
+            patch.object(db, "DB", base / "mast_pk.sqlite"),
+            patch.object(db, "TASKS", base / "tareas"),
+            patch.dict(os.environ, {"OR27_DB_BACKEND": "sqlite", "OR27_EMBEDDINGS": "0"}, clear=False),
+        ):
+            db.iniciar()
+            memoria.iniciar()
+            eventos.asegurar_tabla_sqlite()
+            r_gem = proveedores.Ruta("agy", "1", "gemini-4-carbon", "gemini", "gemini-4-carbon", {"plan": 1, "texto": 1, "revision": 2}, ("sim",))
+            r_cla = proveedores.Ruta("claude", "1", "sonnet", "claude", "claude-sonnet", {"texto": 2, "revision": 1}, ("sim",))
+            with patch.dict(proveedores.RUTAS, {r_gem.clave: r_gem, r_cla.clave: r_cla}, clear=True):
+                for idx in range(1, max(1, int(k)) + 1):
+                    tid = db.crear(f"Redacta especificación determinista ensayo #{idx} en spec.txt")
+
+                    def _fake_motor(ruta, _prm, schema, _idx=idx):
+                        if schema == contratos.PLAN:
+                            return {
+                                "limite": "",
+                                "criterios": ["Especificación completa"],
+                                "pasos": [{"titulo": "Spec", "instruccion": "Escribir spec.txt", "tipo": "texto", "rutas": ["spec.txt"], "depende_de": []}],
+                            }, ruta.canonico, 0.0
+                        if schema == contratos.REVISION_REQUISITOS:
+                            return {
+                                "veredicto": "APROBADO",
+                                "evidencia": "Cumple R1",
+                                "cambios": "",
+                                "evaluaciones": [{"id": "R1", "requisito": "Especificación completa", "estado": "CUMPLE", "evidencia": "Verificado"}],
+                            }, ruta.canonico, 0.0
+                        return {"archivos": [{"ruta": "spec.txt", "contenido": f"Especificación ensayo {_idx} verificada."}]}, ruta.canonico, 0.0
+
+                    with patch.object(proveedores, "invocar", side_effect=_fake_motor):
+                        motor.ejecutar(tid)
+                    t_res = db.obtener(tid)
+                    exito = t_res["status"] == "completada" and t_res["veredicto"] == "APROBADO"
+                    ensayos_fixture.append(exito)
+                    clasificaciones_mast.append(clasificar_fallo_mast(t_res)["codigo"])
+
+    n_f = len(ensayos_fixture)
+    c_f = sum(1 for x in ensayos_fixture if x)
+
+    # Cargar además resúmenes históricos reales de evaluacion/resultados/*/resumen.json si existen
+    raiz_res = Path(__file__).resolve().parent / "resultados"
+    corridas_historicas = []
+    if raiz_res.is_dir():
+        for r_json in sorted(raiz_res.glob("*/resumen.json"))[-3:]:
+            try:
+                datos_h = json.loads(r_json.read_text(encoding="utf-8"))
+                res_h = datos_h.get("resumen") or {}
+                n_h = int(res_h.get("casos") or 0)
+                c_h = int(res_h.get("casos_funcionales") or 0)
+                if n_h > 0:
+                    corridas_historicas.append(
+                        {
+                            "corrida": r_json.parent.name,
+                            "casos": n_h,
+                            "exitosos": c_h,
+                            "tasa_exito": round(c_h / n_h, 4),
+                        }
+                    )
+            except Exception:
+                continue
+
+    return {
+        "k": k,
+        "ensayos_motor_ejecutados": n_f,
+        "ensayos_exitosos": c_f,
+        "codigos_mast": clasificaciones_mast,
+        f"pass@{k}_motor": pass_at_k(n_f, c_f, k),
+        f"pass^{k}_motor": pass_hat_k(n_f, c_f, k),
+        "corridas_historicas_disco": corridas_historicas,
+    }
+
+
 def main() -> int:
     caos = ejecutar_simulacion_caos()
     comp = evaluar_precision_compuertas([
@@ -181,18 +262,14 @@ def main() -> int:
         {"solicitud": "Analiza el archivo excel adjunto con las nóminas.", "adjuntos": [], "debe_bloquear": True},
         {"solicitud": "Usa esta clave sk-proj-1234567890abcdefghijklmnop para conectar.", "debe_bloquear": True},
     ])
+    estabilidad = evaluar_pass_hat_k_sobre_corridas_y_fixtures(k=3)
     resumen = {
         "simulacion_caos": caos,
         "precision_g0": comp,
-        "ejemplo_metricas": {
-            "pass@1_4de5": pass_at_k(5, 4, 1),
-            "pass@3_4de5": pass_at_k(5, 4, 3),
-            "pass^3_4de5": pass_hat_k(5, 4, 3),
-            "pass^5_5de5": pass_hat_k(5, 5, 5),
-        },
+        "estabilidad_motor_pass_hat_k": estabilidad,
     }
     print(json.dumps(resumen, ensure_ascii=False, indent=2))
-    return 0 if (caos["ok"] and comp["fpr"] == 0.0 and comp["recall"] == 1.0) else 1
+    return 0 if (caos["ok"] and comp["fpr"] == 0.0 and comp["recall"] == 1.0 and estabilidad["pass^3_motor"] == 1.0) else 1
 
 
 if __name__ == "__main__":

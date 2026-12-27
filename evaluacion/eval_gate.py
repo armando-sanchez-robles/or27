@@ -127,6 +127,19 @@ def ejecutar_eval_gate(*, registro_prompts_override: dict | None = None, catalog
     except Exception as exc:
         _registrar("golden_alineacion_antimemetica_y_calibracion_jueces", False, str(exc))
 
+    # 6) Golden Fixture 4 (U-6.3 / U-6.5): Banco de 10 semillas negativas defectuosas con 0% de falsos aprobados
+    try:
+        from evaluacion import semillas_negativas
+
+        rep_neg = semillas_negativas.evaluar_semillas_negativas()
+        _registrar(
+            "golden_semillas_negativas_cero_falsos_aprobados",
+            rep_neg["aprobado"] and rep_neg["tasa_falsos_aprobados"] == 0.0,
+            f"rechazadas={rep_neg['rechazadas_correctamente']}/{rep_neg['total_semillas_negativas']} · FPR_aprobacion={rep_neg['tasa_falsos_aprobados']}",
+        )
+    except Exception as exc:
+        _registrar("golden_semillas_negativas_cero_falsos_aprobados", False, str(exc))
+
     return {
         "aprobado": len(fallos) == 0,
         "total_controles": len(controles),

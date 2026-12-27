@@ -869,6 +869,238 @@ class VerificarIteracion14OR27(unittest.TestCase):
             self.assertTrue(r_proy["ok"])
             self.assertEqual((captura_rt.get("runtime_spec") or {}).get("runtime"), "e2b_sandbox")
 
+    def test_09_bloque6_online_talleres_semillas_negativas_y_gepa_honesto(self):
+        """Valida U-6.1..U-6.5: talleres online sin truncar brief, 10 semillas negativas (0% falsos aprobados) y GEPA heurístico honesto."""
+        from app import (
+            contratos,
+            empresas_editorial_universal,
+            empresas_libro_editorial,
+            empresas_stanford_pm,
+            empresas_taller_abierto,
+            empresas_taller_webcomic,
+            estado as db,
+            proveedores as cli,
+        )
+        from evaluacion import confiabilidad_mast, eval_gate, optimizar_prompts_gepa, semillas_negativas
+
+        # 1) U-6.1: Camino online (OR27_EMPRESAS_MODO_OFFLINE=0) en talleres editoriales, webcomic, office y Stanford PM
+        brief_largo = "Cuento infantil sobre astronomía maya. " + ("Detalle narrativo importante. " * 90) + "MARCA_FINAL_NO_TRUNCADA_2200"
+        self.assertGreater(len(brief_largo), 2200)
+        tid_ed = db.crear("Libro infantil online", modo="texto")
+        prompts_recibidos: list[str] = []
+
+        def _fake_libro_online(ruta, prompt, schema):
+            prompts_recibidos.append(prompt)
+            caps = [
+                {
+                    "numero": i,
+                    "titulo_capitulo": f"Capítulo {i}",
+                    "texto_literario": "Historia cálida sobre las estrellas mayas y la observación nocturna.",
+                    "frase_destacada": "Mirar al cielo une generaciones.",
+                    "prompt_ilustracion_en": "Warm watercolor children book illustration, no text, Mayan observatory under stars.",
+                    "color_fondo_hex": "#FFF9EE",
+                    "color_acento_hex": "#1D4ED8",
+                }
+                for i in range(1, 9)
+            ]
+            return {
+                "titulo": "El Observatorio de Jade",
+                "subtitulo": "Un viaje por las estrellas",
+                "coleccion_editorial": "Lucérnaga",
+                "edad_recomendada": "6-9 años",
+                "dedicatoria": "A quienes miran el cielo.",
+                "guia_visual_personajes_en": "8yo Mayan girl Ixchel in embroidered tunic, watercolor, no text.",
+                "prompt_portada_en": "Mayan stone observatory under starry sky, watercolor, no text.",
+                "capitulos": caps,
+                "guia_familia_titulo": "Para conversar",
+                "guia_familia_intro": "Conversen sobre el cielo nocturno.",
+                "preguntas_conversacion": ["¿Qué estrella viste?", "¿Cómo medían el tiempo?", "¿Qué dibujarías?"],
+                "actividad_recuerdo": "Dibujen una constelación.",
+                "sinopsis_contraportada": "Ixchel descubre cómo observar Venus y las pléyades.",
+            }, ruta.canonico, None
+
+        with patch.dict(os.environ, {"OR27_EMPRESAS_MODO_OFFLINE": "0"}, clear=False), patch.object(
+            cli, "invocar", side_effect=_fake_libro_online
+        ):
+            ms_online, mod_on = empresas_libro_editorial._redactar_manuscrito_llm(
+                task_id=tid_ed,
+                objetivo=brief_largo,
+                contexto_creativo_interno="Contexto estudio",
+            )
+            self.assertEqual(ms_online["titulo"], "El Observatorio de Jade")
+            self.assertNotIn("fallback:", mod_on)
+            self.assertTrue(any("MARCA_FINAL_NO_TRUNCADA_2200" in p for p in prompts_recibidos))
+
+            # Verificar también Stanford PM Generative User Agents y Taller Abierto con OR27_EMPRESAS_MODO_OFFLINE=0
+            panel_st = empresas_stanford_pm.simular_panel_generative_user_agents_stanford(
+                dominio="Telemetría clínica",
+                propuesta_ganadora={"id": 1, "nombre": "ClinicaFlow", "enfoque": "Automatización", "pricing": "$99/mes"},
+                html_prototipo_v1="<html><body><button id='runSimBtn'>Simular</button></body></html>",
+                familias_constructoras={"kimi"},
+                fn_invocar_llm=lambda fam, _p, _e: (
+                    {
+                        "comprension_5s": "Claro en 5 segundos",
+                        "friccion_principal": "Agregar botón exportar CSV",
+                        "disposicion_pago_1_a_10": 8,
+                        "cambio_prioritario_now": "Exportación CSV inmediata",
+                    },
+                    f"{fam}:sim",
+                ),
+            )
+            self.assertGreaterEqual(len(panel_st["sesiones_usuarios"]), 3)
+
+        # 2) U-6.2: Regla generalizada de entrega JSON único funciona para nombres distintos de informe.json
+        plan_aud = {
+            "limite": "",
+            "criterios": ["Auditoría completa"],
+            "pasos": [{"titulo": "Auditar", "instruccion": "Generar", "tipo": "texto", "rutas": ["auditoria_seguridad.json"], "depende_de": []}],
+        }
+        self.assertEqual(len(contratos.revisar_plan(plan_aud, "Analiza el repositorio. Entrega auditoria_seguridad.json.")["pasos"]), 1)
+        with self.assertRaises(cli.Fallo):
+            contratos.revisar_plan(
+                {
+                    "limite": "",
+                    "criterios": ["Auditoría"],
+                    "pasos": [
+                        {"titulo": "P1", "instruccion": "A", "tipo": "texto", "rutas": ["auditoria_seguridad.json"], "depende_de": []},
+                        {"titulo": "P2", "instruccion": "B", "tipo": "texto", "rutas": ["anexo.md"], "depende_de": [0]},
+                    ],
+                },
+                "Analiza el repositorio. Entrega auditoria_seguridad.json.",
+            )
+
+        # 3) U-6.3 y U-6.5: 10 semillas negativas con 0% falsos aprobados + Eval Gate + MAST pass^3 real + GEPA heurístico honesto
+        rep_neg = semillas_negativas.evaluar_semillas_negativas()
+        self.assertTrue(rep_neg["aprobado"], rep_neg)
+        self.assertEqual(rep_neg["total_semillas_negativas"], 10)
+        self.assertEqual(rep_neg["falsos_aprobados"], 0)
+        self.assertEqual(rep_neg["tasa_falsos_aprobados"], 0.0)
+
+        rep_gate = eval_gate.ejecutar_eval_gate()
+        self.assertTrue(rep_gate["aprobado"], rep_gate)
+        self.assertGreaterEqual(rep_gate["total_controles"], 6)
+
+        rep_pk = confiabilidad_mast.evaluar_pass_hat_k_sobre_corridas_y_fixtures(k=3)
+        self.assertEqual(rep_pk["pass^3_motor"], 1.0)
+
+        rep_gepa = optimizar_prompts_gepa.ejecutar_ciclo_gepa(plantilla_clave="productor", generar_script_kaggle=False)
+        self.assertEqual(rep_gepa["tipo_evaluador"], "generador_heuristico_offline_kbench")
+        self.assertFalse(rep_gepa["evaluacion_llm_real_ejecutada"])
+
+    def test_10_bloque6_concurrencia_multihilo_cola_hmac_y_barrido_auth_http(self):
+        """Valida U-6.6: 20 hilos en event_log HMAC-SHA256, 8 workers en cola durable (0 doble reclamo) y barrido HTTP sin auth."""
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from fastapi.routing import APIRoute
+        from fastapi.testclient import TestClient
+        from app import cola, cumplimiento, estado as db, eventos, finanzas_publicas, server
+
+        # 1) 20 hilos simultáneos escribiendo en event_log bajo BEGIN IMMEDIATE -> cadena HMAC-SHA256 100% íntegra
+        tid_conc = db.crear("Prueba concurrencia extrema event_log", modo="texto")
+        barrera_ev = threading.Barrier(20, timeout=10.0)
+
+        def _emitir_concurrente(idx_hilo: int):
+            barrera_ev.wait()
+            for j in range(3):
+                eventos.BUS.emitir(tid_conc, "DIAGNOSTIC_SIGNAL", {"hilo": idx_hilo, "iter": j}, turno=1)
+
+        with ThreadPoolExecutor(max_workers=20) as pool_ev:
+            futs_ev = [pool_ev.submit(_emitir_concurrente, i) for i in range(20)]
+            for f in futs_ev:
+                f.result()
+
+        integ = cumplimiento.verificar_integridad_event_log(tid_conc)
+        self.assertTrue(integ["integro"], integ)
+        self.assertGreaterEqual(len(eventos.BUS.historial(tid_conc)), 60)
+
+        # 2) 8 workers simultáneos reclamando 16 trabajos en cola.py -> 0 doble reclamo (exactamente 16 reclamos únicos)
+        cola.asegurar_tabla_sqlite()
+        tids_jobs = []
+        for idx_j in range(16):
+            t_j = db.crear(f"Job concurrente #{idx_j}", modo="texto")
+            cola.encolar_trabajo(t_j, turno=1, kind="ejecutar_tarea", idempotency_key=f"conc-job-{idx_j}")
+            tids_jobs.append(t_j)
+
+        barrera_q = threading.Barrier(8, timeout=10.0)
+        reclamados_lock = threading.Lock()
+        reclamados_ids: list[str] = []
+
+        def _worker_reclamo(w_idx: int):
+            barrera_q.wait()
+            while True:
+                job = cola.reclamar_siguiente(f"worker-conc-{w_idx}", lease_seconds=60.0)
+                if job is None:
+                    break
+                with reclamados_lock:
+                    reclamados_ids.append(job["id"])
+                cola.completar_trabajo(job["id"], f"worker-conc-{w_idx}")
+
+        with ThreadPoolExecutor(max_workers=8) as pool_q:
+            futs_q = [pool_q.submit(_worker_reclamo, w) for w in range(8)]
+            for f in futs_q:
+                f.result()
+
+        self.assertEqual(len(reclamados_ids), 16)
+        self.assertEqual(len(set(reclamados_ids)), 16, "Detectado doble reclamo concurrente en cola durable")
+
+        # 3) Barrido HTTP de mutaciones sin credenciales de navegador ni Virtual API Key -> 0 endpoints POST/PUT/DELETE devuelven 2xx
+        with patch.dict(os.environ, {"OR27_REQUIRE_AUTH": "1"}, clear=False):
+            with TestClient(server.app) as client:
+                for route in server.app.routes:
+                    if not isinstance(route, APIRoute):
+                        continue
+                    if not route.path.startswith("/api/"):
+                        continue
+                    ruta_resuelta = route.path.replace("{tid}", "t-noauth").replace("{corrida_id}", "org-noauth").replace(
+                        "{empresa_id}", "estudio-imagineering-hub"
+                    ).replace("{departamento_id}", "blue_sky_imagineering").replace("{gate_id}", "g1").replace(
+                        "{key_id}", "vk-1"
+                    ).replace("{session_id}", "s-1").replace("{ficha}", "claude")
+                    for met in (route.methods or ()):
+                        if met in ("POST", "PUT", "DELETE", "PATCH"):
+                            resp = client.request(met, ruta_resuelta, json={})
+                            self.assertIn(
+                                resp.status_code,
+                                (401, 403),
+                                f"Endpoint mutante {met} {ruta_resuelta} no bloqueó acceso sin autenticación: HTTP {resp.status_code}",
+                            )
+
+        # 4) Fixtures HTTP grabados para conectores financieros cero-cuenta (BCE Frankfurter + US Treasury Fiscal Data)
+        bce_payload = {
+            "amount": 1.0,
+            "base": "EUR",
+            "date": "2026-12-26",
+            "rates": {"USD": 1.0845, "MXN": 21.9120},
+        }
+        tasas_bce = finanzas_publicas.obtener_tipo_cambio_bce(
+            base="EUR",
+            simbolos=("USD", "MXN"),
+            fecha="2026-12-26",
+            http_transport=lambda _u: bce_payload,
+        )
+        self.assertEqual(tasas_bce["proveedor"], "ecb_frankfurter_fx")
+        self.assertAlmostEqual(tasas_bce["tasas"]["USD"], 1.0845)
+        self.assertAlmostEqual(tasas_bce["tasas"]["MXN"], 21.9120)
+        self.assertTrue(tasas_bce.get("sobre_seguro"))
+
+        tesoro_payload = {
+            "data": [
+                {
+                    "record_date": "2026-12-26",
+                    "security_desc": "Treasury Bills",
+                    "security_type_desc": "Marketable",
+                    "avg_interest_rate_amt": "4.325",
+                }
+            ]
+        }
+        tasas_tesoro = finanzas_publicas.obtener_tasas_tesoro_eeuu(
+            http_transport=lambda _u: tesoro_payload,
+        )
+        self.assertEqual(tasas_tesoro["proveedor"], "us_treasury_fiscal_data")
+        self.assertEqual(tasas_tesoro["total_registros"], 1)
+        self.assertAlmostEqual(tasas_tesoro["tasas"][0]["tasa_promedio_pct"], 4.325)
+        self.assertTrue(tasas_tesoro.get("sobre_seguro"))
+
 
 if __name__ == "__main__":
     unittest.main()

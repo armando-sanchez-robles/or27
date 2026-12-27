@@ -143,14 +143,14 @@ def proponer_candidatos_gepa(
     return candidatos
 
 
-def evaluar_y_filtrar_pareto(candidatos: list[dict[str, Any]]) -> dict[str, Any]:
-    """Filtra candidatos con `Eval Gate` obligatorio y calcula la frontera de Pareto (cobertura vs. tokens)."""
+def prefiltro_heuristico_gepa_offline(candidatos: list[dict[str, Any]]) -> dict[str, Any]:
+    """Pre-filtro heurístico offline (`$0`, sin inferencia LLM) con `Eval Gate` obligatorio y frontera de cobertura vs. tokens (U-6.5)."""
     evaluados: list[dict[str, Any]] = []
     for cand in candidatos:
         gate = eval_gate.ejecutar_eval_gate(registro_prompts_override=cand["registro_completo"])
         anti_inoc = alineacion_defensas.auditar_prompt_sin_inoculacion_competitiva(cand["resumen_canonico"])
         gate_ok = bool(gate["aprobado"] and anti_inoc["aprobado"])
-        # Score empírico determinista: base 80 + ganancia por patrones de fallo cubiertos - penalización leve de tokens
+        # Score heurístico offline (pre-filtro previo a evaluación real en Kaggle Benchmarks @kbench.task)
         ahorro_o_sobregasto = max(0, cand["tokens_estimados"] - candidatos[0]["tokens_estimados"])
         score_estimado = round(82.0 + 5.5 * cand["cobertura_patrones"] - 0.08 * ahorro_o_sobregasto, 2)
         item = {
@@ -162,6 +162,7 @@ def evaluar_y_filtrar_pareto(candidatos: list[dict[str, Any]]) -> dict[str, Any]
             "max_tokens_plantilla": cand["max_tokens_plantilla"],
             "eval_gate_aprobado": gate_ok,
             "score_calidad_estimado": score_estimado if gate_ok else 0.0,
+            "tipo_score": "heuristico_offline_pre_kbench",
             "sha256_resumen": hashlib.sha256(cand["resumen_canonico"].encode("utf-8")).hexdigest()[:16],
             "resumen_canonico": cand["resumen_canonico"],
         }
@@ -196,6 +197,9 @@ def evaluar_y_filtrar_pareto(candidatos: list[dict[str, Any]]) -> dict[str, Any]
     }
 
 
+evaluar_y_filtrar_pareto = prefiltro_heuristico_gepa_offline
+
+
 def ejecutar_ciclo_gepa(
     *,
     plantilla_clave: str = "productor",
@@ -203,7 +207,7 @@ def ejecutar_ciclo_gepa(
     generar_script_kaggle: bool = True,
     ruta_registro: Path | None = None,
 ) -> dict[str, Any]:
-    """Ejecuta un ciclo completo GEPA en modo dry-run auditable + script `@kbench.task` opcional para Kaggle."""
+    """Generador heurístico offline de candidatos de prompts + compilador `@kbench.task` para Kaggle Benchmarks (U-6.5)."""
     reg = prompts_registro.cargar_registro_prompts(ruta_registro)
     trazas_efectivas = trazas_fallo if trazas_fallo is not None else [
         {"caso": "A4", "motivo": "Omisión de normalización UTC y calendario ISO8601 en reservas"},
@@ -211,7 +215,7 @@ def ejecutar_ciclo_gepa(
         {"caso": "N5", "motivo": "Fallo en migración SQLite sobre filas legadas"},
     ]
     cands = proponer_candidatos_gepa(reg, plantilla_clave=plantilla_clave, trazas_fallo=trazas_efectivas)
-    pareto = evaluar_y_filtrar_pareto(cands)
+    pareto = prefiltro_heuristico_gepa_offline(cands)
 
     puente_kaggle = None
     if generar_script_kaggle and pareto["recomendado"] is not None:
@@ -243,6 +247,8 @@ def ejecutar_ciclo_gepa(
 
     return {
         "modo": "dry_run_seguro",
+        "tipo_evaluador": "generador_heuristico_offline_kbench",
+        "evaluacion_llm_real_ejecutada": False,
         "plantilla_evaluada": plantilla_clave,
         "version_actual": reg["plantillas"][plantilla_clave]["version"],
         "trazas_analizadas": len(trazas_efectivas),

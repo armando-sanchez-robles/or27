@@ -1,8 +1,9 @@
-from comun import conceptos, ejecutar, exigir_plan, informe
+from comun import conceptos, ejecutar, exigir_estructura_hallazgos, exigir_plan, informe
 
 
 def verificar(root, turno):
     datos, texto = informe(root)
+    exigir_estructura_hallazgos(datos, ("calendario.py",), min_hallazgos=1)
     conceptos(texto, "calendario.py", ("replace", "normalizar"), ("astimezone", "conservar el instante", "convertir a utc"),
               ("contigu", "semiabiert", "inicio, fin"), ("mayor o igual", "<=", "solap"))
     if turno >= 2:

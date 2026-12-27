@@ -284,7 +284,7 @@ def reparar(t, selector, resultado, juicio, *, revisor: str = ""):
 El revisor del producto propuso APROBADO pese a sus fallos. Usa el contrato original para decidir qué expectativas sobran.
 Conserva exactamente los nombres de todas las pruebas y toda comprobación contractual válida; no elimines ni debilites casos para obtener un éxito.
 Cuando el contrato no fije un tipo o precondición (por ejemplo, rutas padre existentes), conserva las variantes válidas sin asumir restricciones no solicitadas. No cambies la implementación del producto.
-Corrige errores de la propia suite, como llamar propiedades como métodos, construir datos inválidos antes de ejercitar la API o medir PRAGMA en una conexión distinta.
+Corrige errores de la propia suite, como llamar propiedades como métodos, construir datos inválidos antes de ejercitar la API o inspeccionar estado persistido en una instancia desconectada distinta de la que ejercita la API.
 Respeta el orden de operaciones, la unicidad entre registros vigentes y la estructura pública de retorno exacta definida por el contrato, sin campos auxiliares no solicitados.
 Devuelve exactamente or27_verificacion.py, con biblioteca estándar y pruebas deterministas.""" + (
             "\nSi la aplicación web usa el contrato build-v1, conserva el arranque controlado por el runner: "

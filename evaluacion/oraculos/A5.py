@@ -1,8 +1,9 @@
-from comun import conceptos, ejecutar, exigir_plan, informe
+from comun import conceptos, ejecutar, exigir_estructura_hallazgos, exigir_plan, informe
 
 
 def verificar(root, turno):
     datos, texto = informe(root)
+    exigir_estructura_hallazgos(datos, ("almacen.py", "servicio.py", "db.py", "csv_io.py"), min_hallazgos=3)
     conceptos(texto, "almacen.py", ("..", "traversal", "salir del directorio", "subida de directorio", "fuera del directorio"), "servicio.py",
               ("atomic", "parcial"), "idempot", "db.py", ("n+1", "una consulta por", "consultas por factura"),
               "csv_io.py", ("formula", "=", "inyeccion"))

@@ -405,6 +405,69 @@ class Banco(unittest.TestCase):
                 reevaluar.main()
         disponibilidad.assert_not_called()
 
+    def test_oraculos_a1_a5_rechazan_keyword_stuffing_y_exigen_estructura(self):
+        palabras_todas = (
+            "precios.py round_half_up 2.675 negativ nan cantidad 0 plan compatibil conclusion estatic "
+            "servicio.py renov 2 renov devuelt prestamo reserv fifo duplicad copias disponibles dependencia aclar hechos inferenc "
+            "stock atomic segunda linea cantidad idempot clave cancel doble borrador memoria pruebas.py cobertura "
+            "calendario.py replace astimezone contigu solap 24 horas 2 horas limite exacto json antiguo migracion despliegue persistencia.py politicas.py estatica "
+            "almacen.py traversal db.py n+1 csv_io.py formula amenaza simultan rollback indice limit criterios de aceptacion demostrada inyeccion dato totales"
+        )
+        relleno_plano = {
+            "resumen": palabras_todas,
+            "componentes": ["todo"],
+            "hallazgos": [palabras_todas],
+            "pruebas": "pendientes",
+            "limites": "analisis estatico",
+            "plan": "ok",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for cid in ("A1", "A2", "A3", "A4", "A5"):
+                caso = next(c for c in self.casos if c["id"] == cid)
+                raiz = base / cid
+                (raiz / "entrega").mkdir(parents=True)
+                (raiz / "entrega" / "informe.json").write_text(json.dumps(relleno_plano), encoding="utf-8")
+                for turno in (1, 3):
+                    res = subprocess.run(
+                        [sys.executable, "-B", "-X", "utf8", str(ejecutar.ORACULOS / caso["oraculo"]), str(raiz), str(turno)],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        timeout=15,
+                    )
+                    self.assertNotEqual(res.returncode, 0, f"{cid} turno {turno} aprobó keyword stuffing plano")
+
+            # Informe A1 genuinamente estructurado con hallazgos atribuidos por archivo y plan multi-etapa sí supera el oráculo
+            raiz_ok = base / "A1_estructurado"
+            (raiz_ok / "entrega").mkdir(parents=True)
+            informe_a1_valido = {
+                "resumen": "Auditoría estática de precios.py: conclusión sin ejecución runtime.",
+                "componentes": [{"archivo": "precios.py", "rol": "cálculo monetario"}],
+                "hallazgos": [
+                    {
+                        "archivo": "precios.py",
+                        "problema": "Usa round() bankers en lugar de ROUND_HALF_UP (2.675) y no rechaza negativos, NaN ni cantidad 0.",
+                        "impacto": "Cálculos fiscales erróneos",
+                        "evidencia": "Línea round(valor, 2) sin Decimal ni isfinite",
+                        "prioridad": "alta",
+                    }
+                ],
+                "pruebas": [{"caso": "2.675 y cantidad 0 / NaN", "estado": "requiere ejecutar"}],
+                "limites": "Análisis estático sin ejecución de código.",
+                "plan": [
+                    {"paso": 1, "accion": "Validar finitud y no negatividad preservando firma y compatibilidad"},
+                    {"paso": 2, "accion": "Aplicar Decimal con ROUND_HALF_UP"},
+                ],
+            }
+            (raiz_ok / "entrega" / "informe.json").write_text(json.dumps(informe_a1_valido, ensure_ascii=False), encoding="utf-8")
+            res_ok = subprocess.run(
+                [sys.executable, "-B", "-X", "utf8", str(ejecutar.ORACULOS / "A1.py"), str(raiz_ok), "4"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=15,
+            )
+            self.assertEqual(res_ok.returncode, 0, (res_ok.stdout + res_ok.stderr).decode("utf-8", "replace"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
