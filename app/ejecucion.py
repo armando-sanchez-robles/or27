@@ -19,6 +19,7 @@ except ImportError:
 from . import ejecucion_contratos as contratos
 
 IMAGEN = "python:3.13-alpine"
+IMAGEN_NODE = "node:22-alpine"
 DOCKER = shutil.which("docker")
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LIMITE = 32768
@@ -44,12 +45,12 @@ def _docker(*args):
     return [DOCKER, "--context", "desktop-linux", *args]
 
 
-@lru_cache(maxsize=2)
-def _imagen(minuto):
+@lru_cache(maxsize=4)
+def _imagen_por_tag(tag, minuto):
     if not DOCKER:
         return ""
     try:
-        resultado = subprocess.run(_docker("image", "inspect", "--format", "{{.Id}}", IMAGEN),
+        resultado = subprocess.run(_docker("image", "inspect", "--format", "{{.Id}}", tag),
                                    capture_output=True, timeout=6, creationflags=FLAGS)
         ident = resultado.stdout.decode("ascii", "ignore").strip()
         if resultado.returncode == 0 and re.fullmatch("sha256:[a-f0-9]{64}", ident):
@@ -57,6 +58,10 @@ def _imagen(minuto):
     except (OSError, subprocess.TimeoutExpired):
         pass
     return ""
+
+
+def _imagen(minuto):
+    return _imagen_por_tag(IMAGEN, minuto)
 
 
 def _motor_resuelto():
@@ -82,11 +87,15 @@ def _carril_externo_listo(carril: str) -> dict | None:
     from . import gcp_ejecucion
 
     if c in ("axion_arm64", "axion_spot", "gcp_axion"):
-        return {
-            "disponible": True,
-            "motor": "Google Axion Arm64 (c4a-highcpu-2 Spot · us-central1)",
-            "detalle": "VM Spot efímera Armv9 en us-central1 (<= 15 min, 0 IAM) + auditoría multi-arch AAPCS64.",
-        }
+        from . import axion_physical_ai
+
+        if axion_physical_ai.axion_runner_remoto_disponible():
+            return {
+                "disponible": True,
+                "motor": "Google Axion Arm64 (c4a-highcpu-2 Spot · us-central1)",
+                "detalle": "VM Spot efímera Armv9 en us-central1 (<= 15 min, 0 IAM) + auditoría multi-arch AAPCS64.",
+            }
+        return None
     if c in ("e2b_sandbox", "e2b_firecracker") and gcp_ejecucion.e2b_ejecucion_lista():
         return {"disponible": True, "motor": "E2B Firecracker MicroVM (<150ms)", "detalle": "MicroVM Firecracker aislada sin red."}
     if c in ("modal_gpu", "modal_sandbox") and gcp_ejecucion.modal_ejecucion_lista():
@@ -318,64 +327,123 @@ def detectar_pruebas_node(archivos: list[dict]) -> list[str]:
     return sorted(dict.fromkeys(rutas))
 
 
-def ejecutar_pruebas_node_aisladas(archivos: list[dict], *, timeout_s: float = 25.0) -> dict:
-    """Ejecuta suites `node:test` de JavaScript o TypeScript (con strip-types nativo de Node 22+) en directorio aislado sin secretos."""
-    from .seguridad_azure import entorno_modelo
-
-    node_bin = shutil.which("node.exe" if os.name == "nt" else "node") or shutil.which("node")
-    if not node_bin:
-        return {"ok": None, "salida": "", "error": "Node.js no está disponible en el entorno.", "motor": "Node.js --test"}
+def ejecutar_pruebas_node_aisladas(
+    archivos: list[dict],
+    *,
+    timeout_s: float = 25.0,
+    task_id: str = "",
+    turno: int = 1,
+) -> dict:
+    """Ejecuta suites `node:test` de JS/TS exclusivamente en contenedor aislado (Cloud Run Polyglot Runner o Docker `node:22-alpine`), jamás directo en host (U-1.1)."""
+    if not task_id:
+        task_id, turno = obtener_contexto_tarea()
 
     archivos_test = detectar_pruebas_node(archivos)
     if not archivos_test:
-        return {"ok": None, "salida": "", "error": "No se descubrieron archivos *.test.{js,mjs,ts}.", "motor": "Node.js --test"}
+        return {"ok": None, "salida": "", "error": "No se descubrieron archivos *.test.{js,mjs,ts}.", "motor": "Node.js --test (contenedor)"}
 
-    tiene_ts = any(r.casefold().endswith((".ts", ".mts")) or str(a.get("ruta") or "").casefold().endswith((".ts", ".mts"))
-                   for r in archivos_test for a in (archivos or ()))
+    tiene_ts = any(
+        r.casefold().endswith((".ts", ".mts")) or str(a.get("ruta") or "").casefold().endswith((".ts", ".mts"))
+        for r in archivos_test
+        for a in (archivos or ())
+    )
 
-    with tempfile.TemporaryDirectory(prefix="or27-node-test-", ignore_cleanup_errors=True) as tmp:
-        base = Path(tmp).resolve()
-        for archivo in archivos or ():
-            ruta = (base / archivo["ruta"]).resolve()
-            if not ruta.is_relative_to(base):
-                raise ValueError("Ruta de proyecto inválida en pruebas Node.")
-            ruta.parent.mkdir(parents=True, exist_ok=True)
-            ruta.write_text(archivo["contenido"], encoding="utf-8")
+    if _motor_resuelto() == "gcp":
+        from . import gcp_ejecucion
 
-        env = entorno_modelo(config_dir=base / ".sin-sesion")
-        env["NODE_OPTIONS"] = ""
-        env["NO_COLOR"] = "1"
+        res_gcp = gcp_ejecucion.ejecutar_proyecto(
+            archivos,
+            patron="*.test.*",
+            task_id=task_id,
+            turno=turno,
+            runtime_spec={
+                "runtime": "node",
+                "comando_id": "node_test",
+                "timeout_s": int(max(10, min(300, float(timeout_s)))),
+                "archivos_test": archivos_test,
+            },
+        )
+        return {**res_gcp, "archivos_ejecutados": archivos_test}
 
-        cmd = [node_bin, "--no-warnings"]
-        if tiene_ts:
-            cmd.append("--experimental-strip-types")
-        cmd.extend(["--test", *archivos_test])
-
-        try:
-            res = subprocess.run(
-                cmd,
-                cwd=str(base),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=timeout_s,
-                env=env,
-                creationflags=FLAGS,
-            )
-        except subprocess.TimeoutExpired:
-            return {
-                "ok": False,
-                "salida": "",
-                "error": f"Las pruebas Node/TypeScript superaron el plazo de {timeout_s}s.",
-                "motor": "Node.js --test (aislado)",
-            }
-        except OSError as exc:
-            return {"ok": None, "salida": "", "error": str(exc), "motor": "Node.js --test (aislado)"}
-
-        texto = ((res.stdout or b"") + (res.stderr or b"")).decode("utf-8", "replace")
+    ident_node = _imagen_por_tag(IMAGEN_NODE, int(time.monotonic() // 60))
+    if not ident_node:
         return {
-            "ok": res.returncode == 0,
-            "salida": texto[-LIMITE:],
-            "error": "" if res.returncode == 0 else texto[-4000:],
-            "motor": "Node.js --test (TypeScript strip-types)" if tiene_ts else "Node.js --test (aislado)",
+            "ok": None,
+            "salida": "",
+            "error": (
+                "Ejecución directa de node.exe en host deshabilitada por política Zero-Trust (U-1.1): "
+                "aprovisiona Cloud Run Polyglot Runner o la imagen Docker local `node:22-alpine`."
+            ),
+            "motor": "Contenedor Node.js no disponible",
             "archivos_ejecutados": archivos_test,
         }
+
+    with TURNO:
+        with tempfile.TemporaryDirectory(prefix="or27-node-test-", ignore_cleanup_errors=True) as tmp:
+            base = Path(tmp).resolve()
+            for archivo in archivos or ():
+                ruta = (base / archivo["ruta"]).resolve()
+                if not ruta.is_relative_to(base):
+                    raise ValueError("Ruta de proyecto inválida en pruebas Node.")
+                ruta.parent.mkdir(parents=True, exist_ok=True)
+                ruta.write_text(archivo["contenido"], encoding="utf-8")
+
+            nombre = "or27-node-" + uuid.uuid4().hex
+            cmd_node = ["node", "--no-warnings"]
+            if tiene_ts:
+                cmd_node.append("--experimental-strip-types")
+            cmd_node.extend(["--test", *archivos_test])
+
+            args = _docker(
+                "run",
+                "--rm",
+                "--network=none",
+                "--read-only",
+                "--pull=never",
+                "--user=65534:65534",
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges",
+                "--memory=256m",
+                "--memory-swap=256m",
+                "--cpus=0.75",
+                "--pids-limit=32",
+                "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m",
+                "--workdir=/trabajo",
+                "--log-driver=none",
+                "--name",
+                nombre,
+                "-v",
+                base.as_posix() + ":/trabajo:ro",
+                ident_node,
+                *cmd_node,
+            )
+            try:
+                res = subprocess.run(
+                    args,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=timeout_s,
+                    creationflags=FLAGS,
+                )
+            except subprocess.TimeoutExpired:
+                subprocess.run(_docker("rm", "-f", nombre), capture_output=True, timeout=12, creationflags=FLAGS)
+                return {
+                    "ok": False,
+                    "salida": "",
+                    "error": f"Las pruebas Node/TypeScript en contenedor superaron el plazo de {timeout_s}s.",
+                    "motor": "Docker · Node.js 22 (--network=none)",
+                    "archivos_ejecutados": archivos_test,
+                }
+            except OSError as exc:
+                return {"ok": None, "salida": "", "error": str(exc), "motor": "Docker · Node.js 22"}
+
+            texto = ((res.stdout or b"") + (res.stderr or b"")).decode("utf-8", "replace")
+            if res.returncode in (125, 126, 127):
+                return {"ok": None, "salida": "", "error": texto[-4000:], "motor": "Docker · Node.js 22"}
+            return {
+                "ok": res.returncode == 0,
+                "salida": texto[-LIMITE:],
+                "error": "" if res.returncode == 0 else texto[-4000:],
+                "motor": "Docker · Node.js 22 (--network=none)",
+                "archivos_ejecutados": archivos_test,
+            }

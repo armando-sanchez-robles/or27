@@ -12,6 +12,8 @@ import urllib.parse
 import urllib.request
 
 PUERTO_OR27_LOCAL = 8765
+PUERTO_PREVIEW_OR27_LOCAL = 8766
+PUERTOS_PREVIEW_PERMITIDOS = frozenset({PUERTO_OR27_LOCAL, PUERTO_PREVIEW_OR27_LOCAL})
 _HOSTS_LOOPBACK = frozenset({"127.0.0.1", "localhost"})
 _RUTA_PREVIEW_RE = re.compile(r"^/preview/[A-Za-z0-9_.-]{1,90}(?:/.*)?$")
 
@@ -20,8 +22,28 @@ class ErrorSeguridadPreviewUI(PermissionError):
     """Intento de navegación fuera del sandbox `/preview/{id}/` bloqueado por anti-SSRF."""
 
 
+def _decodificar_ruta_preview_estricta(ruta_cruda: str) -> str:
+    """Decodifica iterativamente percent-encoding y rechaza `%` residuales, `\\`, NUL o `..`."""
+    if not ruta_cruda or "\\" in ruta_cruda or "\x00" in ruta_cruda:
+        raise ErrorSeguridadPreviewUI(f"Caracteres prohibidos en ruta de preview G2-UI: {ruta_cruda!r}")
+    actual = ruta_cruda
+    for _ in range(4):
+        nuevo = urllib.parse.unquote(actual)
+        if "\\" in nuevo or "\x00" in nuevo:
+            raise ErrorSeguridadPreviewUI(f"Secuencia codificada inválida en ruta de preview G2-UI: {ruta_cruda!r}")
+        if nuevo == actual:
+            break
+        actual = nuevo
+    if "%" in actual:
+        raise ErrorSeguridadPreviewUI(f"Codificación porcentual múltiple/residual bloqueada en G2-UI: {ruta_cruda!r}")
+    segmentos = actual.split("/")
+    if any(seg in ("..", ".") for seg in segmentos):
+        raise ErrorSeguridadPreviewUI(f"Path traversal bloqueado en G2-UI: {ruta_cruda!r}")
+    return actual
+
+
 def validar_url_preview_segura(url: str, *, allow_ephemeral_loopback_port: bool = False) -> str:
-    """Lista blanca anti-SSRF estricta: solo permite `http://127.0.0.1:8765/preview/{id}/...`."""
+    """Lista blanca anti-SSRF estricta: solo permite `http://127.0.0.1:{8766|8765}/preview/{id}/...`."""
     limpia = (url or "").strip()
     parsed = urllib.parse.urlsplit(limpia)
     if parsed.scheme != "http":
@@ -32,12 +54,30 @@ def validar_url_preview_segura(url: str, *, allow_ephemeral_loopback_port: bool 
     if host not in _HOSTS_LOOPBACK:
         raise ErrorSeguridadPreviewUI(f"Host externo bloqueado por anti-SSRF en G2-UI: {host!r}")
     puerto = parsed.port or 80
-    if not allow_ephemeral_loopback_port and puerto != PUERTO_OR27_LOCAL:
-        raise ErrorSeguridadPreviewUI(f"Puerto {puerto} bloqueado en G2-UI; solo se permite {PUERTO_OR27_LOCAL}.")
-    ruta_norm = urllib.parse.unquote(parsed.path or "")
+    if not allow_ephemeral_loopback_port and puerto not in PUERTOS_PREVIEW_PERMITIDOS:
+        raise ErrorSeguridadPreviewUI(
+            f"Puerto {puerto} bloqueado en G2-UI; solo se permiten {sorted(PUERTOS_PREVIEW_PERMITIDOS)}."
+        )
+    ruta_norm = _decodificar_ruta_preview_estricta(parsed.path or "")
     if ".." in ruta_norm or not _RUTA_PREVIEW_RE.fullmatch(ruta_norm):
         raise ErrorSeguridadPreviewUI(f"Ruta fuera del túnel /preview/{{id}}/ bloqueada en G2-UI: {parsed.path!r}")
     return limpia
+
+
+class _RedireccionSeguraPreviewUI(urllib.request.HTTPRedirectHandler):
+    """Revalida cada salto HTTP 301/302/303/307/308 contra `validar_url_preview_segura` antes de seguirlo."""
+
+    def __init__(self, *, allow_ephemeral_loopback_port: bool = False):
+        super().__init__()
+        self.allow_ephemeral_loopback_port = allow_ephemeral_loopback_port
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        destino_abs = urllib.parse.urljoin(req.full_url, newurl or "")
+        validar_url_preview_segura(
+            destino_abs,
+            allow_ephemeral_loopback_port=self.allow_ephemeral_loopback_port,
+        )
+        return super().redirect_request(req, fp, code, msg, headers, destino_abs)
 
 
 class _InspectorDOMAccesibilidad(HTMLParser):
@@ -196,7 +236,10 @@ def ejecutar_navegador_headless_g2_ui(
     webgl_ok = True
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(
+            headless=True,
+            args=["--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost"],
+        )
         try:
             context = browser.new_context(viewport={"width": 1280, "height": 760}, device_scale_factor=1)
             page = context.new_page()
@@ -290,12 +333,17 @@ def verificar_preview_ui(
         if exigir_webgl_3d and res_b.get("webgl_vivo") is False:
             errores.append("El lienzo <canvas> 3D en navegador headless reportó dimensiones 0x0 o contexto inactivo.")
     else:
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            _RedireccionSeguraPreviewUI(allow_ephemeral_loopback_port=allow_ephemeral_loopback_port),
+        )
         req = urllib.request.Request(url_segura, method="GET", headers={"Accept": "text/html,application/json"})
         try:
             with opener.open(req, timeout=10) as resp:
                 status_http = int(resp.status)
                 html_cuerpo = resp.read(2 * 1024 * 1024).decode("utf-8", "replace")
+        except ErrorSeguridadPreviewUI:
+            raise
         except urllib.error.HTTPError as exc:
             status_http = int(exc.code)
             html_cuerpo = exc.read(65536).decode("utf-8", "replace") if exc.fp else ""

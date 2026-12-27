@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+import contextvars
 import copy
 import hashlib
 import hmac
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import threading
 from typing import Literal
 import unicodedata
@@ -19,6 +21,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+import uvicorn
 
 from . import (
     artefactos,
@@ -62,6 +65,7 @@ from . import (
     observabilidad,
     osv_sca,
     perfiles_mcp,
+    proveedores,
     resiliencia,
     seguridad_llm,
     tavily_integracion,
@@ -80,7 +84,9 @@ from .proveedores import CATALOGO, RUTAS, Fallo
 lock = threading.Lock()
 CSRF_COOKIE = "or27_csrf"
 CSRF_HEADER = "x-or27-token"
+ADMIN_HEADER = "x-or27-admin-token"
 _SESSION_CSRF = secrets.token_urlsafe(32)
+_REQUEST_VK_CTX: contextvars.ContextVar[dict | None] = contextvars.ContextVar("_REQUEST_VK_CTX", default=None)
 
 
 def token_csrf_actual() -> str:
@@ -90,16 +96,50 @@ def token_csrf_actual() -> str:
     return _SESSION_CSRF
 
 
+def _token_valido(recibido: str | None) -> bool:
+    return bool(recibido) and hmac.compare_digest(str(recibido), token_csrf_actual())
+
+
+def _token_admin_valido(request: Request) -> bool:
+    esperado = (os.getenv("OR27_ADMIN_TOKEN") or "").strip()
+    if not esperado:
+        return False
+    directo = (request.headers.get(ADMIN_HEADER) or "").strip()
+    if directo and hmac.compare_digest(directo, esperado):
+        return True
+    auth = (request.headers.get("authorization") or "").strip()
+    if auth.lower().startswith("bearer "):
+        cand = auth[7:].strip()
+        if cand and not cand.startswith(gobierno_claves.PREFIJO_VIRTUAL_KEY):
+            return hmac.compare_digest(cand, esperado)
+    return False
+
+
 def _es_contexto_navegador(request: Request) -> bool:
-    if gobierno_claves.extraer_clave_virtual_headers(request.headers):
+    if getattr(request.state, "virtual_key", None) is not None or getattr(request.state, "admin_token_ok", False):
         return False
     if (os.getenv("OR27_REQUIRE_CSRF") or "") == "1":
         return True
     return any(h in request.headers for h in ("sec-fetch-site", "origin", "cookie")) or ("token" in request.query_params)
 
 
-def _token_valido(recibido: str | None) -> bool:
-    return bool(recibido) and hmac.compare_digest(str(recibido), token_csrf_actual())
+def _exigir_admin_local(request: Request | None = None) -> None:
+    """Bloquea que una Virtual API Key de tenant acceda a operaciones administrativas o resuelva gates HITL/CEO (U-1.8)."""
+    vk = getattr(request.state, "virtual_key", None) if request is not None else _REQUEST_VK_CTX.get()
+    if vk is not None and vk.get("rol", "tenant") != "admin":
+        raise HTTPException(
+            403,
+            "Operación reservada al operador administrador local: las Virtual API Keys de tenant no tienen rol admin.",
+        )
+
+
+def _exigir_acceso_tenant_objeto(flujo_o_meta: dict | None, vk: dict | None = None) -> None:
+    vk_ef = vk if vk is not None else _REQUEST_VK_CTX.get()
+    if vk_ef is None or vk_ef.get("rol") == "admin":
+        return
+    tenant_obj = str((flujo_o_meta or {}).get("tenant_id") or "")
+    if tenant_obj != str(vk_ef.get("tenant_id") or ""):
+        raise HTTPException(403, "Acceso multi-tenant denegado: el recurso pertenece a otro tenant (IDOR bloqueado).")
 
 
 def _inicializar_almacenes_startup() -> None:
@@ -111,6 +151,115 @@ def _inicializar_almacenes_startup() -> None:
     empresas_gemelas.asegurar_tablas_empresas()
 
 
+preview_app = FastAPI(title="OR27 Preview Sandbox Origin", version="7.0")
+preview_app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+
+_ORIGENES_PREVIEW_PERMITIDOS = frozenset({
+    "null",
+    "http://127.0.0.1:8765",
+    "http://localhost:8765",
+    "http://127.0.0.1:8766",
+    "http://localhost:8766",
+    "http://testserver",
+})
+
+
+@preview_app.middleware("http")
+async def middleware_preview_aislado(request: Request, call_next):
+    origin = (request.headers.get("origin") or "").strip().casefold()
+    puerto_p = gcp_preview.puerto_preview_local()
+    permitidos_din = _ORIGENES_PREVIEW_PERMITIDOS | {f"http://127.0.0.1:{puerto_p}", f"http://localhost:{puerto_p}"}
+    if origin and origin not in permitidos_din:
+        return JSONResponse({"detail": "Origen externo no autorizado para el sandbox preview local."}, status_code=403)
+    sec_site = (request.headers.get("sec-fetch-site") or "").strip().casefold()
+    if sec_site == "cross-site" and origin not in ("null", ""):
+        return JSONResponse({"detail": "Petición cross-site externa bloqueada en origen de preview."}, status_code=403)
+    if request.method == "OPTIONS":
+        return Response(
+            status_code=204,
+            headers={
+                "Access-Control-Allow-Origin": "null" if origin == "null" else (origin or "*"),
+                "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD",
+                "Access-Control-Allow-Headers": "Content-Type, Authorization, Accept, X-Requested-With",
+                "Content-Security-Policy": gcp_preview.CSP_SANDBOX_PREVIEW,
+            },
+        )
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = gcp_preview.CSP_SANDBOX_PREVIEW
+    response.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
+    if origin in permitidos_din:
+        response.headers["Access-Control-Allow-Origin"] = origin
+    return response
+
+
+@preview_app.get("/preview/{tid}")
+def preview_origin_redirigir_raiz(tid: str):
+    try:
+        db.obtener(tid)
+    except KeyError:
+        raise HTTPException(404, "No se encontró la tarea.")
+    return RedirectResponse(
+        url=f"/preview/{tid}/",
+        status_code=307,
+        headers={"Content-Security-Policy": gcp_preview.CSP_SANDBOX_PREVIEW},
+    )
+
+
+@preview_app.api_route("/preview/{tid}/", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"])
+@preview_app.api_route("/preview/{tid}/{subpath:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"])
+async def preview_origin_proxy_cloud_run(request: Request, tid: str, subpath: str = ""):
+    try:
+        t = db.obtener(tid)
+    except KeyError:
+        raise HTTPException(404, "No se encontró la tarea.")
+    prev = ((t.get("flujo") or {}).get("preview")) or {}
+    if prev.get("estado") != "activo" or not prev.get("service_uri"):
+        raise HTTPException(
+            409,
+            "El sandbox interactivo de esta tarea no está activo. Despliégalo desde el panel de OR27.",
+        )
+    cuerpo = await request.body()
+    try:
+        status, hdrs, resp_body = await asyncio.to_thread(
+            gcp_preview.proxificar_peticion_preview,
+            prev["service_uri"],
+            request.method,
+            subpath,
+            request.url.query,
+            dict(request.headers),
+            cuerpo,
+            tid,
+        )
+    except gcp_preview.ErrorPreviewGCP as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return Response(content=resp_body, status_code=status, headers=hdrs)
+
+
+async def _iniciar_listener_preview_secundario() -> tuple[uvicorn.Server | None, asyncio.Task | None, socket.socket | None]:
+    if (os.getenv("OR27_DISABLE_PREVIEW_LISTENER") or "").strip() == "1":
+        return None, None, None
+    puerto = gcp_preview.puerto_preview_local()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", puerto))
+        sock.setblocking(False)
+    except OSError:
+        try:
+            sock.close()
+        except OSError:
+            pass
+        return None, None, None
+    cfg = uvicorn.Config(preview_app, host="127.0.0.1", port=puerto, log_level="error", access_log=False)
+    srv = uvicorn.Server(cfg)
+    srv.install_signal_handlers = lambda: None
+    tarea_srv = asyncio.create_task(srv.serve(sockets=[sock]))
+    return srv, tarea_srv, sock
+
+
 @asynccontextmanager
 async def lifespan(app):
     await asyncio.to_thread(_inicializar_almacenes_startup)
@@ -118,39 +267,93 @@ async def lifespan(app):
     despachador = cola.DespachadorDurable(ejecutar, workers=num_workers)
     despachador.iniciar()
     await asyncio.to_thread(empresas_gemelas.reconciliar_corridas_huerfanas)
+    srv_prev, task_prev, sock_prev = await _iniciar_listener_preview_secundario()
     try:
         app.state.despachador = despachador
         app.state.csrf_token = token_csrf_actual()
+        app.state.preview_port = gcp_preview.puerto_preview_local()
         yield
     finally:
+        if srv_prev is not None:
+            srv_prev.should_exit = True
+        if task_prev is not None:
+            try:
+                await asyncio.wait_for(task_prev, timeout=2.0)
+            except (asyncio.TimeoutError, Exception):
+                task_prev.cancel()
+        if sock_prev is not None:
+            try:
+                sock_prev.close()
+            except OSError:
+                pass
         despachador.detener()
 
 
-app = FastAPI(title="OR27", version="4.1", lifespan=lifespan)
+app = FastAPI(title="OR27", version="7.0.0", lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 
 
 @app.middleware("http")
 async def local(request: Request, call_next):
+    request.state.virtual_key = None
+    request.state.admin_token_ok = _token_admin_valido(request)
+
     sec_site = (request.headers.get("sec-fetch-site") or "").strip().casefold()
     if sec_site and sec_site not in ("same-origin", "none"):
         return JSONResponse({"detail": "Petición cross-site bloqueada por seguridad local de OR27."}, status_code=403)
 
     ruta_req = request.url.path
     es_preview = ruta_req == "/preview" or ruta_req.startswith("/preview/")
+    origin = (request.headers.get("origin") or "").strip()
+    sec_dest = (request.headers.get("sec-fetch-dest") or "").strip().casefold()
+
     if ruta_req.startswith("/api/"):
+        if origin.casefold() == "null" or (origin and origin.rstrip("/") != str(request.base_url).rstrip("/")):
+            return JSONResponse(
+                {"detail": "Origen no autorizado para invocar la API de control de OR27."},
+                status_code=403,
+            )
+        if sec_dest in ("iframe", "frame", "embed", "object"):
+            return JSONResponse(
+                {"detail": "Los iframes no tienen permitido consumir endpoints de la API de OR27."},
+                status_code=403,
+            )
         referer = request.headers.get("referer") or ""
         if referer:
-            ruta_ref = urllib.parse.urlsplit(referer).path or ""
-            if ruta_ref == "/preview" or ruta_ref.startswith("/preview/"):
+            parsed_ref = urllib.parse.urlsplit(referer)
+            ruta_ref = parsed_ref.path or ""
+            if ruta_ref == "/preview" or ruta_ref.startswith("/preview/") or parsed_ref.port == gcp_preview.puerto_preview_local():
                 return JSONResponse(
                     {"detail": "Las aplicaciones del sandbox no pueden invocar la API interna de OR27."},
                     status_code=403,
                 )
 
+    # U-1.8: Autenticar criptográficamente cualquier Virtual API Key ANTES de eximir CSRF o entrar al endpoint
+    raw_vk = gobierno_claves.extraer_clave_virtual_headers(request.headers)
+    auth_hdr = (request.headers.get("authorization") or "").strip()
+    if raw_vk:
+        origen_ip = request.client.host if request.client else "api"
+        try:
+            request.state.virtual_key = gobierno_claves.autenticar_clave_virtual(
+                raw_vk,
+                recurso=ruta_req,
+                origen=origen_ip,
+            )
+        except gobierno_claves.ErrorGobiernoClave as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=exc.codigo_http)
+    elif auth_hdr and not request.state.admin_token_ok and ruta_req.startswith("/api/"):
+        return JSONResponse({"detail": "Credencial Authorization inválida o no reconocida."}, status_code=401)
+
+    if (os.getenv("OR27_REQUIRE_AUTH") or "").strip() == "1" and ruta_req.startswith("/api/"):
+        tiene_csrf = _token_valido(request.headers.get(CSRF_HEADER) or request.cookies.get(CSRF_COOKIE))
+        if request.state.virtual_key is None and not request.state.admin_token_ok and not tiene_csrf:
+            return JSONResponse(
+                {"detail": "Autenticación requerida por OR27_REQUIRE_AUTH=1 (Virtual API Key, Admin Token o sesión CSRF)."},
+                status_code=401,
+            )
+
     es_mutacion = request.method in ("POST", "PUT", "DELETE", "PATCH")
     es_stream = ruta_req.endswith("/stream")
-    origin = request.headers.get("origin")
     if es_mutacion and origin and origin != str(request.base_url).rstrip("/"):
         return JSONResponse({"detail": "Usa la página local de OR27."}, status_code=403)
 
@@ -173,13 +376,18 @@ async def local(request: Request, call_next):
         if not _token_valido(tok):
             return JSONResponse({"detail": "Stream SSE requiere sesión local autenticada (CSRF)."}, status_code=403)
 
-    response = await call_next(request)
+    tok_ctx = _REQUEST_VK_CTX.set(request.state.virtual_key)
+    try:
+        response = await call_next(request)
+    finally:
+        _REQUEST_VK_CTX.reset(tok_ctx)
+
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     if es_preview:
-        response.headers["X-Frame-Options"] = "SAMEORIGIN"
-        response.headers["Referrer-Policy"] = "same-origin"
-    if ruta_req in ("/", "/api/sesion", "/api/capacidades"):
+        response.headers["Content-Security-Policy"] = gcp_preview.CSP_SANDBOX_PREVIEW
+        response.headers["Referrer-Policy"] = "no-referrer"
+    if ruta_req in ("/", "/api/sesion") and request.state.virtual_key is None:
         response.set_cookie(
             CSRF_COOKIE,
             token_csrf_actual(),
@@ -693,7 +901,7 @@ def ejecutar_g2_plus_tarea(tid: str):
 def verificar_g2_ui_tarea(tid: str):
     t = tarea(tid)
     es_3d = t.get("flujo", {}).get("estrategia") == "web_3d_interactiva"
-    url_local = f"http://127.0.0.1:8765/preview/{tid}/"
+    url_local = gcp_preview.url_preview_local(tid, "")
     ruta_png = db.TASKS / tid / "pruebas" / "g2_ui_preview.png"
     rep_ui = verificacion_ui_preview.verificar_preview_ui(
         url_local,
@@ -742,7 +950,8 @@ def finops_resumen(tenant_id: str = "", limite_tareas: int = 25):
 
 
 @app.post("/api/finops/modo")
-def finops_actualizar_modo(body: PoliticaFinOpsSolicitud):
+def finops_actualizar_modo(request: Request, body: PoliticaFinOpsSolicitud):
+    _exigir_admin_local(request)
     if body.restablecer:
         return finops.restablecer_politica_finops()
     return finops.configurar_politica_finops(
@@ -770,6 +979,14 @@ def finops_showback(formato: Literal["json", "csv"] = "json", dias: int = 30, te
 
 
 def _resolver_contexto_clave_virtual(request: Request, *, preferencia_modelo: str = "") -> dict | None:
+    pre = getattr(request.state, "virtual_key", None)
+    if pre is not None:
+        if preferencia_modelo and not gobierno_claves.modelo_permitido_por_lista(preferencia_modelo, pre.get("allowed_models") or ()):
+            raise HTTPException(
+                403,
+                f"El modelo {preferencia_modelo!r} no está autorizado por la lista blanca allowed_models de esta Virtual API Key.",
+            )
+        return pre
     raw_vk = gobierno_claves.extraer_clave_virtual_headers(request.headers)
     if not raw_vk:
         return None
@@ -838,12 +1055,14 @@ def _vincular_clave_virtual_a_tarea(
 
 
 @app.get("/api/gobierno/claves")
-def gobierno_listar_claves(tenant_id: str = ""):
+def gobierno_listar_claves(request: Request, tenant_id: str = ""):
+    _exigir_admin_local(request)
     return {"claves": gobierno_claves.listar_claves_virtuales(tenant_id=tenant_id)}
 
 
 @app.post("/api/gobierno/claves")
-def gobierno_emitir_clave(body: EmisionClaveVirtualSolicitud):
+def gobierno_emitir_clave(request: Request, body: EmisionClaveVirtualSolicitud):
+    _exigir_admin_local(request)
     try:
         return gobierno_claves.emitir_clave_virtual(
             nombre=body.nombre,
@@ -860,7 +1079,8 @@ def gobierno_emitir_clave(body: EmisionClaveVirtualSolicitud):
 
 
 @app.post("/api/gobierno/claves/{key_id}/rotar")
-def gobierno_rotar_clave(key_id: str, body: RotacionClaveVirtualSolicitud):
+def gobierno_rotar_clave(request: Request, key_id: str, body: RotacionClaveVirtualSolicitud):
+    _exigir_admin_local(request)
     try:
         return gobierno_claves.rotar_clave_virtual(
             key_id,
@@ -874,7 +1094,8 @@ def gobierno_rotar_clave(key_id: str, body: RotacionClaveVirtualSolicitud):
 
 
 @app.delete("/api/gobierno/claves/{key_id}")
-def gobierno_revocar_clave(key_id: str):
+def gobierno_revocar_clave(request: Request, key_id: str):
+    _exigir_admin_local(request)
     try:
         return gobierno_claves.revocar_clave_virtual(key_id)
     except KeyError as exc:
@@ -882,17 +1103,20 @@ def gobierno_revocar_clave(key_id: str):
 
 
 @app.get("/api/gobierno/gcp-api-keys")
-def gobierno_auditar_gcp_keys():
+def gobierno_auditar_gcp_keys(request: Request):
+    _exigir_admin_local(request)
     return gobierno_claves.auditar_gcp_api_keys()
 
 
 @app.get("/api/gobierno/auditoria")
 def gobierno_auditoria_forense(
+    request: Request,
     tenant_id: str = "",
     outcome: Literal["", "allow", "deny"] = "",
     limite: int = 50,
     cloud_logs: bool = False,
 ):
+    _exigir_admin_local(request)
     return gobierno_claves.auditoria_forense_credenciales(
         tenant_id=tenant_id,
         outcome=outcome,
@@ -1477,7 +1701,8 @@ def physical_ai_simular_twin_endpoint(body: SimularHardwareTwinSolicitud):
 
 
 @app.post("/api/lyria/credencial")
-def lyria_guardar_credencial_endpoint(body: LyriaCredencialSolicitud):
+def lyria_guardar_credencial_endpoint(request: Request, body: LyriaCredencialSolicitud):
+    _exigir_admin_local(request)
     try:
         return lyria_integracion.guardar_credencial_gemini_api_dpapi(
             body.api_key,
@@ -1753,7 +1978,8 @@ def empresas_reanudar_corrida_endpoint(corrida_id: str, sincrono: bool = False):
 
 
 @app.post("/api/empresas/corridas/{corrida_id}/ceo")
-def empresas_resolver_silla_ceo_endpoint(corrida_id: str, body: DecisionSillaCeoSolicitud):
+def empresas_resolver_silla_ceo_endpoint(request: Request, corrida_id: str, body: DecisionSillaCeoSolicitud):
+    _exigir_admin_local(request)
     try:
         return empresas_gemelas.resolver_silla_ceo(
             corrida_id,
@@ -1876,10 +2102,31 @@ def mcp_or27_descubrimiento_get():
     return mcp_servidor.estado_servidor_mcp()
 
 
+def _verificar_anti_recursion_http_mcp_acp(request: Request, vk: dict | None) -> JSONResponse | None:
+    if (request.headers.get("x-or27-subagente-interno") or "").strip() == "1" or (
+        os.getenv("OR27_SUBAGENTE_INTERNO") or ""
+    ).strip() == "1":
+        msg = "Bloqueo anti-recursión Zero-Trust de OR27: subagente interno no autorizado para invocar /api/mcp ni /api/acp."
+        return JSONResponse(
+            {"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": msg}, "detail": msg},
+            status_code=403,
+        )
+    if proveedores.subagentes_en_vuelo() > 0 and vk is None and not getattr(request.state, "admin_token_ok", False):
+        msg = "Bloqueo anti-recursión Zero-Trust de OR27: llamadas HTTP loopback sin Virtual API Key externa rechazadas mientras hay un subagente CLI en ejecución."
+        return JSONResponse(
+            {"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": msg}, "detail": msg},
+            status_code=403,
+        )
+    return None
+
+
 @app.post("/api/mcp")
 async def mcp_or27_streamable_http_endpoint(request: Request):
     """Transporte MCP Streamable HTTP JSON-RPC 2.0 autenticable con Virtual API Keys (`or27_vk_*`)."""
     vk = _resolver_contexto_clave_virtual(request)
+    bloqueo_rec = _verificar_anti_recursion_http_mcp_acp(request, vk)
+    if bloqueo_rec is not None:
+        return bloqueo_rec
     if vk is None and (os.getenv("OR27_MCP_REQUIRE_VIRTUAL_KEY") or "").strip() == "1":
         raise HTTPException(
             401,
@@ -1922,6 +2169,9 @@ def acp_or27_descubrimiento_get():
 async def acp_or27_http_endpoint(request: Request):
     """Transporte HTTP JSON-RPC 2.0 para Agent Client Protocol (ACP) autenticable con Virtual API Keys (`or27_vk_*`)."""
     vk = _resolver_contexto_clave_virtual(request)
+    bloqueo_rec = _verificar_anti_recursion_http_mcp_acp(request, vk)
+    if bloqueo_rec is not None:
+        return bloqueo_rec
     if vk is None and (os.getenv("OR27_MCP_REQUIRE_VIRTUAL_KEY") or "").strip() == "1":
         raise HTTPException(
             401,
@@ -2169,16 +2419,18 @@ def capacidades():
         memoria_episodica=memoria_episodica.estado_memoria_episodica(),
         mcp_or27=mcp_servidor.estado_servidor_mcp(),
         conectores_cero_cuenta=finanzas_publicas.estado_proveedores_cero_cuenta(),
-        csrf_token=token_csrf_actual(),
+        preview_origin=f"http://127.0.0.1:{gcp_preview.puerto_preview_local()}",
         cloud=_resumen_cloud_y_telemetria(),
     )
 
 
 def tarea(tid):
     try:
-        return db.obtener(tid)
+        t = db.obtener(tid)
     except KeyError:
         raise HTTPException(404, "No se encontró la tarea.")
+    _exigir_acceso_tenant_objeto(t.get("flujo"))
+    return t
 
 
 def encolar(tid):
@@ -2221,6 +2473,20 @@ def tareas(limit: int | None = None, offset: int = 0, status: str | None = None)
         raise HTTPException(400, "offset no puede ser negativo.")
     if limit is not None and not 1 <= limit <= 500:
         raise HTTPException(400, "limit debe estar entre 1 y 500.")
+    vk_ctx = _REQUEST_VK_CTX.get()
+    if vk_ctx is not None and vk_ctx.get("rol") != "admin":
+        todas = db.listar_tareas(limit=500, offset=0, status=status)
+        tenant_req = str(vk_ctx.get("tenant_id") or "")
+        propias = []
+        for fila in todas:
+            try:
+                t_obj = db.obtener(fila["id"])
+            except KeyError:
+                continue
+            if str((t_obj.get("flujo") or {}).get("tenant_id") or "") == tenant_req:
+                propias.append(fila)
+        recorte = propias[offset:]
+        return recorte[:limit] if limit is not None else recorte
     return db.listar_tareas(limit=limit, offset=offset, status=status)
 
 
@@ -2687,7 +2953,8 @@ async def stream_eventos_sse(request: Request, tid: str, after: int = 0, once: i
 
 
 @app.post("/api/tareas/{tid}/gates/{gate_id}")
-def resolver_gate(tid: str, gate_id: str, body: ResolucionGate):
+def resolver_gate(request: Request, tid: str, gate_id: str, body: ResolucionGate):
+    _exigir_admin_local(request)
     with lock:
         t = tarea(tid)
         gates = t["flujo"].setdefault("gates_resueltos", {})
@@ -2940,13 +3207,6 @@ def destruir_preview_endpoint(tid: str):
 
 @app.get("/preview/{tid}")
 def redirigir_raiz_preview(tid: str):
-    tarea(tid)
-    return RedirectResponse(url=f"/preview/{tid}/", status_code=307)
-
-
-@app.api_route("/preview/{tid}/", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
-@app.api_route("/preview/{tid}/{subpath:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
-async def proxy_preview_cloud_run(request: Request, tid: str, subpath: str = ""):
     t = tarea(tid)
     prev = ((t.get("flujo") or {}).get("preview")) or {}
     if prev.get("estado") != "activo" or not prev.get("service_uri"):
@@ -2954,21 +3214,41 @@ async def proxy_preview_cloud_run(request: Request, tid: str, subpath: str = "")
             409,
             "El sandbox interactivo de esta tarea no está activo. Despliégalo desde el panel de OR27.",
         )
-    cuerpo = await request.body()
-    try:
-        status, hdrs, resp_body = await asyncio.to_thread(
-            gcp_preview.proxificar_peticion_preview,
-            prev["service_uri"],
-            request.method,
-            subpath,
-            request.url.query,
-            dict(request.headers),
-            cuerpo,
-            tid,
+    return RedirectResponse(
+        url=gcp_preview.url_preview_local(tid, ""),
+        status_code=307,
+        headers={"Content-Security-Policy": gcp_preview.CSP_SANDBOX_PREVIEW},
+    )
+
+
+@app.api_route("/preview/{tid}/", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
+@app.api_route("/preview/{tid}/{subpath:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
+async def proxy_preview_cloud_run(request: Request, tid: str, subpath: str = ""):
+    """En el puerto de control (:8765) jamás se sirve HTML/JS no confiable inline; redirige al origen aislado (:8766) o bloquea mutaciones directas (U-1.7)."""
+    t = tarea(tid)
+    prev = ((t.get("flujo") or {}).get("preview")) or {}
+    if prev.get("estado") != "activo" or not prev.get("service_uri"):
+        raise HTTPException(
+            409,
+            "El sandbox interactivo de esta tarea no está activo. Despliégalo desde el panel de OR27.",
         )
-    except gcp_preview.ErrorPreviewGCP as exc:
-        raise HTTPException(502, str(exc)) from exc
-    return Response(content=resp_body, status_code=status, headers=hdrs)
+    if request.method not in ("GET", "HEAD"):
+        return JSONResponse(
+            {
+                "detail": "Las mutaciones del sandbox deben dirigirse al origen aislado de preview (:8766).",
+                "preview_origin_url": gcp_preview.url_preview_local(tid, subpath),
+            },
+            status_code=403,
+            headers={"Content-Security-Policy": gcp_preview.CSP_SANDBOX_PREVIEW},
+        )
+    destino_url = gcp_preview.url_preview_local(tid, subpath)
+    if request.url.query:
+        destino_url += "?" + request.url.query
+    return RedirectResponse(
+        url=destino_url,
+        status_code=307,
+        headers={"Content-Security-Policy": gcp_preview.CSP_SANDBOX_PREVIEW},
+    )
 
 
 @app.get("/")

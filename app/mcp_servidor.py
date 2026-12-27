@@ -19,6 +19,7 @@ Invariantes de seguridad:
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import base64
 import hashlib
 import json
@@ -62,17 +63,16 @@ def _sanitizar_salida_mcp(texto: str) -> str:
     try:
         from app import seguridad_llm
 
-        rep = seguridad_llm.redactar_pii_y_secretos_l1(limpio)
-        # Conservar correos/teléfonos sintéticos si no son llaves secretas; redactar secretos de API siempre
-        if any(str(h.get("tipo", "")).startswith(("API_KEY", "SECRET", "PRIVATE_KEY", "GCP_", "AWS_")) for h in rep.get("hallazgos", [])):
-            return str(rep["texto_redactado"])
+        rep = seguridad_llm.redactar_pii_y_secretos_l1(limpio, redactar_emails=False)
+        if rep.get("total_redacciones", 0) > 0:
+            return str(rep.get("texto") or limpio)
     except Exception:
         pass
     return limpio
 
 
 def verificar_no_recursion() -> None:
-    if (os.getenv("OR27_SUBAGENTE_INTERNO") or "").strip() == "1":
+    if (os.getenv("OR27_SUBAGENTE_INTERNO") or "").strip() == "1" or (os.getenv("OR27_ANTI_RECURSION_TOKEN") or "").strip():
         raise ErrorRecursionOR27(
             "Bloqueo anti-recursión Zero-Trust de OR27: un subagente interno invocado por OR27 "
             "no tiene permitido re-invocar or27-mcp."
@@ -254,17 +254,17 @@ class PuenteControlOR27:
             raise ErrorServidorMCPOR27(f"Error de red hacia OR27 ({ruta}): {exc.reason}") from exc
 
     def _resolver_vk_directa(self, preferencia_modelo: str = "", recurso: str = "mcp://direct") -> dict | None:
+        from app import gobierno_claves
+
         if self.vk_ctx is not None:
             if preferencia_modelo and self.vk_ctx.get("allowed_models"):
-                permitidos = set(self.vk_ctx["allowed_models"])
-                if preferencia_modelo not in permitidos and preferencia_modelo.split(":", 1)[-1] not in permitidos:
+                if not gobierno_claves.modelo_permitido_por_lista(preferencia_modelo, self.vk_ctx["allowed_models"]):
                     raise PermissionError(f"La Virtual API Key no autoriza el modelo {preferencia_modelo!r}.")
             return self.vk_ctx
         if not self.virtual_key:
             if (os.getenv("OR27_MCP_REQUIRE_VIRTUAL_KEY") or "").strip() == "1":
                 raise PermissionError("OR27_MCP_REQUIRE_VIRTUAL_KEY=1 exige configurar una Virtual API Key (or27_vk_*).")
             return None
-        from app import gobierno_claves
 
         _asegurar_backend_directo()
         return gobierno_claves.autenticar_clave_virtual(
@@ -273,6 +273,14 @@ class PuenteControlOR27:
             recurso=recurso,
             origen="mcp-stdio",
         )
+
+    @staticmethod
+    def _exigir_tenant_tarea(tarea_obj: dict, vk: dict | None) -> None:
+        if vk is None or vk.get("rol") == "admin":
+            return
+        tenant_t = str((tarea_obj.get("flujo") or {}).get("tenant_id") or "")
+        if tenant_t != str(vk.get("tenant_id") or ""):
+            raise PermissionError("Acceso multi-tenant denegado a tarea de otro tenant (IDOR bloqueado).")
 
     def capacidades_y_salud(self) -> dict:
         if self._http_disponible():
@@ -492,13 +500,16 @@ class PuenteControlOR27:
         espera = max(0, min(120, int(wait_seconds or 0)))
         deadline = time.monotonic() + espera
         usar_http = self._http_disponible()
+        vk = None
         if not usar_http:
             _asegurar_backend_directo()
-            self._resolver_vk_directa(recurso=f"mcp://tasks/{task_id}")
+            vk = self._resolver_vk_directa(recurso=f"mcp://tasks/{task_id}")
         from app import server
 
         while True:
             t = self._llamar_http("GET", f"/api/tareas/{urllib.parse.quote(task_id)}") if usar_http else server.detalle(task_id)
+            if not usar_http:
+                self._exigir_tenant_tarea(t, vk)
             if t.get("status") in _ESTADOS_PAUSA_O_FIN or time.monotonic() >= deadline:
                 return self._resumir_detalle_tarea(t)
             time.sleep(0.6)
@@ -532,6 +543,7 @@ class PuenteControlOR27:
 
         server._aplicar_cuota_rpm_tpm(vk, payload["mensaje"])
         t = server.tarea(task_id)
+        self._exigir_tenant_tarea(t, vk)
         if t["status"] in ("pendiente", "ejecutando"):
             raise ErrorServidorMCPOR27("La tarea aún tiene un turno en ejecución.")
         msg_limpio = server.validar_solicitud(payload["mensaje"], payload["preferencia"])
@@ -567,9 +579,10 @@ class PuenteControlOR27:
             raw = self._llamar_http("GET", f"/api/tareas/{urllib.parse.quote(task_id)}/archivo/{ruta_q}", raw_bytes=True)
         else:
             _asegurar_backend_directo()
-            self._resolver_vk_directa(recurso=f"mcp://tasks/{task_id}/artifact")
+            vk = self._resolver_vk_directa(recurso=f"mcp://tasks/{task_id}/artifact")
             from app import server
 
+            self._exigir_tenant_tarea(server.tarea(task_id), vk)
             archivo = server.archivo_revisado(task_id, ruta)
             raw = archivo.read_bytes()
 
@@ -619,14 +632,14 @@ class PuenteControlOR27:
             return self._llamar_http("GET", f"/api/tareas/{urllib.parse.quote(task_id)}/integridad-auditoria")
 
         _asegurar_backend_directo()
-        self._resolver_vk_directa(recurso=f"mcp://tasks/{task_id}/{act}")
+        vk = self._resolver_vk_directa(recurso=f"mcp://tasks/{task_id}/{act}")
         from app import cumplimiento, server
 
+        self._exigir_tenant_tarea(server.tarea(task_id), vk)
         if act == "cancel":
             return server.cancelar(task_id)
         if act == "resume":
             return server.reanudar(task_id)
-        server.tarea(task_id)
         return cumplimiento.verificar_integridad_event_log(task_id)
 
     def ejecutar_sandbox_directo(
@@ -751,9 +764,22 @@ class PuenteControlOR27:
         if self._http_disponible():
             return self._llamar_http("GET", f"/api/tareas?limit={lim}")
         _asegurar_backend_directo()
-        self._resolver_vk_directa(recurso="mcp://tasks/list")
+        vk = self._resolver_vk_directa(recurso="mcp://tasks/list")
         from app import estado as db
 
+        if vk is not None and vk.get("rol") != "admin":
+            candidatas = db.listar_tareas(limit=min(500, lim * 10), offset=0)
+            filtradas = []
+            for item in candidatas:
+                try:
+                    t_full = db.obtener(item["id"])
+                except KeyError:
+                    continue
+                if str((t_full.get("flujo") or {}).get("tenant_id") or "") == str(vk.get("tenant_id") or ""):
+                    filtradas.append(item)
+                    if len(filtradas) >= lim:
+                        break
+            return filtradas
         return db.listar_tareas(limit=lim, offset=0)
 
 
@@ -1397,7 +1423,29 @@ def estado_servidor_mcp() -> dict[str, Any]:
 
 
 _SESIONES_ACP_LOCK = __import__("threading").Lock()
-_SESIONES_ACP: dict[str, dict[str, Any]] = {}
+_SESIONES_ACP: OrderedDict[str, dict[str, Any]] = OrderedDict()
+MAX_SESIONES_ACP = 256
+TTL_SESION_ACP_S = 3600.0
+
+
+def _purgar_y_acotar_sesiones_acp_locked(ahora: float | None = None) -> None:
+    ts = time.time() if ahora is None else float(ahora)
+    expiradas = [
+        k for k, v in _SESIONES_ACP.items() if (ts - float(v.get("updated") or v.get("created") or ts)) > TTL_SESION_ACP_S
+    ]
+    for k in expiradas:
+        _SESIONES_ACP.pop(k, None)
+    while len(_SESIONES_ACP) > MAX_SESIONES_ACP:
+        _SESIONES_ACP.popitem(last=False)
+
+
+def _tenant_actual_puente(ctrl: PuenteControlOR27) -> str:
+    if ctrl.vk_ctx is not None:
+        return str(ctrl.vk_ctx.get("tenant_id") or "")
+    if ctrl.virtual_key:
+        vk = ctrl._resolver_vk_directa(recurso="acp://session")
+        return str((vk or {}).get("tenant_id") or "")
+    return ""
 
 
 def _extraer_texto_prompt_acp(params: dict[str, Any]) -> str:
@@ -1459,23 +1507,42 @@ def manejar_mensaje_acp_or27(
         }
 
     if metodo == "session/new":
+        try:
+            tenant_acp = _tenant_actual_puente(ctrl)
+        except Exception as exc:
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32002, "message": _sanitizar_salida_mcp(str(exc))}}
         sid = "acp-" + uuid.uuid4().hex[:14]
+        ahora_s = time.time()
         with _SESIONES_ACP_LOCK:
+            _purgar_y_acotar_sesiones_acp_locked(ahora_s)
             _SESIONES_ACP[sid] = {
                 "session_id": sid,
                 "task_id": "",
+                "tenant_id": tenant_acp,
                 "modo": str(params.get("modo") or "auto"),
                 "carril": str(params.get("carril") or "auto"),
                 "perfil_mcp": str(params.get("perfil_mcp") or "P0"),
-                "created": time.time(),
+                "created": ahora_s,
+                "updated": ahora_s,
             }
+            _purgar_y_acotar_sesiones_acp_locked(ahora_s)
         return {"jsonrpc": "2.0", "id": msg_id, "result": {"sessionId": sid}}
 
     if metodo in ("session/load", "session/status"):
+        try:
+            tenant_acp = _tenant_actual_puente(ctrl)
+        except Exception as exc:
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32002, "message": _sanitizar_salida_mcp(str(exc))}}
         sid = str(params.get("sessionId") or "")
         tid_param = str(params.get("taskId") or "")
         with _SESIONES_ACP_LOCK:
+            _purgar_y_acotar_sesiones_acp_locked()
             ses = dict(_SESIONES_ACP.get(sid) or {})
+            if sid in _SESIONES_ACP:
+                _SESIONES_ACP[sid]["updated"] = time.time()
+                _SESIONES_ACP.move_to_end(sid)
+        if ses and tenant_acp and str(ses.get("tenant_id") or "") != tenant_acp:
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32003, "message": "Acceso multi-tenant denegado a sesión ACP."}}
         tid = tid_param or str(ses.get("task_id") or "")
         if not tid:
             return {"jsonrpc": "2.0", "id": msg_id, "result": {"sessionId": sid, "taskId": "", "status": "idle"}}
@@ -1487,17 +1554,41 @@ def manejar_mensaje_acp_or27(
             return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32603, "message": _sanitizar_salida_mcp(str(exc))}}
 
     if metodo == "session/prompt":
+        try:
+            tenant_acp = _tenant_actual_puente(ctrl)
+        except Exception as exc:
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32002, "message": _sanitizar_salida_mcp(str(exc))}}
         sid = str(params.get("sessionId") or "")
         texto = _extraer_texto_prompt_acp(params)
         if len(texto) < 3:
             return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32602, "message": "El prompt ACP requiere al menos 3 caracteres."}}
         wait_s = max(0, min(120, int(params.get("waitSeconds") or 0)))
+        ahora_s = time.time()
         with _SESIONES_ACP_LOCK:
-            ses = _SESIONES_ACP.setdefault(
-                sid or ("acp-" + uuid.uuid4().hex[:14]),
-                {"session_id": sid, "task_id": "", "modo": "auto", "carril": "auto", "perfil_mcp": "P0", "created": time.time()},
-            )
-            sid = ses["session_id"] or sid
+            _purgar_y_acotar_sesiones_acp_locked(ahora_s)
+            clave_sid = sid or ("acp-" + uuid.uuid4().hex[:14])
+            if clave_sid in _SESIONES_ACP:
+                ses_orig = _SESIONES_ACP[clave_sid]
+                if tenant_acp and str(ses_orig.get("tenant_id") or "") != tenant_acp:
+                    return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32003, "message": "Acceso multi-tenant denegado a sesión ACP."}}
+                ses_orig["updated"] = ahora_s
+                _SESIONES_ACP.move_to_end(clave_sid)
+                ses = dict(ses_orig)
+            else:
+                ses_nueva = {
+                    "session_id": clave_sid,
+                    "task_id": "",
+                    "tenant_id": tenant_acp,
+                    "modo": "auto",
+                    "carril": "auto",
+                    "perfil_mcp": "P0",
+                    "created": ahora_s,
+                    "updated": ahora_s,
+                }
+                _SESIONES_ACP[clave_sid] = ses_nueva
+                _purgar_y_acotar_sesiones_acp_locked(ahora_s)
+                ses = dict(ses_nueva)
+            sid = ses["session_id"] or clave_sid
             tid_existente = str(ses.get("task_id") or "")
         try:
             if tid_existente:
@@ -1547,11 +1638,19 @@ def manejar_mensaje_acp_or27(
             return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32603, "message": _sanitizar_salida_mcp(str(exc))}}
 
     if metodo == "session/cancel":
+        try:
+            tenant_acp = _tenant_actual_puente(ctrl)
+        except Exception as exc:
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32002, "message": _sanitizar_salida_mcp(str(exc))}}
         sid = str(params.get("sessionId") or "")
         tid = str(params.get("taskId") or "")
-        if not tid and sid:
+        if sid:
             with _SESIONES_ACP_LOCK:
-                tid = str((_SESIONES_ACP.get(sid) or {}).get("task_id") or "")
+                ses_c = _SESIONES_ACP.get(sid)
+                if ses_c and tenant_acp and str(ses_c.get("tenant_id") or "") != tenant_acp:
+                    return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32003, "message": "Acceso multi-tenant denegado a sesión ACP."}}
+                if not tid and ses_c:
+                    tid = str(ses_c.get("task_id") or "")
         if not tid:
             return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32602, "message": "No hay tarea activa asociada a la sesión ACP."}}
         try:

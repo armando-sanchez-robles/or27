@@ -192,6 +192,7 @@ class VerificarPhysicalAiAxionOR27(unittest.TestCase):
     def test_04_carril_axion_arm64_ejecucion_aislada_y_g1_privilegios(self):
         from app import axion_physical_ai, compuertas, estado as db, finops, gcp_ejecucion
 
+        self.assertIn("axion_arm64", compuertas.RUNTIMES_VALIDOS)
         priv = compuertas.asignar_privilegios_minimos(
             "Compila y valida nodo CAN-FD nativo en Google Axion Armv9 aarch64",
             contiene_sensibles=False,
@@ -199,13 +200,17 @@ class VerificarPhysicalAiAxionOR27(unittest.TestCase):
         self.assertIn("axion_arm64", priv.runtimes_permitidos)
         self.assertEqual(gcp_ejecucion.seleccionar_carril({"runtime": "axion_arm64"}), "axion_arm64")
 
+        # U-1.3 / A3: Sin runner Arm64 remoto real aprovisionado, NO ejecuta en host x86_64 ni registra cargos ficticios en cost_ledger
         tid = db.crear("Benchmark portable en Google Axion Arm64", modo="ejecutar")
         codigo = 'import os\nprint("ISA_TARGET=" + os.environ.get("OR27_TARGET_ISA", ""))\n'
         res = axion_physical_ai.ejecutar_en_axion_arm64_efimero(codigo, task_id=tid, turno=1)
-        self.assertTrue(res["ok"], res["error"])
-        self.assertIn("ISA_TARGET=aarch64-armv9-axion", res["salida"])
+        self.assertIsNone(res["ok"])
+        self.assertFalse(res["disponible_remoto"])
+        self.assertTrue(res["auditoria_arm64"]["compatible_arm64"])
 
         resumen_fin = finops.resumen_costo_tarea(tid)
+        self.assertEqual(resumen_fin["operaciones"], 0)
+        self.assertEqual(resumen_fin["api_equivalente_usd"], 0.0)
         self.assertEqual(resumen_fin["desembolso_neto_usd"], 0.0)
 
     def test_05_simulador_soc_virtual_vsi_arbitraje_can_crc15_y_asil_d(self):
@@ -245,7 +250,14 @@ class VerificarPhysicalAiAxionOR27(unittest.TestCase):
             {"ruta": "hardware_twin_spec.json", "contenido": json.dumps({"deadline_seguridad_ms": 10.0})},
             {"ruta": "ecu_controller.py", "contenido": 'print("ECU_OK")\n'},
         ]
-        rep_ok = axion_physical_ai.ejecutar_verificacion_g2_hardware_twin(buenos)
+        from app import ejecucion
+
+        with patch.object(
+            ejecucion,
+            "ejecutar",
+            return_value={"ok": True, "salida": "ECU_OK\n", "error": "", "motor": "Docker · Python 3.13"},
+        ):
+            rep_ok = axion_physical_ai.ejecutar_verificacion_g2_hardware_twin(buenos)
         self.assertTrue(rep_ok["aprobado"], rep_ok["hallazgos_bloqueantes"])
         self.assertIn("ECU_OK", rep_ok["salida_controlador"])
 

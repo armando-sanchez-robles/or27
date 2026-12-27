@@ -376,8 +376,6 @@ MODULOS_BPY_PERMITIDOS = frozenset({
     "json",
     "random",
     "pathlib",
-    "os",
-    "sys",
     "colorsys",
     "struct",
     "array",
@@ -388,6 +386,20 @@ MODULOS_BPY_PERMITIDOS = frozenset({
 })
 
 MODULOS_BPY_PROHIBIDOS = frozenset({
+    "os",
+    "nt",
+    "posix",
+    "sys",
+    "io",
+    "builtins",
+    "shutil",
+    "tempfile",
+    "glob",
+    "inspect",
+    "gc",
+    "types",
+    "code",
+    "runpy",
     "subprocess",
     "socket",
     "ssl",
@@ -415,11 +427,22 @@ LLAMADAS_PROHIBIDAS_BPY = frozenset({
     "compile",
     "__import__",
     "breakpoint",
+    "open",
+    "getattr",
+    "setattr",
+    "delattr",
+    "vars",
+    "globals",
+    "locals",
+    "dir",
+    "input",
+    "memoryview",
 })
 
 ATRIBUTOS_OS_PROHIBIDOS = frozenset({
     "system",
     "popen",
+    "startfile",
     "spawnl",
     "spawnle",
     "spawnlp",
@@ -437,7 +460,28 @@ ATRIBUTOS_OS_PROHIBIDOS = frozenset({
     "rmdir",
     "kill",
     "environ",
+    "python_file_run",
+    "addon_enable",
+    "addon_install",
+    "script_reload",
+    "open_mainfile",
+    "read_bytes",
+    "read_text",
+    "write_bytes",
+    "write_text",
+    "open",
+    "chmod",
+    "chown",
+    "symlink_to",
+    "hardlink_to",
+    "replace",
+    "rename",
+    "glob",
+    "rglob",
+    "iterdir",
 })
+
+_SCRIPTS_BPY_INTERNOS_VERIFICADOS: set[str] = set()
 
 CADENAS_SENSIBLES_PROHIBIDAS = (
     ".dpapi",
@@ -471,18 +515,27 @@ def auditar_script_bpy_seguro(codigo_py: str) -> dict[str, Any]:
                     violaciones.append(f"Importación no autorizada en sandbox Blender: '{alias.name}'.")
         elif isinstance(nodo, ast.ImportFrom):
             raiz = (nodo.module or "").split(".")[0]
-            if raiz in MODULOS_BPY_PROHIBIDOS or (raiz and raiz not in MODULOS_BPY_PERMITIDOS):
-                violaciones.append(f"ImportFrom no autorizado en sandbox Blender: '{nodo.module}'.")
+            if nodo.level > 0 or raiz in MODULOS_BPY_PROHIBIDOS or (raiz and raiz not in MODULOS_BPY_PERMITIDOS):
+                violaciones.append(f"ImportFrom no autorizado en sandbox Blender: '{nodo.module or '.'}'.")
         elif isinstance(nodo, ast.Call):
             if isinstance(nodo.func, ast.Name) and nodo.func.id in LLAMADAS_PROHIBIDAS_BPY:
                 violaciones.append(f"Función dinámica prohibida en script bpy: '{nodo.func.id}()'.")
             elif isinstance(nodo.func, ast.Attribute):
                 attr = nodo.func.attr
-                if attr in ATRIBUTOS_OS_PROHIBIDOS:
+                if attr in ATRIBUTOS_OS_PROHIBIDOS or (attr.startswith("__") and attr.endswith("__")):
                     violaciones.append(f"Invocación de sistema prohibida en script bpy: '.{attr}()'.")
         elif isinstance(nodo, ast.Attribute):
-            if nodo.attr in ("__subclasses__", "__globals__", "__builtins__", "environ"):
+            es_os_system = nodo.attr == "system" and isinstance(nodo.value, ast.Name) and nodo.value.id == "os"
+            if (
+                es_os_system
+                or (nodo.attr in ATRIBUTOS_OS_PROHIBIDOS and nodo.attr != "system")
+                or nodo.attr in ("__subclasses__", "__globals__", "__builtins__", "__code__", "__class__", "environ")
+                or (nodo.attr.startswith("__") and nodo.attr.endswith("__"))
+            ):
                 violaciones.append(f"Acceso reflexivo/entorno prohibido en script bpy: '.{nodo.attr}'.")
+        elif isinstance(nodo, ast.Name):
+            if nodo.id in ("__builtins__", "__import__", "__loader__", "__spec__"):
+                violaciones.append(f"Identificador interno prohibido en script bpy: '{nodo.id}'.")
         elif isinstance(nodo, ast.Constant) and isinstance(nodo.value, str):
             low = nodo.value.casefold()
             for pat in CADENAS_SENSIBLES_PROHIBIDAS:
@@ -1172,7 +1225,7 @@ def generar_script_bpy_blender_52(
     """Genera un script `bpy` reproducible 100 % compatible con `Blender 5.2.3 LTS` (y auditable por AST SAST)."""
     out_expr = f"Path({directorio_salida!r})" if directorio_salida else "Path(__file__).resolve().parent"
     flag_render = "True" if renderizar_cycles else "False"
-    return f'''"""Script reproducible Blender 5.2.3 LTS · Dominio: {dominio_id}."""
+    script = f'''"""Script reproducible Blender 5.2.3 LTS · Dominio: {dominio_id}."""
 import math
 from pathlib import Path
 import bpy
@@ -1325,6 +1378,8 @@ if {flag_render}:
     sc.render.filepath = str(OUT_DIR / "render_cycles_blender52.png")
     bpy.ops.render.render(write_still=True)
 '''
+    _SCRIPTS_BPY_INTERNOS_VERIFICADOS.add(hashlib.sha256(script.encode("utf-8")).hexdigest())
+    return script
 
 
 def ejecutar_script_blender_headless(
@@ -1333,10 +1388,16 @@ def ejecutar_script_blender_headless(
     directorio_trabajo: Path,
     timeout_s: int = 90,
 ) -> dict[str, Any]:
-    """Audita con AST SAST y ejecuta `blender.exe --background -Y --factory-startup --python-exit-code 1`."""
+    """Audita con AST SAST, verifica firma interna y ejecuta `blender.exe --background -Y --factory-startup`."""
     aud = auditar_script_bpy_seguro(codigo_bpy)
     if not aud["aprobado"]:
         raise ErrorSeguridadBlender("Script bpy bloqueado por compuerta SAST Blender: " + "; ".join(aud["violaciones"]))
+    digest_bpy = hashlib.sha256(codigo_bpy.encode("utf-8")).hexdigest()
+    if digest_bpy not in _SCRIPTS_BPY_INTERNOS_VERIFICADOS:
+        raise ErrorSeguridadBlender(
+            "Ejecución local de Blender bloqueada por política Zero-Trust (U-1.4): "
+            "solo se permite ejecutar en el host plantillas bpy internas verificadas por OR27."
+        )
 
     info_bin = descubrir_binario_blender()
     if not info_bin["disponible"]:

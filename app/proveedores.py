@@ -25,6 +25,46 @@ _FALLBACK_QWEN = {
 }
 _ULTIMA_LLAMADA = threading.local()
 _CONTEXTO_LLAMADA = threading.local()
+_SUBAGENTES_LOCK = threading.Lock()
+_SUBAGENTES_EN_VUELO = 0
+_TAREAS_SUBAGENTE_ACTIVO: dict[str, int] = {}
+HERRAMIENTAS_NATIVAS_CLAUDE_BLOQUEADAS = (
+    "Bash,Edit,Write,NotebookEdit,Read,Glob,Grep,LS,WebFetch,WebSearch,Task,TodoWrite"
+)
+
+
+@contextmanager
+def registrar_subagente_en_vuelo(task_id: str = ""):
+    global _SUBAGENTES_EN_VUELO
+    tid = (task_id or "").strip()
+    with _SUBAGENTES_LOCK:
+        _SUBAGENTES_EN_VUELO += 1
+        if tid:
+            _TAREAS_SUBAGENTE_ACTIVO[tid] = _TAREAS_SUBAGENTE_ACTIVO.get(tid, 0) + 1
+    try:
+        yield
+    finally:
+        with _SUBAGENTES_LOCK:
+            _SUBAGENTES_EN_VUELO = max(0, _SUBAGENTES_EN_VUELO - 1)
+            if tid and tid in _TAREAS_SUBAGENTE_ACTIVO:
+                nuevo = _TAREAS_SUBAGENTE_ACTIVO[tid] - 1
+                if nuevo <= 0:
+                    _TAREAS_SUBAGENTE_ACTIVO.pop(tid, None)
+                else:
+                    _TAREAS_SUBAGENTE_ACTIVO[tid] = nuevo
+
+
+def subagentes_en_vuelo() -> int:
+    with _SUBAGENTES_LOCK:
+        return int(_SUBAGENTES_EN_VUELO)
+
+
+def tarea_tiene_subagente_en_vuelo(task_id: str) -> bool:
+    tid = (task_id or "").strip()
+    if not tid:
+        return False
+    with _SUBAGENTES_LOCK:
+        return _TAREAS_SUBAGENTE_ACTIVO.get(tid, 0) > 0
 
 
 def parsear_semver(texto: str) -> tuple[int, int, int] | None:
@@ -580,7 +620,7 @@ def preparar(ruta, prompt, schema, tmp, timeout, *, cfg_mcp: dict | None = None)
         if perfil_mcp in ("P1", "P3") and flags_mcp:
             flags_sin_dup = [f for f in flags_mcp if f != "--strict-mcp-config"]
             args += ["-p", "--model", ruta.modelo, "--effort", esfuerzo_claude, "--safe-mode",
-                     "--disallowedTools", "Bash,Edit,Write,NotebookEdit",
+                     "--disallowedTools", HERRAMIENTAS_NATIVAS_CLAUDE_BLOQUEADAS,
                      "--strict-mcp-config", *flags_sin_dup, "--no-session-persistence",
                      "--exclude-dynamic-system-prompt-sections", "--output-format", "json",
                      "--json-schema", formato, "--permission-prompts", "none"]
@@ -735,11 +775,7 @@ def leer(ruta, stdout, *, export_dir: Path | None = None, permitir_herramientas:
         raise Fallo("formato", "Respuesta JSON vacía, incompleta o fuera del contrato del CLI.") from exc
 
 
-def invocar(ruta, prompt, esquema):
-    ctx = obtener_contexto_llamada()
-    if ruta_usa_argv_prompt(ruta) and not ctx.get("permitir_cli_argv", True):
-        raise Fallo("seguridad", f"El perfil {ruta.cli} pasa prompts por argv y fue bloqueado por datos sensibles.")
-    _ULTIMA_LLAMADA.meta = {"accepted_params": {"cli": ruta.cli, "complejo": ruta.complejo}, "degraded_params": []}
+def _invocar_bajo_guardia(ruta, prompt, esquema):
     if ruta.cli in PUENTES:
         return PUENTES[ruta.cli].invocar(ruta, prompt, esquema)
     tiempos = {"claude": 180, "qwen": 160, "agy": 130, "vibe": 210}
@@ -755,7 +791,7 @@ def invocar(ruta, prompt, esquema):
         if cfg_mcp.get("conectores_montados"):
             _ULTIMA_LLAMADA.meta["accepted_params"]["mcp_conectores"] = list(cfg_mcp["conectores_montados"])
         args, datos = preparar(ruta, prompt, esquema, tmp_path, limite, cfg_mcp=cfg_mcp)
-        env = entorno_modelo(config_dir=tmp_path / "azure-sin-sesion")
+        env = entorno_modelo(config_dir=tmp_path / "azure-sin-sesion", cli=ruta.cli)
         if cfg_mcp.get("env_extra"):
             env.update(cfg_mcp["env_extra"])
         if ruta.cli == "vibe":
@@ -809,6 +845,16 @@ def invocar(ruta, prompt, esquema):
             )
         except UnicodeError as exc:
             raise Fallo("formato", "El resultado no es UTF-8 válido.") from exc
+
+
+def invocar(ruta, prompt, esquema):
+    ctx = obtener_contexto_llamada()
+    if ruta_usa_argv_prompt(ruta) and not ctx.get("permitir_cli_argv", True):
+        raise Fallo("seguridad", f"El perfil {ruta.cli} pasa prompts por argv y fue bloqueado por datos sensibles.")
+    limpiar_metadatos_llamada()
+    _ULTIMA_LLAMADA.meta = {"accepted_params": {"cli": ruta.cli, "complejo": ruta.complejo}, "degraded_params": []}
+    with registrar_subagente_en_vuelo(str(ctx.get("task_id") or "")):
+        return _invocar_bajo_guardia(ruta, prompt, esquema)
 
 
 def sanear_entorno_local_clis(*, home_dir: Path | None = None, dry_run: bool = True) -> dict:

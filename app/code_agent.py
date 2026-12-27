@@ -1,31 +1,50 @@
 """Modo `CodeAgent` analítico compuesto de 1 solo turno (Mejora #7 · inspirado en Smolagents & Pydantic Monty).
 
 Pre-monta insumos tabulares/JSON sanitizados en memoria de solo lectura (`INSUMOS_OR27`), valida el AST del
-programa analítico (bloqueando subprocesos, sockets y clientes de red para impedir exfiltración), confina
-automáticamente ante PII (`G0` / DLP L1) fuera de microVMs externas (`E2B` / `Modal`) y ejecuta todo el
-cruce cuantitativo en una única corrida aislada verificando la salida estructurada con `G2`.
+programa analítico como defensa secundaria en profundidad, confina automáticamente ante PII (`G0` / DLP L1)
+fuera de microVMs de terceros (`E2B` / `Modal`) y ejecuta **exclusivamente en contenedor/sandbox aislado**
+(jamás sobre `sys.executable` del host), verificando la salida estructurada con `G2`.
 """
 from __future__ import annotations
 
 import ast
 import hashlib
 import json
-import os
-from pathlib import Path
-import subprocess
-import sys
-import tempfile
 import time
 from typing import Any
 
 from . import artefactos, compuertas, ejecucion, seguridad_llm
-from .seguridad_azure import entorno_modelo
 
 MARCADOR_RESULTADO = "__OR27_CODE_AGENT_JSON__:"
 MAX_BYTES_INSUMOS_CODE_AGENT = 2 * 1024 * 1024
 MODULOS_BLOQUEADOS_CODE_AGENT = frozenset({
+    "os",
+    "nt",
+    "posix",
+    "sys",
+    "io",
+    "builtins",
+    "importlib",
+    "pathlib",
+    "shutil",
+    "tempfile",
+    "glob",
+    "fnmatch",
+    "pickle",
+    "marshal",
+    "shelve",
+    "inspect",
+    "gc",
+    "traceback",
+    "types",
+    "code",
+    "codeop",
+    "runpy",
+    "pkgutil",
+    "zipimport",
     "subprocess",
     "socket",
+    "ssl",
     "urllib",
     "http",
     "ftplib",
@@ -33,9 +52,58 @@ MODULOS_BLOQUEADOS_CODE_AGENT = frozenset({
     "telnetlib",
     "ctypes",
     "multiprocessing",
+    "threading",
+    "concurrent",
+    "asyncio",
     "webbrowser",
+    "winreg",
+    "msvcrt",
+    "pty",
+    "fcntl",
+    "signal",
+    "mmap",
 })
-LLAMADAS_BLOQUEADAS_CODE_AGENT = frozenset({"eval", "exec", "compile", "__import__", "open"})
+LLAMADAS_BLOQUEADAS_CODE_AGENT = frozenset({
+    "eval",
+    "exec",
+    "compile",
+    "__import__",
+    "open",
+    "getattr",
+    "setattr",
+    "delattr",
+    "vars",
+    "globals",
+    "locals",
+    "breakpoint",
+    "input",
+    "memoryview",
+    "type",
+})
+NOMBRES_BLOQUEADOS_CODE_AGENT = frozenset({
+    "__builtins__",
+    "__import__",
+    "__loader__",
+    "__spec__",
+    "__subclasses__",
+    "__globals__",
+    "__code__",
+})
+ATRIBUTOS_BLOQUEADOS_CODE_AGENT = frozenset({
+    "system",
+    "popen",
+    "spawn",
+    "spawnl",
+    "spawnv",
+    "startfile",
+    "read_bytes",
+    "read_text",
+    "write_bytes",
+    "write_text",
+    "unlink",
+    "rmdir",
+    "import_module",
+})
 
 
 class ErrorSeguridadCodeAgent(PermissionError):
@@ -43,7 +111,7 @@ class ErrorSeguridadCodeAgent(PermissionError):
 
 
 def validar_ast_code_agent(codigo: str) -> dict:
-    """Valida por AST que el script de CodeAgent sea Python puro de cómputo sobre `INSUMOS_OR27` sin red ni shell."""
+    """Defensa secundaria AST: exige Python puro de cómputo sobre `INSUMOS_OR27` sin E/S, reflexión ni red."""
     fuente = (codigo or "").strip()
     if not fuente or len(fuente) > 120_000:
         raise ErrorSeguridadCodeAgent("El código de CodeAgent debe tener entre 1 y 120,000 caracteres.")
@@ -57,16 +125,24 @@ def validar_ast_code_agent(codigo: str) -> dict:
         if isinstance(nodo, ast.Import):
             for alias in nodo.names:
                 raiz = alias.name.split(".", 1)[0]
-                if raiz in MODULOS_BLOQUEADOS_CODE_AGENT or alias.name == "os":
+                if raiz in MODULOS_BLOQUEADOS_CODE_AGENT:
                     violaciones.append(f"Importación bloqueada en CodeAgent: `{alias.name}`")
         elif isinstance(nodo, ast.ImportFrom):
             raiz = (nodo.module or "").split(".", 1)[0]
-            if raiz in MODULOS_BLOQUEADOS_CODE_AGENT or raiz == "os":
-                violaciones.append(f"Importación bloqueada en CodeAgent: `from {nodo.module}`")
+            if nodo.level > 0 or raiz in MODULOS_BLOQUEADOS_CODE_AGENT:
+                violaciones.append(f"Importación bloqueada en CodeAgent: `from {nodo.module or '.'}`")
+        elif isinstance(nodo, ast.Name):
+            if nodo.id in NOMBRES_BLOQUEADOS_CODE_AGENT or (nodo.id.startswith("__") and nodo.id.endswith("__")):
+                violaciones.append(f"Identificador interno bloqueado en CodeAgent: `{nodo.id}`")
+        elif isinstance(nodo, ast.Attribute):
+            if nodo.attr.startswith("__") or nodo.attr in ATRIBUTOS_BLOQUEADOS_CODE_AGENT:
+                violaciones.append(f"Atributo bloqueado en CodeAgent: `.{nodo.attr}`")
         elif isinstance(nodo, ast.Call):
             if isinstance(nodo.func, ast.Name) and nodo.func.id in LLAMADAS_BLOQUEADAS_CODE_AGENT:
                 violaciones.append(f"Llamada bloqueada en CodeAgent: `{nodo.func.id}(...)`")
-            elif isinstance(nodo.func, ast.Attribute) and nodo.func.attr in ("system", "popen", "spawn"):
+            elif isinstance(nodo.func, ast.Attribute) and (
+                nodo.func.attr in ATRIBUTOS_BLOQUEADOS_CODE_AGENT or nodo.func.attr.startswith("__")
+            ):
                 violaciones.append(f"Atributo de ejecución bloqueado: `.{nodo.func.attr}`")
 
     if violaciones:
@@ -79,14 +155,21 @@ def estado_code_agent() -> dict:
 
     e2b_ok = gcp_ejecucion.e2b_ejecucion_lista()
     modal_ok = gcp_ejecucion.modal_ejecucion_lista()
-    carril_rapido = "e2b_sandbox" if e2b_ok else ("modal_gpu" if modal_ok else "python_aislado_local")
+    cont_disp = ejecucion.disponible()
+    carril_rapido = (
+        "e2b_sandbox"
+        if e2b_ok
+        else ("modal_gpu" if modal_ok else ("contenedor_aislado" if cont_disp.get("disponible") else "sin_sandbox_aislado"))
+    )
     return {
-        "disponible": True,
+        "disponible": bool(e2b_ok or modal_ok or cont_disp.get("disponible")),
+        "ejecucion_host_deshabilitada": True,
         "carril_predeterminado": carril_rapido,
         "e2b_firecracker_listo": e2b_ok,
         "modal_serverless_listo": modal_ok,
+        "contenedor_aislado_listo": bool(cont_disp.get("disponible")),
         "max_bytes_insumos": MAX_BYTES_INSUMOS_CODE_AGENT,
-        "modulos_bloqueados": sorted(MODULOS_BLOQUEADOS_CODE_AGENT | {"os"}),
+        "modulos_bloqueados": sorted(MODULOS_BLOQUEADOS_CODE_AGENT),
     }
 
 
@@ -106,33 +189,6 @@ def _armar_arnés_python(insumos_limpios: dict[str, Any], codigo_usuario: str) -
     )
 
 
-def _ejecutar_python_aislado_local(script_completo: str, *, timeout_s: float = 20.0) -> dict:
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    with tempfile.TemporaryDirectory(prefix="or27-codeagent-", ignore_cleanup_errors=True) as tmp:
-        tmp_path = Path(tmp)
-        env = entorno_modelo(config_dir=tmp_path / ".sin-sesion")
-        try:
-            res = subprocess.run(
-                [sys.executable, "-I", "-B", "-X", "utf8", "-c", script_completo],
-                cwd=str(tmp_path),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=timeout_s,
-                env=env,
-                creationflags=flags,
-            )
-        except subprocess.TimeoutExpired:
-            return {"ok": False, "salida": "", "error": f"CodeAgent superó el plazo de {timeout_s}s.", "motor": "Python -I aislado"}
-        out = (res.stdout or b"").decode("utf-8", "replace")
-        err = (res.stderr or b"").decode("utf-8", "replace")
-        return {
-            "ok": res.returncode == 0,
-            "salida": out[-32768:],
-            "error": "" if res.returncode == 0 else (err or out)[-4000:],
-            "motor": "Python -I aislado (0-red AST)",
-        }
-
-
 def ejecutar_turno_code_agent(
     *,
     objetivo: str,
@@ -142,7 +198,7 @@ def ejecutar_turno_code_agent(
     timeout_s: float = 25.0,
     task_id: str = "",
 ) -> dict:
-    """Ejecuta en 1 turno un pipeline analítico sobre `INSUMOS_OR27` con confinamiento PII y verificación G2."""
+    """Ejecuta en 1 turno un pipeline analítico sobre `INSUMOS_OR27` exclusivamente en sandbox/contenedor aislado."""
     inicio = time.monotonic()
     g0 = compuertas.evaluar_g0(objetivo)
     if not g0["permitido"] and g0["estado"] != "ABSTENIDO":
@@ -162,29 +218,41 @@ def ejecutar_turno_code_agent(
 
     carril = (carril_preferido or "auto").strip().casefold()
     confinado_por_pii = False
-    if contiene_sensibles and carril in ("e2b_sandbox", "e2b_firecracker", "modal_gpu", "modal_sandbox"):
-        carril = "local"
+    if contiene_sensibles and carril in ("e2b_sandbox", "e2b_firecracker", "modal_gpu", "modal_sandbox", "kaggle_gpu", "kaggle_tpu"):
+        carril = "contenedor_aislado"
         confinado_por_pii = True
 
-    res_exec = None
-    if not contiene_sensibles and carril in ("e2b_sandbox", "e2b_firecracker", "modal_gpu", "auto"):
-        from . import gcp_ejecucion
+    from . import gcp_ejecucion
 
-        rt = "e2b_sandbox" if (carril in ("e2b_sandbox", "e2b_firecracker") or (carril == "auto" and gcp_ejecucion.e2b_ejecucion_lista())) else (
-            "modal_gpu" if (carril == "modal_gpu" or (carril == "auto" and gcp_ejecucion.modal_ejecucion_lista())) else ""
+    rt = ""
+    if not contiene_sensibles:
+        if carril in ("e2b_sandbox", "e2b_firecracker") or (carril == "auto" and gcp_ejecucion.e2b_ejecucion_lista()):
+            rt = "e2b_sandbox"
+        elif carril in ("modal_gpu", "modal_sandbox") or (carril == "auto" and gcp_ejecucion.modal_ejecucion_lista()):
+            rt = "modal_gpu"
+
+    runtime_spec = {
+        "runtime": rt or "python",
+        "contiene_sensibles": contiene_sensibles,
+        "timeout_s": int(max(5, min(120, float(timeout_s)))),
+    }
+    try:
+        res_exec = ejecucion.ejecutar(
+            script_final,
+            task_id=task_id,
+            runtime_spec=runtime_spec,
         )
-        if rt and (os.getenv("OR27_MOTOR_PRUEBAS") or "").strip().casefold() == "gcp":
-            try:
-                res_exec = ejecucion.ejecutar(
-                    script_final,
-                    task_id=task_id,
-                    runtime_spec={"runtime": rt, "contiene_sensibles": contiene_sensibles},
-                )
-            except Exception:
-                res_exec = None
-
-    if res_exec is None:
-        res_exec = _ejecutar_python_aislado_local(script_final, timeout_s=timeout_s)
+    except ValueError as exc:
+        res_exec = {
+            "ok": False,
+            "sin_sandbox_aislado": True,
+            "salida": "",
+            "error": (
+                "Ejecución en host deshabilitada por política Zero-Trust (U-1.2): "
+                f"no hay contenedor/sandbox aislado disponible ({exc})."
+            ),
+            "motor": "sin_sandbox_aislado",
+        }
 
     resultado_estructurado: dict[str, Any] = {}
     lineas_limpias: list[str] = []
@@ -203,7 +271,8 @@ def ejecutar_turno_code_agent(
 
     return {
         "ok": bool(res_exec.get("ok")) and insp_g2["valido"],
-        "motor": res_exec.get("motor", "Python -I aislado"),
+        "sin_sandbox_aislado": bool(res_exec.get("sin_sandbox_aislado")),
+        "motor": res_exec.get("motor", "contenedor_aislado"),
         "duracion_ms": round((time.monotonic() - inicio) * 1000.0, 2),
         "contiene_sensibles": contiene_sensibles,
         "confinado_por_pii": confinado_por_pii,

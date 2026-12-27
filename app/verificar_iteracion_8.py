@@ -427,7 +427,19 @@ class VerificarIteracion8OR27(unittest.TestCase):
             )
 
     def test_07_code_agent_analitico_un_turno_ast_y_confinamiento(self):
-        from app import code_agent, server
+        from app import code_agent, ejecucion, server
+
+        def _fake_container_exec(script_py: str, **_kwargs):
+            ns: dict = {}
+            exec(compile(script_py, "<contenedor_simulado>", "exec"), ns, ns)  # noqa: S102
+            # Capturar stdout real con redirect_stdout
+            import contextlib
+
+            buf = io.StringIO()
+            ns2: dict = {}
+            with contextlib.redirect_stdout(buf):
+                exec(compile(script_py, "<contenedor_simulado>", "exec"), ns2, ns2)  # noqa: S102
+            return {"ok": True, "salida": buf.getvalue(), "error": "", "motor": "Docker · Python 3.13"}
 
         codigo_analitico = (
             "ventas = INSUMOS_OR27['series']\n"
@@ -435,41 +447,62 @@ class VerificarIteracion8OR27(unittest.TestCase):
             "acumulado = sum(ventas)\n"
             "publicar_resultado({'media': media, 'acumulado': acumulado, 'n': len(ventas)})\n"
         )
-        res = code_agent.ejecutar_turno_code_agent(
-            objetivo="Calcular media y acumulado de ventas trimestrales",
-            insumos={"series": [120.0, 150.0, 180.0, 230.0]},
-            codigo_python=codigo_analitico,
-        )
-        self.assertTrue(res["ok"])
-        self.assertTrue(res["g2_artefacto"]["valido"])
-        self.assertEqual(res["resultado"], {"media": 170.0, "acumulado": 680.0, "n": 4})
-
-        for prohibido in ("import subprocess\n", "import socket\n", "import os\n", "x = eval('1+1')\n"):
-            with self.assertRaises(code_agent.ErrorSeguridadCodeAgent):
-                code_agent.validar_ast_code_agent(prohibido)
-
-        with TestClient(server.app) as client:
-            r_est = client.get("/api/code-agent/estado")
-            self.assertEqual(r_est.status_code, 200)
-            self.assertTrue(r_est.json()["disponible"])
-
-            r_ok = client.post(
-                "/api/code-agent/ejecutar",
-                json={
-                    "objetivo": "Cruce analítico de margen bruto",
-                    "insumos": {"ingresos": 500, "costos": 320},
-                    "codigo_python": "publicar_resultado({'margen': INSUMOS_OR27['ingresos'] - INSUMOS_OR27['costos']})",
-                },
+        # Sin contenedor disponible, jamás ejecuta en host sys.executable (U-1.2)
+        with patch.object(ejecucion, "ejecutar", side_effect=ValueError("Sin contenedor local")):
+            res_sin = code_agent.ejecutar_turno_code_agent(
+                objetivo="Calcular media sin contenedor",
+                insumos={"series": [1.0, 2.0]},
+                codigo_python=codigo_analitico,
             )
-            self.assertEqual(r_ok.status_code, 200)
-            self.assertTrue(r_ok.json()["ok"])
-            self.assertEqual(r_ok.json()["resultado"]["margen"], 180)
+            self.assertFalse(res_sin["ok"])
+            self.assertTrue(res_sin["sin_sandbox_aislado"])
 
-            r_blk = client.post(
-                "/api/code-agent/ejecutar",
-                json={"objetivo": "Intento inválido", "insumos": {}, "codigo_python": "import socket\n"},
+        with patch.object(ejecucion, "ejecutar", side_effect=_fake_container_exec):
+            res = code_agent.ejecutar_turno_code_agent(
+                objetivo="Calcular media y acumulado de ventas trimestrales",
+                insumos={"series": [120.0, 150.0, 180.0, 230.0]},
+                codigo_python=codigo_analitico,
             )
-            self.assertEqual(r_blk.status_code, 403)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["g2_artefacto"]["valido"])
+            self.assertEqual(res["resultado"], {"media": 170.0, "acumulado": 680.0, "n": 4})
+
+            for prohibido in (
+                "import subprocess\n",
+                "import socket\n",
+                "import os\n",
+                "import nt\n",
+                "import importlib\n",
+                "from pathlib import Path\n",
+                "x = eval('1+1')\n",
+                "x = getattr(INSUMOS_OR27, 'keys')\n",
+                "x = ().__class__\n",
+            ):
+                with self.assertRaises(code_agent.ErrorSeguridadCodeAgent):
+                    code_agent.validar_ast_code_agent(prohibido)
+
+            with TestClient(server.app) as client:
+                r_est = client.get("/api/code-agent/estado")
+                self.assertEqual(r_est.status_code, 200)
+                self.assertTrue(r_est.json()["ejecucion_host_deshabilitada"])
+
+                r_ok = client.post(
+                    "/api/code-agent/ejecutar",
+                    json={
+                        "objetivo": "Cruce analítico de margen bruto",
+                        "insumos": {"ingresos": 500, "costos": 320},
+                        "codigo_python": "publicar_resultado({'margen': INSUMOS_OR27['ingresos'] - INSUMOS_OR27['costos']})",
+                    },
+                )
+                self.assertEqual(r_ok.status_code, 200)
+                self.assertTrue(r_ok.json()["ok"])
+                self.assertEqual(r_ok.json()["resultado"]["margen"], 180)
+
+                r_blk = client.post(
+                    "/api/code-agent/ejecutar",
+                    json={"objetivo": "Intento inválido", "insumos": {}, "codigo_python": "import socket\n"},
+                )
+                self.assertEqual(r_blk.status_code, 403)
 
     def test_08_empresas_cola_durable_olas_paralelas_y_enriquecimiento(self):
         from app import cola, empresas_gemelas, server

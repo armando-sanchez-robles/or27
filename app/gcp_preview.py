@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import os
 import re
 import tempfile
 import threading
@@ -35,6 +36,25 @@ ENTRYPOINTS_BACKEND = frozenset(
 _OIDC_CACHE: dict[str, tuple[str, float]] = {}
 _OIDC_LOCK = threading.Lock()
 _TTL_OIDC_S = 45 * 60
+PUERTO_PREVIEW_DEFECTO = 8766
+CSP_SANDBOX_PREVIEW = "sandbox allow-scripts allow-forms;"
+
+
+def puerto_preview_local() -> int:
+    raw = (os.getenv("OR27_PREVIEW_PORT") or str(PUERTO_PREVIEW_DEFECTO)).strip()
+    try:
+        val = int(raw)
+        if 1024 <= val <= 65535 and val != 8765:
+            return val
+    except ValueError:
+        pass
+    return PUERTO_PREVIEW_DEFECTO
+
+
+def url_preview_local(task_id: str, subpath: str = "") -> str:
+    sufijo = (subpath or "").lstrip("/")
+    base = f"http://127.0.0.1:{puerto_preview_local()}/preview/{task_id}/"
+    return base + sufijo if sufijo else base
 
 
 class ErrorPreviewGCP(RuntimeError):
@@ -245,19 +265,14 @@ def desplegar_preview(
         ):
             cred_up = upstash_integracion.obtener_credencial_upstash()
             ns_up = upstash_integracion.namespace_redis_tarea(task_id)
-            env_contenedor.extend(
-                [
-                    {"name": "UPSTASH_REDIS_REST_URL", "value": cred_up["redis_rest_url"]},
-                    {"name": "UPSTASH_REDIS_REST_TOKEN", "value": cred_up["redis_rest_token"]},
-                    {"name": "UPSTASH_REDIS_NAMESPACE", "value": ns_up},
-                ]
-            )
-            if cred_up.get("qstash_token"):
-                env_contenedor.append({"name": "QSTASH_TOKEN", "value": cred_up["qstash_token"]})
+            # U-4.5 / A5: Jamás inyectar tokens maestros de cuenta completa (UPSTASH_REDIS_REST_TOKEN / QSTASH_TOKEN)
+            # directamente al contenedor que ejecuta código arbitrario generado por el LLM.
+            env_contenedor.append({"name": "UPSTASH_REDIS_NAMESPACE", "value": ns_up})
             meta_upstash = {
                 "namespace": ns_up,
                 "redis_host": _uparse.urlsplit(cred_up["redis_rest_url"]).hostname or "",
-                "qstash_habilitado": bool(cred_up.get("qstash_token")),
+                "credencial_maestra_inyectada": False,
+                "qstash_habilitado": False,
             }
     except Exception:
         meta_upstash = None
@@ -346,9 +361,9 @@ def desplegar_preview(
         "motor_detectado": motor_detectado,
         "privado_iam": True,
         "scale_to_zero": True,
-        "local_url": f"/preview/{task_id}/",
-        "console_url": f"/preview/{task_id}/_or27_console",
-        "docs_url": f"/preview/{task_id}/docs",
+        "local_url": url_preview_local(task_id, ""),
+        "console_url": url_preview_local(task_id, "_or27_console"),
+        "docs_url": url_preview_local(task_id, "docs"),
         "sha256_paquete": sha_in,
         "neon_branch": meta_neon_branch,
         "upstash_redis": meta_upstash,
@@ -598,4 +613,8 @@ def proxificar_peticion_preview(
     if "text/html" in content_type.lower() and metodo.upper() != "HEAD":
         resp_body = reescribir_html_preview(resp_body, task_id)
 
+    limpias["Content-Security-Policy"] = CSP_SANDBOX_PREVIEW
+    limpias["X-Content-Type-Options"] = "nosniff"
+    limpias["Referrer-Policy"] = "no-referrer"
+    limpias["Cross-Origin-Resource-Policy"] = "cross-origin"
     return status, limpias, resp_body

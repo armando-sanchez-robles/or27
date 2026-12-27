@@ -217,36 +217,57 @@ class VerificarPreviewSandbox(unittest.TestCase):
         )
         self.assertEqual(r_cross.status_code, 403)
 
-        # Bloquear invocación desde una página /preview/ hacia /api/ interna de OR27
+        # Bloquear invocación desde una página /preview/ o desde origen opaco null hacia /api/ interna de OR27
         r_escape = self.client.get(
             "/api/sesion",
             headers={"Sec-Fetch-Site": "same-origin", "Referer": f"http://testserver/preview/{tid}/"},
         )
         self.assertEqual(r_escape.status_code, 403)
+        r_null_origin = self.client.get("/api/sesion", headers={"Origin": "null"})
+        self.assertEqual(r_null_origin.status_code, 403)
 
-        # Permitir POST same-origin dentro de la app previsualizada usando la cookie SameSite=Strict or27_csrf
-        with patch.object(
-            gcp_preview,
-            "proxificar_peticion_preview",
-            return_value=(201, {"Content-Type": "application/json"}, b'{"id":7,"ok":true}'),
-        ):
-            r_app_post = self.client.post(
-                f"/preview/{tid}/api/items",
-                json={"nombre": "monitor"},
-                headers={"Sec-Fetch-Site": "same-origin", "Origin": "http://testserver"},
-            )
-            self.assertEqual(r_app_post.status_code, 201, r_app_post.text)
-            self.assertEqual(r_app_post.headers.get("x-frame-options"), "SAMEORIGIN")
-            self.assertEqual(r_app_post.json()["id"], 7)
-
-        # Sin cookie ni X-OR27-Token en contexto navegador same-origin -> rechazado 403
-        self.client.cookies.clear()
-        r_sin_cookie = self.client.post(
+        # U-1.7: El puerto de control (:8765) jamás renderiza HTML no confiable inline; redirige 307 al origen aislado (:8766)
+        r_redir = self.client.get(f"/preview/{tid}/", follow_redirects=False)
+        self.assertEqual(r_redir.status_code, 307)
+        self.assertIn(":8766/preview/", r_redir.headers.get("location", ""))
+        self.assertIn("sandbox allow-scripts allow-forms", r_redir.headers.get("content-security-policy", ""))
+        # Mutaciones directas a /preview/ en :8765 son bloqueadas (403)
+        r_post_ctrl = self.client.post(
             f"/preview/{tid}/api/items",
             json={"nombre": "monitor"},
-            headers={"Sec-Fetch-Site": "same-origin"},
+            headers={"Sec-Fetch-Site": "same-origin", "Origin": "http://testserver", "X-OR27-Token": tok},
         )
-        self.assertEqual(r_sin_cookie.status_code, 403)
+        self.assertEqual(r_post_ctrl.status_code, 403)
+
+        # En el origen aislado de preview (preview_app :8766), la app funciona con CSP sandbox opaco (sin allow-same-origin) y 0 endpoints /api/
+        with TestClient(server.preview_app) as prev_client:
+            self.assertEqual(prev_client.get("/api/sesion").status_code, 404)
+            with patch.object(
+                gcp_preview,
+                "proxificar_peticion_preview",
+                return_value=(
+                    201,
+                    {"Content-Type": "application/json", "Content-Security-Policy": gcp_preview.CSP_SANDBOX_PREVIEW},
+                    b'{"id":7,"ok":true}',
+                ),
+            ):
+                r_app_post = prev_client.post(
+                    f"/preview/{tid}/api/items",
+                    json={"nombre": "monitor"},
+                    headers={"Origin": "null", "Sec-Fetch-Site": "cross-site"},
+                )
+                self.assertEqual(r_app_post.status_code, 201, r_app_post.text)
+                csp = r_app_post.headers.get("content-security-policy", "")
+                self.assertIn("sandbox allow-scripts allow-forms", csp)
+                self.assertNotIn("allow-same-origin", csp)
+                self.assertEqual(r_app_post.json()["id"], 7)
+            # Origen externo arbitrario contra :8766 es bloqueado con 403
+            r_ext_evil = prev_client.post(
+                f"/preview/{tid}/api/items",
+                json={"nombre": "ataque"},
+                headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+            )
+            self.assertEqual(r_ext_evil.status_code, 403)
 
         # Destruir sandbox
         with patch.object(gcp_preview, "destruir_preview", return_value={"estado": "detenido", "eliminado_cloud_run": True}):

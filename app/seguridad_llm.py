@@ -354,6 +354,9 @@ def redactar_pii_y_secretos_l1(texto: str, *, redactar_emails: bool = True) -> d
     def _reemplazar_tarjeta(match: re.Match) -> str:
         nonlocal conteo
         cand = match.group(0)
+        # Excluir prefijos de timestamp ISO/OR27 YYYYMMDD-HHMMSS (14 dígitos que 1 de cada 10 segundos cumplen mod 10)
+        if re.fullmatch(r"20\d{6}-\d{6}", cand.strip()):
+            return cand
         if validar_luhn(cand):
             conteo += 1
             tipos.add("TARJETA")

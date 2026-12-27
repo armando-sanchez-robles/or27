@@ -655,16 +655,27 @@ def ejecutar_verificacion_g2_hardware_twin(
     if sim.cola_can:
         sim.arbitrar_y_despachar_bus_can()
 
-    # Si existe un nodo controlador Python explícito (`ecu_controller.py` / `controlador_ecu.py`), ejecutar su autoprueba aislada
+    # Si existe un nodo controlador Python explícito (`ecu_controller.py` / `controlador_ecu.py`), ejecutar su autoprueba en contenedor aislado (jamás en host · U-1.3)
     salida_controlador = ""
     for nombre_ctrl in ("ecu_controller.py", "controlador_ecu.py"):
         ruta_ctrl = next((rk for rk in mapa_archivos if rk.casefold().rsplit("/", 1)[-1] == nombre_ctrl), "")
         if ruta_ctrl:
             res_ctrl = _ejecutar_controlador_ecu_aislado(mapa_archivos)
             salida_controlador = (res_ctrl.get("salida") or res_ctrl.get("error") or "")[:1200]
-            resultados_escenarios.append({"escenario": f"ejecucion_aislada_{nombre_ctrl}", "ok": bool(res_ctrl["ok"])})
-            if not res_ctrl["ok"]:
-                hallazgos_bloqueantes.append(f"El controlador {nombre_ctrl} falló en el banco virtual: {salida_controlador[:320]}")
+            if res_ctrl.get("ok") is None:
+                resultados_escenarios.append(
+                    {
+                        "escenario": f"ejecucion_aislada_{nombre_ctrl}",
+                        "ok": None,
+                        "omitido_sin_contenedor": True,
+                    }
+                )
+            else:
+                resultados_escenarios.append({"escenario": f"ejecucion_aislada_{nombre_ctrl}", "ok": bool(res_ctrl["ok"])})
+                if res_ctrl["ok"] is False:
+                    hallazgos_bloqueantes.append(
+                        f"El controlador {nombre_ctrl} falló en el contenedor aislado: {salida_controlador[:320]}"
+                    )
             break
 
     emuladores = detectar_emuladores_hardware_locales()
@@ -691,48 +702,54 @@ def ejecutar_verificacion_g2_hardware_twin(
 
 
 def _ejecutar_controlador_ecu_aislado(mapa_archivos: dict[str, str]) -> dict[str, Any]:
-    """Ejecuta `ecu_controller.py` / `controlador_ecu.py` en directorio temporal con `entorno_modelo()` (0 secretos)."""
-    with tempfile.TemporaryDirectory(prefix="or27-ecu-twin-") as tmp:
-        base = Path(tmp)
-        entrypoint = ""
-        for rel, cont in mapa_archivos.items():
-            seguro = Path(rel)
-            if seguro.is_absolute() or ".." in seguro.parts:
-                continue
-            dest = base / seguro
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(cont, encoding="utf-8")
-            if dest.name.casefold() in ("ecu_controller.py", "controlador_ecu.py"):
-                entrypoint = str(dest)
-        if not entrypoint:
-            return {"ok": True, "salida": ""}
-        env = seguridad_azure.entorno_modelo()
-        env["PYTHONUTF8"] = "1"
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
-        try:
-            proc = subprocess.run(
-                [sys.executable, "-X", "utf8", "-B", entrypoint],
-                cwd=str(base),
-                env=env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=15,
-                creationflags=_FLAGS,
-            )
-            return {
-                "ok": proc.returncode == 0,
-                "salida": (proc.stdout or "")[:2000],
-                "error": (proc.stderr or "")[:2000],
-            }
-        except Exception as exc:
-            return {"ok": False, "salida": "", "error": str(exc)}
+    """Ejecuta `ecu_controller.py` / `controlador_ecu.py` exclusivamente en contenedor aislado (Cloud Run / Docker / WASI), jamás sobre `sys.executable` del host (U-1.3)."""
+    from . import ejecucion
+
+    codigo_entry = ""
+    for rel, cont in mapa_archivos.items():
+        seguro = Path(rel)
+        if seguro.is_absolute() or ".." in seguro.parts:
+            continue
+        if seguro.name.casefold() in ("ecu_controller.py", "controlador_ecu.py"):
+            codigo_entry = str(cont or "")
+            break
+    if not codigo_entry:
+        return {"ok": True, "salida": ""}
+    try:
+        res = ejecucion.ejecutar(
+            codigo_entry,
+            runtime_spec={"runtime": "python", "comando_id": "python_script", "timeout_s": 20},
+        )
+        return {
+            "ok": res.get("ok"),
+            "salida": str(res.get("salida") or "")[:2000],
+            "error": str(res.get("error") or "")[:2000],
+            "motor": res.get("motor", "contenedor_aislado"),
+        }
+    except ValueError as exc:
+        return {
+            "ok": None,
+            "sin_contenedor_aislado": True,
+            "salida": "",
+            "error": f"Ejecución de controlador ECU en host deshabilitada (U-1.3): {exc}",
+            "motor": "sin_contenedor_aislado",
+        }
 
 
 # ---------------------------------------------------------------------------
-# 5. Ejecución Efímera en el Carril `axion_arm64` con Contabilidad FOCUS
+# 5. Ejecución Efímera en el Carril `axion_arm64` (Sin Ejecución Local Engañosa)
 # ---------------------------------------------------------------------------
+
+def axion_runner_remoto_disponible() -> bool:
+    """Devuelve True únicamente si existe un runner Arm64 remoto real aprovisionado en GCP (`OR27_AXION_REMOTE_JOB`)."""
+    remote_job = (os.getenv("OR27_AXION_REMOTE_JOB") or "").strip()
+    if not remote_job:
+        return False
+    try:
+        return seguridad_gcp.ruta_secreto_gcp().is_file()
+    except Exception:
+        return False
+
 
 def ejecutar_en_axion_arm64_efimero(
     codigo_o_archivos: str | list[dict[str, Any]],
@@ -742,7 +759,7 @@ def ejecutar_en_axion_arm64_efimero(
     task_id: str = "",
     turno: int = 1,
 ) -> dict[str, Any]:
-    """Valida portabilidad `Armv9`, verifica cuota Spot y ejecuta la carga aislada registrando FinOps FOCUS."""
+    """Valida portabilidad `Armv9` y cuota Spot; rechaza simular ejecución local en host x86_64 ni registrar cargos ficticios FinOps (U-1.3 / A3)."""
     archivos = (
         [{"ruta": "programa.py", "contenido": codigo_o_archivos}]
         if isinstance(codigo_o_archivos, str)
@@ -754,6 +771,7 @@ def ejecutar_en_axion_arm64_efimero(
         detalle = "; ".join(f"{b['ruta']} [{b['regla']}]: {b['detalle']}" for b in auditoria["bloqueantes"])
         return {
             "ok": False,
+            "disponible_remoto": axion_runner_remoto_disponible(),
             "salida": "",
             "error": f"Bloqueado por auditoría de portabilidad Armv9 (Google Axion): {detalle}",
             "motor": f"Google Axion Arm64 ({cuota['machine_type']} Spot · Gate Armv9)",
@@ -766,85 +784,56 @@ def ejecutar_en_axion_arm64_efimero(
         machine_type=cuota["machine_type"],
         ttl_segundos=timeout_s,
     )
-    inicio = time.monotonic()
-    if task_id:
-        eventos.BUS.emitir(
-            task_id,
-            "SANDBOX_STATE",
-            {
-                "state": "ejecutando_axion_arm64_spot",
-                "lane": "axion_arm64",
-                "machine_type": cuota["machine_type"],
-                "region": spec_vm["region"],
-            },
-            turno=turno,
-            actor="gcp-axion",
-        )
-
-    # Ejecución aislada sin credenciales del script Python/test cuando está presente, garantizando limpieza total
-    salida_proc = ""
-    err_proc = ""
-    ok_proc = True
-    py_entry = next((a for a in archivos if str(a.get("ruta") or "").casefold().endswith(".py")), None)
-    if py_entry is not None:
-        with tempfile.TemporaryDirectory(prefix="or27-axion-exec-") as tmp:
-            base = Path(tmp)
-            for a in archivos:
-                rel = Path(str(a["ruta"]))
-                if rel.is_absolute() or ".." in rel.parts:
-                    continue
-                dst = base / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_text(str(a.get("contenido") or ""), encoding="utf-8")
-            env = seguridad_azure.entorno_modelo()
-            env["PYTHONUTF8"] = "1"
-            env["PYTHONDONTWRITEBYTECODE"] = "1"
-            env["OR27_TARGET_ISA"] = "aarch64-armv9-axion"
-            proc = subprocess.run(
-                [sys.executable, "-X", "utf8", "-B", str(base / py_entry["ruta"])],
-                cwd=str(base),
-                env=env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=min(120, max(10, int(timeout_s))),
-                creationflags=_FLAGS,
+    if not axion_runner_remoto_disponible():
+        if task_id:
+            eventos.BUS.emitir(
+                task_id,
+                "DIAGNOSTIC_SIGNAL",
+                {
+                    "signal": "AXION_ARM64_REMOTE_RUNNER_UNAVAILABLE",
+                    "lane": "axion_arm64",
+                    "machine_type": cuota["machine_type"],
+                },
+                turno=turno,
+                actor="gcp-axion",
             )
-            ok_proc = proc.returncode == 0
-            salida_proc = (proc.stdout or "")[:16000]
-            err_proc = (proc.stderr or "")[:16000]
+        return {
+            "ok": None,
+            "disponible_remoto": False,
+            "salida": "",
+            "error": (
+                "Carril axion_arm64 no disponible para ejecución: no hay runner Arm64 remoto aprovisionado "
+                "(`OR27_AXION_REMOTE_JOB`). La ejecución local en host x86_64 y los cargos ficticios FinOps "
+                "están deshabilitados por política Zero-Trust (U-1.3)."
+            ),
+            "motor": f"Google Axion Arm64 ({cuota['machine_type']} Spot · runner remoto no aprovisionado)",
+            "auditoria_arm64": auditoria,
+            "vm_spec_zero_trust": spec_vm,
+            "duracion_s": 0.0,
+            "artefactos": [],
+        }
 
-    dur_real = max(0.05, time.monotonic() - inicio)
-    # Contabilizar en cost_ledger bajo proveedor 'gcp' (cubierto por créditos mensuales GCP -> desembolso_neto_usd = 0.0)
-    if task_id:
-        finops.registrar_uso_y_costo(
-            task_id=task_id,
-            turno=turno,
-            agent_role="ejecucion_axion_arm64",
-            proveedor_cli="gcp",
-            modelo=f"axion:{cuota['machine_type']}-spot",
-            region=spec_vm["region"],
-            vcpu_segundos=round(dur_real * 2.0, 4),
-            gib_segundos=round(dur_real * 4.0, 4),
-        )
-        eventos.BUS.emitir(
-            task_id,
-            "SANDBOX_STATE",
-            {"state": "limpio", "lane": "axion_arm64", "machine_type": cuota["machine_type"]},
-            turno=turno,
-            actor="gcp-axion",
-        )
+    from . import gcp_ejecucion
 
+    inicio = time.monotonic()
+    res_remoto = gcp_ejecucion.ejecutar_cloud_run_job(
+        archivos,
+        {
+            "runtime": "python",
+            "comando_id": "python_script",
+            "entrypoint": str(archivos[0].get("ruta") or "programa.py"),
+            "timeout_s": min(900, max(10, int(timeout_s))),
+            "cloud_run_job_override": (os.getenv("OR27_AXION_REMOTE_JOB") or "").strip(),
+        },
+        task_id=task_id,
+        turno=turno,
+    )
     return {
-        "ok": ok_proc,
-        "salida": salida_proc,
-        "error": err_proc,
-        "motor": f"Google Axion Arm64 ({cuota['machine_type']} Spot · {spec_vm['region']})",
+        **res_remoto,
+        "disponible_remoto": True,
         "auditoria_arm64": auditoria,
         "vm_spec_zero_trust": spec_vm,
-        "duracion_s": round(dur_real, 4),
-        "artefactos": [],
+        "duracion_s": round(max(0.01, time.monotonic() - inicio), 4),
     }
 
 
@@ -906,6 +895,8 @@ def estado_physical_ai_or27() -> dict[str, Any]:
     return {
         "disponible": True,
         "carril_axion_arm64": {
+            "ejecucion_remota_disponible": axion_runner_remoto_disponible(),
+            "ejecucion_local_host_deshabilitada": True,
             "gcp_control_plane_listo": gcp_ok,
             "region": cuotas["region_obligatoria"],
             "maquinas_spot_permitidas": list(cuotas["maquinas_spot_permitidas"]),

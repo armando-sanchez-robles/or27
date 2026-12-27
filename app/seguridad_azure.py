@@ -16,6 +16,98 @@ class DATA_BLOB(ctypes.Structure):
     _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
 
 
+# Lista blanca mínima para herramientas/sandboxes locales (0 perfiles de usuario, 0 llaves API/Cloud/DB)
+_VARIABLES_SANDBOX_MINIMO = frozenset({
+    "systemroot",
+    "windir",
+    "comspec",
+    "pathext",
+    "path",
+    "temp",
+    "tmp",
+    "tmpdir",
+    "lang",
+    "lc_all",
+    "lc_ctype",
+    "tz",
+    "os",
+    "processor_architecture",
+    "number_of_processors",
+    "pythonioencoding",
+    "pythonutf8",
+    "pythondontwritebytecode",
+    "no_color",
+    "term",
+})
+
+# Variables de directorio de perfil de usuario necesarias únicamente para CLIs con sesión OAuth/suscripción local
+_VARIABLES_PERFIL_OS_CLI = frozenset({
+    "userprofile",
+    "home",
+    "homedrive",
+    "homepath",
+    "appdata",
+    "localappdata",
+    "xdg_config_home",
+    "xdg_cache_home",
+    "xdg_data_home",
+    "xdg_state_home",
+    "programdata",
+    "programfiles",
+    "programfiles(x86)",
+    "commonprogramfiles",
+    "commonprogramfiles(x86)",
+    "username",
+    "user",
+    "logname",
+    "computername",
+    "userdomain",
+    "ssl_cert_file",
+    "ssl_cert_dir",
+    "requests_ca_bundle",
+    "curl_ca_bundle",
+    "node_extra_ca_certs",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+})
+
+# Variables específicas de sesión OAuth/suscripción permitidas únicamente para su propio CLI (jamás API keys PAYG)
+_VARIABLES_ESPECIFICAS_POR_CLI: dict[str, frozenset[str]] = {
+    "claude": frozenset({"claude_config_dir", "anthropic_auth_token"}),
+    "codex": frozenset({"codex_home"}),
+    "qwen": frozenset({"qwen_home"}),
+    "kimi": frozenset({"kimi_home"}),
+    "grok": frozenset({"grok_config"}),
+    "vibe": frozenset({"vibe_home"}),
+    "agy": frozenset({"agy_home"}),
+    "opencode": frozenset({"opencode_config_dir"}),
+    "ollama": frozenset({"ollama_host"}),
+    "mmx": frozenset({"minimax_config_dir"}),
+    "gemini": frozenset({"gemini_cli_home"}),
+}
+
+_EXCEPCIONES_OAUTH_SUSCRIPCION_CLI = frozenset({"anthropic_auth_token"})
+
+# Lista adicional de bloqueo explícito en caso de colisión accidental: jamás heredar ningún token/secreto/CSRF
+_PATRONES_SECRETO_NUNCA_HEREDAR = (
+    "_api_key",
+    "_apikey",
+    "_secret",
+    "_token",
+    "_password",
+    "_passwd",
+    "_dsn",
+    "database_url",
+    "or27_csrf_",
+    "or27_virtual_",
+    "or27_vk_",
+    "or27_mcp_",
+    "google_application_credentials",
+    "cloudsdk_core_account",
+)
+
+
 def ruta_secreto():
     if os.name != "nt" or not os.getenv("LOCALAPPDATA"):
         raise ErrorSeguridadAzure("El almacén protegido requiere Windows y LOCALAPPDATA.")
@@ -109,28 +201,50 @@ def cargar_secreto(ruta=None):
     return datos
 
 
-def entorno_modelo(base=None, config_dir=None):
-    entorno = dict(os.environ if base is None else base)
-    prefijos = ("azure_", "arm_", "msi_", "imds_", "identity_", "tf_var_arm_", "or27_azure_",
-                "pg", "postgres", "database_url", "or27_db_",
-                "google_application_credentials", "google_cloud_", "google_api_key",
-                "gcloud_", "cloudsdk_", "gemini_api_key", "vertex_", "or27_gcp_", "or27_google_",
-                "or27_gemini_", "or27_lyria_", "lyria_",
-                "kaggle_", "or27_kaggle_", "modal_", "or27_modal_", "neon_", "or27_neon_", "aws_",
-                "upstash_", "qstash_", "or27_upstash_", "deepgram_", "or27_deepgram_",
-                "wolfram_", "or27_wolfram_", "groq_", "or27_groq_",
-                "cerebras_", "or27_cerebras_", "tavily_", "or27_tavily_",
-                "cohere_", "co_api_", "or27_cohere_", "fred_", "or27_fred_",
-                "tiingo_", "or27_tiingo_", "nvidia_", "ngc_", "nim_", "or27_nvidia_",
-                "e2b_", "or27_e2b_", "or27_virtual_", "or27_mcp_", "or27_vk_")
-    for clave in list(entorno):
-        if clave.casefold().startswith(prefijos):
-            entorno.pop(clave, None)
-    # Blindaje anti-recursión: impide que un subagente interno invocado por OR27 re-invoque el servidor MCP de OR27
-    entorno["OR27_SUBAGENTE_INTERNO"] = "1"
+def _aplicar_aislamiento_directorios_cloud(salida: dict[str, str], config_dir) -> dict[str, str]:
+    salida["OR27_SUBAGENTE_INTERNO"] = "1"
     if config_dir is not None:
         Path(config_dir).mkdir(parents=True, exist_ok=True)
-        entorno["AZURE_CONFIG_DIR"] = str(config_dir)
-        entorno["CLOUDSDK_CONFIG"] = str(config_dir)
-        entorno["KAGGLE_CONFIG_DIR"] = str(config_dir)
-    return entorno
+        salida["AZURE_CONFIG_DIR"] = str(config_dir)
+        salida["CLOUDSDK_CONFIG"] = str(config_dir)
+        salida["KAGGLE_CONFIG_DIR"] = str(config_dir)
+    return salida
+
+
+def entorno_sandbox_minimo(base=None, config_dir=None) -> dict[str, str]:
+    """Lista blanca estricta mínima para procesos/herramientas locales (0 llaves API, 0 perfil de usuario)."""
+    origen = os.environ if base is None else base
+    salida: dict[str, str] = {}
+    for clave, valor in origen.items():
+        low = clave.casefold()
+        if low in _VARIABLES_SANDBOX_MINIMO and not any(p in low for p in _PATRONES_SECRETO_NUNCA_HEREDAR):
+            salida[clave] = str(valor)
+    salida.setdefault("PYTHONUTF8", "1")
+    salida.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+    return _aplicar_aislamiento_directorios_cloud(salida, config_dir)
+
+
+def entorno_cli_suscripcion(cli: str = "", base=None, config_dir=None) -> dict[str, str]:
+    """Lista blanca estricta por CLI de suscripción (0 herencia de ANTHROPIC_API_KEY, OPENAI_API_KEY, GITHUB_TOKEN, CSRF, Cloud o BD)."""
+    origen = os.environ if base is None else base
+    cli_norm = (cli or "").strip().casefold()
+    extras_cli = (
+        _VARIABLES_ESPECIFICAS_POR_CLI.get(cli_norm, frozenset())
+        if cli_norm
+        else frozenset().union(*_VARIABLES_ESPECIFICAS_POR_CLI.values())
+    )
+    permitidas = _VARIABLES_SANDBOX_MINIMO | _VARIABLES_PERFIL_OS_CLI | extras_cli
+    salida: dict[str, str] = {}
+    for clave, valor in origen.items():
+        low = clave.casefold()
+        if low in permitidas and (
+            low in _EXCEPCIONES_OAUTH_SUSCRIPCION_CLI
+            or not any(p in low for p in _PATRONES_SECRETO_NUNCA_HEREDAR)
+        ):
+            salida[clave] = str(valor)
+    return _aplicar_aislamiento_directorios_cloud(salida, config_dir)
+
+
+def entorno_modelo(base=None, config_dir=None, *, cli: str = ""):
+    """Construye el entorno purgado por lista blanca estricta para invocaciones a modelos/CLIs."""
+    return entorno_cli_suscripcion(cli, base=base, config_dir=config_dir)

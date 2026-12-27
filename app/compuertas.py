@@ -10,6 +10,7 @@ RUNTIMES_VALIDOS = frozenset({
     "node",
     "shell",
     "sql",
+    "axion_arm64",
     "vertex_sandbox",
     "cloud_run_l4",
     "colab_gpu",
