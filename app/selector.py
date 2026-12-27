@@ -127,31 +127,39 @@ class Selector:
         errores = []
         ultimo = None
         for _ in range(3):
-            if cola.cancelacion_solicitada(self.tarea["id"]):
+            proveedores.limpiar_metadatos_llamada()
+            with self._lock:
+                tid_actual = self.tarea["id"]
+            if cola.cancelacion_solicitada(tid_actual):
                 raise cola.TrabajoCancelado("Ejecución cancelada por solicitud del usuario.")
+            es_sonda_cb = False
             with self._lock:
                 opciones = [p for p in opciones if proveedores.suscripcion_id_ruta(p[1]) not in self.inactivos]
                 if not opciones:
                     break
-                indice_sano = next(
-                    (
-                        i
-                        for i, p in enumerate(opciones)
-                        if proveedores.suscripcion_id_ruta(p[1]) != ultimo
-                        and resiliencia.CIRCUITOS.permite_ejecucion(p[1].clave)[0]
-                    ),
-                    None,
-                )
+                indice_sano = None
+                estado_cb_elegido = ""
+                for i, p in enumerate(opciones):
+                    if proveedores.suscripcion_id_ruta(p[1]) == ultimo:
+                        continue
+                    ok_cb, st_cb = resiliencia.CIRCUITOS.permite_ejecucion(p[1].clave)
+                    if ok_cb:
+                        indice_sano = i
+                        estado_cb_elegido = st_cb
+                        break
                 if indice_sano is None:
-                    indice_sano = next(
-                        (i for i, p in enumerate(opciones) if resiliencia.CIRCUITOS.permite_ejecucion(p[1].clave)[0]),
-                        None,
-                    )
+                    for i, p in enumerate(opciones):
+                        ok_cb, st_cb = resiliencia.CIRCUITOS.permite_ejecucion(p[1].clave)
+                        if ok_cb:
+                            indice_sano = i
+                            estado_cb_elegido = st_cb
+                            break
                 indice = (
                     indice_sano
                     if indice_sano is not None
                     else next((i for i, p in enumerate(opciones) if proveedores.suscripcion_id_ruta(p[1]) != ultimo), 0)
                 )
+                es_sonda_cb = estado_cb_elegido == "HALF_OPEN"
                 _, ruta, motivo = opciones.pop(indice)
                 if rol == "complejo":
                     ruta = replace(ruta, complejo=True)
@@ -161,11 +169,18 @@ class Selector:
                     motivo += " Alternativa tras " + errores[-1] + "."
                 if step is not None:
                     step.update(modelo=ruta.clave, estado="ejecutando")
-                estado.actualizar(self.tarea, stage=f"{etapa} · {ruta.modelo}")
+                try:
+                    estado.actualizar(self.tarea, stage=f"{etapa} · {ruta.modelo}")
+                except estado.ConflictoEstado:
+                    reciente = estado.obtener(self.tarea["id"])
+                    self.tarea.update(generation=reciente["generation"], updated=reciente["updated"])
+                    estado.actualizar(self.tarea, stage=f"{etapa} · {ruta.modelo}")
+                flujo_t = dict(self.tarea.get("flujo") or {})
+                solicitud_ctx = str(flujo_t.get("actual") or self.tarea.get("request") or "")
+                turno_act = estado.turno_actual(self.tarea)
             inicio = time.monotonic()
             error = costo = None
             real = ""
-            flujo_t = self.tarea.get("flujo") or {}
             contiene_sensibles = bool((flujo_t.get("g0") or {}).get("contiene_sensibles"))
             perfil_raw = str(flujo_t.get("perfil_mcp") or "P0").strip().upper()
             if rol == "revision" or (perfil_raw == "P1" and contiene_sensibles):
@@ -188,14 +203,14 @@ class Selector:
                 actor=ruta.clave,
             )
             manifiesto = None
+            sonda_cerrada = False
             try:
                 if existente:
                     datos, real, costo = existente["datos"], existente["real"], existente["cost"]
                     manifiesto = existente.get("manifest") or {}
                 else:
-                    solicitud_ctx = str(flujo_t.get("actual") or self.tarea.get("request") or "")
                     with proveedores.contexto_llamada(
-                        task_id=self.tarea["id"],
+                        task_id=tid_actual,
                         turno=turno_act,
                         etapa=etapa,
                         rol=rol,
@@ -218,14 +233,18 @@ class Selector:
                         parametros_degradados=meta_cli.get("degraded_params"),
                         procedencia=etapa,
                         prompt_meta=meta_prompt,
+                        usage=meta_cli.get("usage") if isinstance(meta_cli.get("usage"), dict) else None,
                     )
                     estado.guardar_captura(
-                        self.tarea["id"], etapa, ruta.clave, digest, datos, real, costo, manifest=manifiesto
+                        tid_actual, etapa, ruta.clave, digest, datos, real, costo, manifest=manifiesto
                     )
                 validar(datos, schema)
                 salida = comprobar(datos)
             except Fallo as e:
                 error = e
+            finally:
+                if es_sonda_cb and not sonda_cerrada:
+                    resiliencia.CIRCUITOS.liberar_sonda(ruta.clave)
             duracion = time.monotonic() - inicio
             evento = existente["event_id"] if existente else None
             registro_finops = None
@@ -295,8 +314,10 @@ class Selector:
             if error is None:
                 resiliencia.CIRCUITOS.registrar_exito(ruta.clave)
                 return salida, ruta.clave, evento
-            if resiliencia.es_error_transitorio_proveedor(error.codigo, str(error)):
-                resiliencia.CIRCUITOS.registrar_fallo(ruta.clave, es_transitorio=True)
+            resiliencia.CIRCUITOS.registrar_fallo(
+                ruta.clave,
+                es_transitorio=resiliencia.es_error_transitorio_proveedor(error.codigo, str(error)),
+            )
             ultimo = proveedores.suscripcion_id_ruta(ruta)
             errores.append(f"{ruta.clave} ({error.codigo})")
             with self._lock:

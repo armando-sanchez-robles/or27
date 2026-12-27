@@ -44,6 +44,7 @@ def construir_manifiesto_llamada(
     parametros_degradados: list[str] | None = None,
     procedencia: str = "orquestador",
     prompt_meta: dict | None = None,
+    usage: dict | None = None,
 ) -> dict:
     salida = {
         "model_requested": modelo_solicitado,
@@ -56,6 +57,8 @@ def construir_manifiesto_llamada(
         "degraded_params": parametros_degradados or [],
         "provenance": procedencia,
     }
+    if isinstance(usage, dict) and usage:
+        salida["usage"] = dict(usage)
     if isinstance(prompt_meta, dict):
         salida.update(prompt_meta)
     return salida

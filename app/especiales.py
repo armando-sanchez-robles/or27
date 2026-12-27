@@ -151,10 +151,23 @@ def generar_imagen(t, root):
     datos = ruta.read_bytes()
     exigir(hashlib.sha256(datos).hexdigest() == info["sha256"], "La imagen cambió desde su generación.")
     if not dictamenes_actuales(t):
-        revisor = "vertex:gemini-vision" if usa_gcp else ("codex:" + imagen.VISOR)
+        familia_gen = "gemini" if usa_gcp else "openai"
+        revisor_inicial = ("codex:" + imagen.VISOR) if (usa_gcp and imagen.BIN) else ("vertex:gemini-vision" if usa_gcp else ("codex:" + imagen.VISOR))
         try:
-            invocar_rev = (lambda: imagen.revisar(solicitud(t), ruta, referencias=refs)) if refs else (lambda: imagen.revisar(solicitud(t), ruta))
-            juicio, _ = operacion(t, 1, revisor, imagen.VERSION, invocar_rev)
+            juicio, _ = operacion(
+                t,
+                1,
+                revisor_inicial,
+                imagen.VERSION,
+                lambda: imagen.revisar(
+                    solicitud(t),
+                    ruta,
+                    referencias=refs or None,
+                    familia_generadora=familia_gen,
+                ),
+            )
+            revisor = imagen.ultimo_revisor_imagen(revisor_inicial)
+            t["plan"][1]["modelo"] = revisor
         except Fallo as exc:
             juicio = dict(veredicto="INCIERTO", evidencia="No se pudo completar la revisión visual. " + str(exc),
                           cambios="Comprueba la imagen manualmente antes de usarla.")
@@ -176,7 +189,21 @@ def generar_imagen(t, root):
                                             turno=turno(t), version=2, sha256=hashlib.sha256(datos).hexdigest())
             db.actualizar(t)
             try:
-                juicio2, _ = operacion(t, 1, revisor, imagen.VERSION, lambda: imagen.revisar(solicitud(t), ruta, referencias=refs))
+                juicio2, _ = operacion(
+                    t,
+                    1,
+                    revisor_inicial,
+                    imagen.VERSION,
+                    lambda: imagen.revisar(
+                        solicitud(t),
+                        ruta,
+                        referencias=refs or None,
+                        familia_generadora="gemini",
+                    ),
+                )
+                revisor2 = imagen.ultimo_revisor_imagen(revisor_inicial)
+                revisor = revisor2
+                t["plan"][1]["modelo"] = revisor2
             except Fallo as exc:
                 juicio2 = dict(veredicto="INCIERTO", evidencia="No se pudo completar la segunda revisión visual. " + str(exc),
                                cambios="Comprueba la imagen manualmente antes de usarla.")
@@ -389,12 +416,42 @@ def generar_multimedia(t, selector, root):
         }
     leer_version(t, publicar=True)
     resumen_g2 = ", ".join(f"{a['ruta']} ({a['bytes']} B, sha256={a['sha256'][:12]})" for a in res_mm["artefactos"])
-    t["plan"][2].update(estado="completado", modelo="G2-Media")
-    guardar_juicio(
-        t,
-        {"veredicto": "APROBADO", "evidencia": f"Artefactos multimedia verificados por G2-Media: {resumen_g2}", "cambios": ""},
-        "G2-Media",
+    modo_deg = bool(res_mm.get("modo_degradado")) or any(
+        bool(a.get("modo_degradado") or a.get("sintetico")) for a in res_mm["artefactos"]
     )
+    if modo_deg:
+        flow["modo_degradado"] = True
+    t["plan"][2]["estado"] = "ejecutando"
+    try:
+        dictaminar(
+            t,
+            selector,
+            leer_version(t, incluir_binarios=True),
+            contexto={"g2_media_artefactos": res_mm["artefactos"], "resumen_g2": resumen_g2, "modo_degradado": modo_deg},
+        )
+        revisor_mm = dictamenes_actuales(t)[-1]["revisor"]
+    except Fallo as exc:
+        revisor_mm = "G2-Media"
+        guardar_juicio(
+            t,
+            {
+                "veredicto": "INCIERTO",
+                "evidencia": f"Artefactos G2-Media verificados ({resumen_g2}), pero faltó juez semántico de familia independiente: {exc}",
+                "cambios": "Ejecuta revisión semántica cross-family antes de aprobar producción multimedia.",
+            },
+            revisor_mm,
+        )
+    if modo_deg and t["veredicto"] == "APROBADO":
+        guardar_juicio(
+            t,
+            {
+                "veredicto": "INCIERTO",
+                "evidencia": f"Producción multimedia en modo_degradado ({resumen_g2}); política Zero-Trust prohíbe APROBADO sobre síntesis degradada.",
+                "cambios": "Ejecuta con motores multimodales en vivo para obtener veredicto APROBADO.",
+            },
+            revisor_mm,
+        )
+    t["plan"][2].update(estado="completado", modelo=revisor_mm)
 
 
 def procesar(t, selector):

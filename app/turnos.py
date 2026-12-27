@@ -1,10 +1,12 @@
 """Gestión de turnos, versiones, snapshots y entregas acumuladas de OR27."""
 import hashlib
 import json
+from pathlib import Path
 import re
 
-from . import estado as db
-from .contratos import MAX_TEXTO, destino, exigir
+from . import artefactos, estado as db
+from .contratos import MAX_TEXTO, destino, exigir, ruta_valida
+from .proveedores import Fallo
 
 
 def instruccion(texto, **datos):
@@ -49,7 +51,24 @@ def conservar(t, archivos, modelo, evento):
     flow["entregas"].update(entradas)
 
 
-def leer_version(t, publicar=False):
+def _destino_entrega_o_binario(base: Path, nombre: str) -> tuple[Path, bool]:
+    """Valida rutas de entrega permitiendo tanto archivos de texto como artefactos binarios registrados (U-2.3)."""
+    es_ruta_texto = True
+    try:
+        ruta_valida(nombre)
+    except Fallo:
+        es_ruta_texto = False
+        try:
+            artefactos.ruta_artefacto_valida(nombre)
+        except artefactos.ErrorArtefacto as exc:
+            raise Fallo("contrato", str(exc)) from exc
+    resuelto = (base / nombre).resolve()
+    exigir(not base.is_symlink() and not resuelto.is_symlink() and resuelto.is_relative_to(base.resolve()),
+           "Ruta fuera del directorio de resultados.")
+    return resuelto, es_ruta_texto
+
+
+def leer_version(t, publicar=False, *, incluir_binarios: bool = False):
     flow = t["flujo"]
     root = db.TASKS / t["id"]
     datos = []
@@ -58,14 +77,71 @@ def leer_version(t, publicar=False):
             base = root / "registros" / f"turno-{info['turno']}" / f"version-{info['version']}" / str(info["evento"])
         else:
             base = root / "registros" / f"version-{info['version']}" / str(info["evento"])
-        data = destino(base, nombre).read_bytes()
+        origen, es_ruta_texto = _destino_entrega_o_binario(base, nombre)
+        data = origen.read_bytes()
         exigir(hashlib.sha256(data).hexdigest() == info["sha256"], "Un borrador cambió fuera de la tarea.")
         if publicar:
-            target = destino(root / "resultado", nombre)
-            db.guardar(target, data.decode("utf-8"))
+            target, _ = _destino_entrega_o_binario(root / "resultado", nombre)
+            db.guardar(target, data)
             exigir(target.read_bytes() == data, "El archivo publicado difiere del borrador.")
-        datos.append({"ruta": nombre, "contenido": data.decode("utf-8")})
+        if es_ruta_texto:
+            try:
+                texto_utf8 = data.decode("utf-8")
+                if "\0" not in texto_utf8:
+                    datos.append({"ruta": nombre, "contenido": texto_utf8})
+                    continue
+            except UnicodeDecodeError:
+                pass
+        if incluir_binarios:
+            datos.append({"ruta": nombre, "es_binario": True, "bytes": len(data), "sha256": info["sha256"]})
     return datos
+
+
+def adjuntos_documentales_extraidos(t) -> list[dict]:
+    """Extrae texto/tablas sanitizadas de `adjuntos_input` (.pdf, .xlsx, .docx, .pptx, .csv, .zip) bajo cascada de 3 escalones (U-2.2)."""
+    flow = t.get("flujo") or {}
+    adj_map = flow.get("adjuntos_input") or {}
+    if not adj_map:
+        return []
+    from . import mistral_ocr
+
+    root_in = db.TASKS / t["id"] / "input"
+    contiene_sens = bool((flow.get("g0") or {}).get("contiene_sensibles"))
+    salidas: list[dict] = []
+    presupuesto_chars = 48_000
+    for rel in sorted(adj_map):
+        if presupuesto_chars <= 0:
+            break
+        try:
+            cand, _ = _destino_entrega_o_binario(root_in, rel)
+        except Fallo:
+            continue
+        if not cand.is_file():
+            continue
+        ext = cand.suffix.casefold()
+        if ext in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp3", ".wav", ".flac", ".ogg", ".opus", ".m4a", ".mp4", ".webm", ".glb", ".stl"}:
+            continue
+        try:
+            extraido = mistral_ocr.extraer_texto_documento_cascada(
+                rel,
+                cand.read_bytes(),
+                task_id=t["id"],
+                permitir_ocr_remoto=not contiene_sens,
+                max_chars=min(16_000, presupuesto_chars),
+            )
+        except Exception:
+            continue
+        if extraido.get("texto_blindado"):
+            presupuesto_chars -= len(extraido["texto_blindado"])
+            salidas.append(
+                {
+                    "ruta": rel,
+                    "motor_extraccion": extraido["motor"],
+                    "escalon": extraido["escalon"],
+                    "contenido_aislado": extraido["texto_blindado"],
+                }
+            )
+    return salidas
 
 
 def entregas_turno(t, archivos):

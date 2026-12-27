@@ -57,7 +57,27 @@ PATRONES_SECRETOS = (
 PATRONES_PII = (
     ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
     ("curp_mx", re.compile(r"\b[A-Z][AEIOUX][A-Z]{2}\d{6}[HM][A-Z]{5}[A-Z0-9]\d\b")),
+    ("rfc_mx", re.compile(r"\b[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}\b")),
+    ("ssn_us", re.compile(r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b")),
+    ("telefono", re.compile(r"(?<!\w)(?:\+\d{1,3}[\s.-]?)?\(?\d{2,3}\)?[\s.-]\d{3,4}[\s.-]\d{4}(?!\w)")),
 )
+_PATRON_CANDIDATO_TARJETA_G0 = re.compile(r"\b(?:\d[ -]*?){13,19}\b")
+
+
+def _detectar_pii_en_texto_g0(texto_inspeccion: str) -> list[str]:
+    if not texto_inspeccion:
+        return []
+    halladas = [nombre for nombre, rx in PATRONES_PII if rx.search(texto_inspeccion)]
+    from . import seguridad_llm
+
+    for m in _PATRON_CANDIDATO_TARJETA_G0.finditer(texto_inspeccion):
+        cand = m.group(0).strip()
+        if re.fullmatch(r"20\d{6}-\d{6}", cand):
+            continue
+        if seguridad_llm.validar_luhn(cand):
+            halladas.append("tarjeta_luhn")
+            break
+    return halladas
 
 PATRON_EXIGE_ADJUNTO = re.compile(
     r"\b(?:analiza|procesa|lee|convierte|transcribe|resume|extrae|revisa)\s+"
@@ -131,7 +151,7 @@ def evaluar_g0(solicitud: str, adjuntos: list[dict] | None = None) -> dict:
             )
         )
 
-    pii_detectada = [nombre for nombre, rx in PATRONES_PII if rx.search(texto)]
+    pii_detectada = _detectar_pii_en_texto_g0(texto)
     if pii_detectada:
         senales.extend(f"pii:{p}" for p in pii_detectada)
 
@@ -170,15 +190,41 @@ def evaluar_g0(solicitud: str, adjuntos: list[dict] | None = None) -> dict:
             )
             continue
         contenido = item.get("contenido", b"")
-        raw = contenido.encode("utf-8") if isinstance(contenido, str) else bytes(contenido)
+        raw = contenido.encode("utf-8") if isinstance(contenido, str) else bytes(contenido or b"")
         total_bytes += len(raw)
+        texto_adj = ""
+        opaco_fail_closed = False
         if isinstance(contenido, str):
-            for nombre, rx in PATRONES_SECRETOS:
-                if rx.search(contenido):
-                    senales.append(f"adjunto_sensible:{nombre}")
+            texto_adj = contenido
+        elif raw:
+            from . import mistral_ocr
+
+            texto_adj, _, opaco_fail_closed = mistral_ocr.extraer_texto_local_documento(
+                ruta,
+                raw[:524288],
+                max_chars=32_000,
+            )
+        if opaco_fail_closed:
+            senales.append("adjunto_sensible:contenedor_opaco_fail_closed")
+        if texto_adj:
+            secretos_adj = [nombre for nombre, rx in PATRONES_SECRETOS if rx.search(texto_adj)]
+            for nombre in secretos_adj:
+                senales.append(f"adjunto_sensible:{nombre}")
+            if secretos_adj:
+                errores.append(
+                    error_estructurado(
+                        "RAW_SECRET_IN_ATTACHMENT",
+                        f"adjuntos[{idx}].contenido",
+                        "adjunto sin llaves privadas ni tokens de API en claro",
+                        secretos_adj,
+                        action=f"Retira las credenciales en claro del archivo adjunto {ruta!r}.",
+                    )
+                )
+            for p_adj in _detectar_pii_en_texto_g0(texto_adj):
+                senales.append(f"adjunto_sensible:pii_{p_adj}")
             from . import seguridad_llm
 
-            escaneo_inj = seguridad_llm.escanear_inyeccion_indirecta(contenido, origen=ruta)
+            escaneo_inj = seguridad_llm.escanear_inyeccion_indirecta(texto_adj, origen=ruta)
             if escaneo_inj["sospechoso"]:
                 for h in escaneo_inj["hallazgos"]:
                     senales.append(f"indirect_injection:{h}")
@@ -207,7 +253,7 @@ def evaluar_g0(solicitud: str, adjuntos: list[dict] | None = None) -> dict:
                             "PROMPT_INJECTION_L2_DETECTED",
                             "solicitud",
                             "instrucción benigna sin jailbreak ni prompt injection",
-                            round(float(esc_l2.get("max_probabilidad_malicioso") or 0.0), 4),
+                            round(float(esc_l2.get("probabilidad_l2", esc_l2.get("max_probabilidad_malicioso", 0.0)) or 0.0), 4),
                         )
                     )
         except Exception:

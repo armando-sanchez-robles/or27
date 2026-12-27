@@ -232,11 +232,13 @@ class GestorCircuitBreakers:
         failure_threshold: int = 3,
         window_s: float = 60.0,
         cooldown_s: float = 30.0,
+        probe_timeout_s: float = 120.0,
         clock=time.monotonic,
     ):
         self.failure_threshold = max(1, int(failure_threshold))
         self.window_s = max(1.0, float(window_s))
         self.cooldown_s = max(1.0, float(cooldown_s))
+        self.probe_timeout_s = max(1.0, float(probe_timeout_s))
         self._clock = clock
         self._lock = threading.Lock()
         self._circuitos: dict[str, dict] = {}
@@ -249,13 +251,14 @@ class GestorCircuitBreakers:
                 "failures": deque(),
                 "opened_at": 0.0,
                 "probe_in_flight": False,
+                "probe_started_at": 0.0,
                 "total_opens": 0,
             }
             self._circuitos[clave] = item
         return item
 
     def permite_ejecucion(self, clave: str) -> tuple[bool, str]:
-        """Evalúa si el circuito permite tráfico; en HALF_OPEN autoriza exactamente 1 llamada sonda concurrente."""
+        """Evalúa si el circuito permite tráfico; en HALF_OPEN autoriza exactamente 1 llamada sonda concurrente con TTL anti-bloqueo."""
         ahora = float(self._clock())
         with self._lock:
             c = self._entrada(clave)
@@ -266,13 +269,25 @@ class GestorCircuitBreakers:
                 if (ahora - c["opened_at"]) >= self.cooldown_s:
                     c["state"] = "HALF_OPEN"
                     c["probe_in_flight"] = True
+                    c["probe_started_at"] = ahora
                     return True, "HALF_OPEN"
                 return False, "OPEN"
             # st == HALF_OPEN
+            if c["probe_in_flight"] and (ahora - float(c.get("probe_started_at") or 0.0)) >= self.probe_timeout_s:
+                c["probe_in_flight"] = False
             if not c["probe_in_flight"]:
                 c["probe_in_flight"] = True
+                c["probe_started_at"] = ahora
                 return True, "HALF_OPEN"
             return False, "HALF_OPEN_BUSY"
+
+    def liberar_sonda(self, clave: str) -> None:
+        """Garantiza liberación del candado `probe_in_flight` ante cancelación o error no transitorio en `finally` (U-2.6)."""
+        with self._lock:
+            c = self._circuitos.get(clave)
+            if c is not None and c["probe_in_flight"]:
+                c["probe_in_flight"] = False
+                c["probe_started_at"] = 0.0
 
     def estado_actual(self, clave: str) -> str:
         ahora = float(self._clock())
@@ -290,15 +305,19 @@ class GestorCircuitBreakers:
             c["failures"].clear()
             c["state"] = "CLOSED"
             c["probe_in_flight"] = False
+            c["probe_started_at"] = 0.0
             return "CLOSED"
 
     def registrar_fallo(self, clave: str, *, es_transitorio: bool = True) -> str:
-        if not es_transitorio:
-            return self.estado_actual(clave)
         ahora = float(self._clock())
         with self._lock:
             c = self._entrada(clave)
             c["probe_in_flight"] = False
+            c["probe_started_at"] = 0.0
+            if not es_transitorio:
+                if c["state"] == "OPEN" and (ahora - c["opened_at"]) >= self.cooldown_s:
+                    return "HALF_OPEN_READY"
+                return c["state"]
             if c["state"] == "HALF_OPEN":
                 c["state"] = "OPEN"
                 c["opened_at"] = ahora

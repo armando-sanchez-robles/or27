@@ -1,4 +1,5 @@
 """Cola durable de trabajos con leases, heartbeats, reintentos con backoff, idempotencia y cancelación real."""
+from contextlib import contextmanager
 import json
 import logging
 import threading
@@ -16,6 +17,33 @@ class TrabajoCancelado(Exception):
 
 _DESPACHADOR_ACTIVO = None
 _DESPACHADOR_LOCK = threading.Lock()
+_CTX_JOB = threading.local()
+
+
+@contextmanager
+def contexto_job_activo(job_id: str, *, attempt: int = 1, max_attempts: int = 3):
+    previo = getattr(_CTX_JOB, "actual", None)
+    _CTX_JOB.actual = {
+        "job_id": (job_id or "").strip(),
+        "attempt": int(attempt or 1),
+        "max_attempts": int(max_attempts or 3),
+    }
+    try:
+        yield _CTX_JOB.actual
+    finally:
+        _CTX_JOB.actual = previo
+
+
+def obtener_job_activo() -> str:
+    ctx = getattr(_CTX_JOB, "actual", None) or {}
+    return str(ctx.get("job_id") or "")
+
+
+def intentos_restantes_job_activo() -> int:
+    ctx = getattr(_CTX_JOB, "actual", None) or {}
+    if not ctx.get("job_id"):
+        return 0
+    return max(0, int(ctx.get("max_attempts", 0)) - int(ctx.get("attempt", 0)))
 
 
 def despachador_activo():
@@ -246,27 +274,40 @@ def solicitar_cancelacion(task_id: str) -> int:
     return afectados
 
 
-def cancelacion_solicitada(task_id: str) -> bool:
+def cancelacion_solicitada(task_id: str, *, job_id: str = "") -> bool:
+    """Verifica cancelación vinculada al `job_id` activo (o al último job creado de la tarea), permitiendo Cancelar -> Reanudar limpio (U-2.4)."""
+    jid = (job_id or obtener_job_activo() or "").strip()
     if es_postgres():
         from .almacen import postgres
 
         with postgres.conexion_pg() as conn:
+            if jid:
+                fila = conn.execute(
+                    "SELECT cancel_requested FROM orquestador.jobs WHERE id = %s",
+                    (jid,),
+                ).fetchone()
+                return bool(fila and fila["cancel_requested"])
             fila = conn.execute(
-                """SELECT 1 FROM orquestador.jobs
-                   WHERE task_id = %s AND cancel_requested = TRUE AND status IN ('leased', 'cancelled')
-                   ORDER BY created DESC LIMIT 1""",
+                """SELECT cancel_requested FROM orquestador.jobs
+                   WHERE task_id = %s
+                   ORDER BY created DESC
+                   LIMIT 1""",
                 (task_id,),
             ).fetchone()
-            return bool(fila)
+            return bool(fila and fila["cancel_requested"])
     asegurar_tabla_sqlite()
     with db.conexion() as conn:
+        if jid:
+            fila = conn.execute("SELECT cancel_requested FROM jobs WHERE id = ?", (jid,)).fetchone()
+            return bool(fila and fila["cancel_requested"])
         fila = conn.execute(
-            """SELECT 1 FROM jobs
-               WHERE task_id = ? AND cancel_requested = 1 AND status IN ('leased', 'cancelled')
-               ORDER BY created DESC LIMIT 1""",
+            """SELECT cancel_requested FROM jobs
+               WHERE task_id = ?
+               ORDER BY created DESC, rowid DESC
+               LIMIT 1""",
             (task_id,),
         ).fetchone()
-    return bool(fila)
+    return bool(fila and fila["cancel_requested"])
 
 
 def completar_trabajo(job_id: str, worker_id: str) -> None:
@@ -403,16 +444,21 @@ class DespachadorDurable:
                     {"job_id": job["id"], "attempt": job["attempt"], "worker_id": worker_id, "kind": job.get("kind", "ejecutar_tarea")},
                     turno=job["turno"],
                 )
-                if job.get("kind") == "ejecutar_corrida_empresa":
-                    from . import empresas_gemelas
+                with contexto_job_activo(
+                    job["id"],
+                    attempt=int(job.get("attempt") or 1),
+                    max_attempts=int(job.get("max_attempts") or 3),
+                ):
+                    if job.get("kind") == "ejecutar_corrida_empresa":
+                        from . import empresas_gemelas
 
-                    payload_emp = job.get("payload") or {}
-                    empresas_gemelas.ejecutar_flujo_corrida(
-                        str(payload_emp["corrida_id"]),
-                        reanudando_ceo=bool(payload_emp.get("reanudando_ceo")),
-                    )
-                else:
-                    self.handler(job["task_id"])
+                        payload_emp = job.get("payload") or {}
+                        empresas_gemelas.ejecutar_flujo_corrida(
+                            str(payload_emp["corrida_id"]),
+                            reanudando_ceo=bool(payload_emp.get("reanudando_ceo")),
+                        )
+                    else:
+                        self.handler(job["task_id"])
                 completar_trabajo(job["id"], worker_id)
                 eventos.BUS.emitir(
                     job["task_id"],

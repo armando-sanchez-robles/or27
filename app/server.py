@@ -2504,10 +2504,12 @@ def crear(request: Request, body: Solicitud):
         raise HTTPException(400, "Adjunta un archivo en el modo Audio.")
     if archivos and modo != "texto":
         raise HTTPException(400, "Los proyectos de archivos usan el modo Texto.")
-    if body.perfil_mcp == "P1" and compuertas.evaluar_g0(mensaje)["contiene_sensibles"]:
-        raise HTTPException(400, "El perfil P1 (búsqueda externa) se bloquea automáticamente cuando la solicitud contiene PII o datos sensibles.")
+    adjuntos_g0 = [{"ruta": r, "contenido": c} for r, c in archivos]
+    g0_creacion = compuertas.evaluar_g0(mensaje, adjuntos_g0)
+    if body.perfil_mcp == "P1" and g0_creacion["contiene_sensibles"]:
+        raise HTTPException(400, "El perfil P1 (búsqueda externa) se bloquea automáticamente cuando la solicitud o sus archivos contienen PII o datos sensibles.")
     if body.carril in ("modal_gpu", "kaggle_gpu", "kaggle_tpu", "e2b_sandbox") and (
-        compuertas.evaluar_g0(mensaje)["contiene_sensibles"]
+        g0_creacion["contiene_sensibles"]
         or seguridad_llm.redactar_pii_y_secretos_l1(mensaje)["total_redacciones"] > 0
     ):
         raise HTTPException(
@@ -2667,6 +2669,21 @@ def crear_universal(
 
         if not es_texto_puro:
             adjuntos_binarios.append((rel, raw))
+
+    adjuntos_g0_univ = (
+        [{"ruta": r, "contenido": c} for r, c in archivos_texto]
+        + [{"ruta": r, "contenido": b[:524288]} for r, b in adjuntos_binarios]
+    )
+    g0_univ = compuertas.evaluar_g0(mensaje, adjuntos_g0_univ)
+    if not g0_univ["permitido"] and any(e.get("code") == "RAW_SECRET_IN_ATTACHMENT" for e in g0_univ["errores"]):
+        raise HTTPException(400, "Un archivo adjunto contiene llaves privadas o tokens de API en claro (bloqueado por G0).")
+    if perfil_mcp == "P1" and g0_univ["contiene_sensibles"]:
+        raise HTTPException(400, "El perfil P1 está bloqueado cuando la solicitud o sus adjuntos contienen PII o datos sensibles.")
+    if carril in ("modal_gpu", "kaggle_gpu", "kaggle_tpu", "e2b_sandbox") and g0_univ["contiene_sensibles"]:
+        raise HTTPException(
+            400,
+            "Los carriles externos Modal/Kaggle/E2B están bloqueados cuando G0 detecta PII o adjuntos sensibles/opacos.",
+        )
 
     modo_efectivo = modo
     if modo_efectivo == "auto":

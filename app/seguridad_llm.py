@@ -245,13 +245,14 @@ def escanear_inyeccion_con_prompt_guard_l2(
 ) -> dict:
     """Combina detección determinista L1 (0 ms) + clasificador neuronal L2 Llama Prompt Guard 2 en Groq LPU (<35 ms)."""
     base_l1 = escanear_inyeccion_indirecta(texto, origen=origen)
+    bloqueado_l1 = base_l1["riesgo"] == "alto"
     if (strict_region or "").strip() or not (texto or "").strip():
-        return {**base_l1, "motor_l2": "omitido_residencia_o_vacio", "probabilidad_l2": 0.0}
+        return {**base_l1, "bloqueado": bloqueado_l1, "motor_l2": "omitido_residencia_o_vacio", "probabilidad_l2": 0.0}
     try:
         from . import groq_integracion
 
         if not groq_integracion.groq_disponible():
-            return {**base_l1, "motor_l2": "no_configurado", "probabilidad_l2": 0.0}
+            return {**base_l1, "bloqueado": bloqueado_l1, "motor_l2": "no_configurado", "probabilidad_l2": 0.0}
         res_l2 = groq_integracion.clasificar_inyeccion_prompt_guard2(
             base_l1["texto_neutralizado"],
             umbral_bloqueo=umbral_bloqueo,
@@ -259,7 +260,7 @@ def escanear_inyeccion_con_prompt_guard_l2(
             strict_region=strict_region,
         )
     except Exception:
-        return {**base_l1, "motor_l2": "degradado_a_l1", "probabilidad_l2": 0.0}
+        return {**base_l1, "bloqueado": bloqueado_l1, "motor_l2": "degradado_a_l1", "probabilidad_l2": 0.0}
 
     hallazgos = list(base_l1["hallazgos"])
     riesgo = base_l1["riesgo"]
@@ -272,11 +273,13 @@ def escanear_inyeccion_con_prompt_guard_l2(
 
     return {
         **base_l1,
+        "bloqueado": bool(res_l2["bloqueado"] or riesgo == "alto"),
         "sospechoso": len(hallazgos) > 0,
         "riesgo": riesgo,
         "hallazgos": hallazgos,
         "motor_l2": res_l2["modelo"],
         "probabilidad_l2": res_l2["probabilidad_malicioso"],
+        "max_probabilidad_malicioso": res_l2["probabilidad_malicioso"],
         "latencia_l2_ms": res_l2["latencia_ms"],
     }
 

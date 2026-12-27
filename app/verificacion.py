@@ -80,13 +80,34 @@ def nombres_pruebas(codigo):
             if isinstance(nodo, (ast.FunctionDef, ast.AsyncFunctionDef)) and nodo.name.startswith("test_")}
 
 
-def validar_suite(obj, obligatorias=(), web=False):
+def contar_aserciones_ast(codigo: str) -> int:
+    """Cuenta aserciones estructurales (`assert ...`, `self.assert*`, `pytest.raises`) para impedir reparación degenerada (U-2.1)."""
+    try:
+        arbol = ast.parse(codigo)
+    except SyntaxError:
+        return 0
+    total = 0
+    for nodo in ast.walk(arbol):
+        if isinstance(nodo, ast.Assert):
+            total += 1
+        elif isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Attribute):
+            if nodo.func.attr.startswith("assert") or nodo.func.attr == "raises":
+                total += 1
+    return total
+
+
+def validar_suite(obj, obligatorias=(), web=False, *, min_aserciones: int = 0):
     archivos = revisar_archivos(obj, [NOMBRE])
     contenido = archivos[0]["contenido"]
     encontradas = nombres_pruebas(contenido)
     exigir(encontradas, "La suite independiente no contiene pruebas unittest.")
     exigir(set(obligatorias) <= encontradas,
            "La suite independiente eliminó comprobaciones contractuales anteriores.")
+    if min_aserciones > 0:
+        exigir(
+            contar_aserciones_ast(contenido) >= min_aserciones,
+            "La reparación de la suite independiente redujo el número de aserciones AST.",
+        )
     if web:
         exigir("OR27_BASE_URL" in contenido,
                "La suite web debe usar OR27_BASE_URL proporcionada por el runner.")
@@ -100,17 +121,18 @@ def validar_suite(obj, obligatorias=(), web=False):
     return archivos
 
 
-def guardar_suite(t, archivo, modelo, evento, reparacion=None):
+def guardar_suite(t, archivo, modelo, evento, reparacion=None, *, nombre_archivo: str = NOMBRE):
     flow = t["flujo"]
     turno = db.turno_actual(t)
     raiz = db.TASKS / t["id"] / "verificacion"
-    destino = raiz / f"turno-{turno}-{NOMBRE}" if reparacion is None else (
-        raiz / f"turno-{turno}-ronda-{flow['ronda']}-{evento}-{NOMBRE}")
+    destino = raiz / f"turno-{turno}-{nombre_archivo}" if reparacion is None else (
+        raiz / f"turno-{turno}-ronda-{flow['ronda']}-{evento}-{nombre_archivo}")
     db.guardar(destino, archivo["contenido"])
     digest = hashlib.sha256(destino.read_bytes()).hexdigest()
     meta = {
         "turno": turno, "modelo": modelo, "evento": evento, "sha256": digest,
         "archivo": str(destino.relative_to(db.TASKS / t["id"]).as_posix()),
+        "runtime": "node" if nombre_archivo == NOMBRE_NODE else "python",
     }
     if reparacion is not None:
         flow.setdefault("reparaciones_verificacion", []).append(reparacion)
@@ -166,20 +188,46 @@ def contenido(t):
 
 
 def generar(t, selector):
-    if not requerido(t["plan"]):
+    es_py = requerido(t["plan"])
+    es_node = requerido_node(t["plan"])
+    if not es_py and not es_node:
         return None
     from . import motor
 
     flow = t["flujo"]
     turno = motor.turno(t)
     meta = flow.get("verificacion_independiente", {})
+    nombre_obj = NOMBRE_NODE if es_node else NOMBRE
     if meta.get("turno") == turno and meta.get("archivo"):
-        return {"ruta": NOMBRE, "contenido": contenido_actual(t)}
+        return {"ruta": nombre_obj, "contenido": contenido_actual(t)}
     if meta.get("archivo"):
         anteriores = flow.setdefault("suites_anteriores", [])
         if all(item["archivo"] != meta["archivo"] for item in anteriores):
             anteriores.append(meta)
-    previas = metas_suites(t)
+    if es_node:
+        prompt_n = motor.instruccion(
+            "Diseña únicamente pruebas ciegas de aceptación en JavaScript ESM para el turno actual usando "
+            "`node:test` y `node:assert/strict`, sin ver la implementación. "
+            f"Entrega exactamente `{NOMBRE_NODE}`. No uses `child_process`, `http.request` ni `fetch`.",
+            solicitud=motor.solicitud(t),
+            requisitos=[{"id": f"R{i}", "texto": c} for i, c in enumerate(flow["criterios"], 1)],
+            interfaces=interfaces_publicas_node(motor.archivos_trabajo(t)),
+        )
+        try:
+            salida_n, modelo_n, evento_n = selector.pedir(
+                f"Turno {turno} · Diseño de verificación independiente Node",
+                "revision",
+                prompt_n,
+                VERIFICACION,
+                validar_suite_node,
+                autores={flow.get("planificador", "")},
+            )
+        except Fallo as exc:
+            flow["verificacion_independiente"] = {"turno": turno, "runtime": "node", "error": str(exc)}
+            db.actualizar(t)
+            return None
+        return guardar_suite(t, salida_n[0], modelo_n, evento_n, nombre_archivo=NOMBRE_NODE)
+    previas = [m for m in metas_suites(t) if m.get("runtime", "python") == "python"]
     nombres_anteriores = set()
     for previa in previas:
         nombres_anteriores.update(nombres_pruebas(contenido_meta(t, previa)))
@@ -211,21 +259,24 @@ No incluyas la implementación ni datos concretos de oráculos ocultos. Devuelve
     return guardar_suite(t, salida[0], modelo, evento)
 
 
-def reparar(t, selector, resultado, juicio):
+def reparar(t, selector, resultado, juicio, *, revisor: str = ""):
     from . import motor
 
     flow = t["flujo"]
     meta = flow.get("verificacion_independiente", {})
-    if not meta.get("archivo") or resultado.get("ok") is not False:
+    if not meta.get("archivo") or meta.get("runtime") == "node" or resultado.get("ok") is not False:
         return False
     turno = db.turno_actual(t)
     salida_fallos = (resultado.get("salida") or "") + (resultado.get("error") or "")
     for candidato in metas_suites(t):
+        if candidato.get("runtime") == "node":
+            continue
         modulo = NOMBRE if candidato.get("turno") == turno else f"or27_t{candidato['turno']}_verificacion.py"
         if modulo in salida_fallos or modulo[:-3] in salida_fallos:
             meta = candidato
             break
     anterior = contenido_meta(t, meta)
+    min_asserts = contar_aserciones_ast(anterior)
     prompt = motor.instruccion("""Corrige únicamente las expectativas inválidas de esta suite unittest y devuélvela completa.
 El revisor del producto propuso APROBADO pese a sus fallos. Usa el contrato original para decidir qué expectativas sobran.
 Conserva exactamente los nombres de todas las pruebas y toda comprobación contractual válida; no elimines ni debilites casos para obtener un éxito.
@@ -238,12 +289,18 @@ Devuelve exactamente or27_verificacion.py, con biblioteca estándar y pruebas de
             if ejecucion.arranque_web(t["plan"], motor.archivos_trabajo(t)) else ""),
         solicitud=motor.solicitud(t), criterios=flow["criterios"], suite_anterior=anterior,
         resultado=resultado, revision=juicio, contrato_arranque=ejecucion.contrato_web(t["plan"], motor.archivos_trabajo(t)))
-    autores = motor.autores_entrega(t) | {flow.get("planificador", ""), meta.get("modelo", ""),
-                                         juicio.get("revisor", "")}
+    revisor_id = (revisor or juicio.get("revisor") or "").strip()
+    autores = motor.autores_entrega(t) | {flow.get("planificador", ""), meta.get("modelo", ""), revisor_id}
+    autores.discard("")
     try:
         salida, modelo, evento = selector.pedir(
             f"Turno {turno} · Reparación de verificación independiente", "revision", prompt, VERIFICACION,
-            lambda x: validar_suite(x, nombres_pruebas(anterior), web=ejecucion.arranque_web(t["plan"], motor.archivos_trabajo(t))),
+            lambda x: validar_suite(
+                x,
+                nombres_pruebas(anterior),
+                web=ejecucion.arranque_web(t["plan"], motor.archivos_trabajo(t)),
+                min_aserciones=min_asserts,
+            ),
             autores=autores)
     except Fallo:
         return False
@@ -317,7 +374,9 @@ def plazo_verificador_asimetrico(plazo_candidato_s: float, *, factor: int = 10) 
 def ejecutar(t, archivos):
     from . import motor
 
-    if not requerido(t["plan"]):
+    es_py = requerido(t["plan"])
+    es_node = requerido_node(t["plan"])
+    if not es_py and not es_node:
         return None
     flow = t["flujo"]
     meta = flow.get("verificacion_independiente", {})
@@ -326,6 +385,31 @@ def ejecutar(t, archivos):
         return None
     inicio = time.monotonic()
     error = None
+    if es_node:
+        relativo, _ = motor.destino_evidencias(t, "independiente", "node-verificacion")
+        try:
+            suites_n = []
+            for item in metas_suites(t):
+                if item.get("runtime") != "node":
+                    continue
+                nombre_n = NOMBRE_NODE if item.get("turno") == turno else f"or27_t{item['turno']}_verificacion.test.mjs"
+                suites_n.append({"ruta": nombre_n, "contenido": contenido_meta(t, item)})
+            resultado = ejecucion.ejecutar_pruebas_node_aisladas([*archivos, *suites_n], task_id=t["id"], turno=turno)
+        except (ValueError, OSError, Fallo) as exc:
+            resultado = dict(ok=None, salida="", error=str(exc), motor="Contenedor Node.js")
+            error = exc if isinstance(exc, Fallo) else Fallo("motor", str(exc))
+        if error is None and resultado.get("ok") is None and resultado.get("error"):
+            error = Fallo("evidencia", resultado["error"])
+        texto_n = resultado.get("salida") or resultado.get("error", "")
+        db.guardar(db.TASKS / t["id"] / "pruebas" / f"turno-{turno}-independiente-node-ronda-{flow['ronda']}.txt", texto_n)
+        db.registrar(t["id"], f"Turno {turno} · Verificación independiente Node", "verificacion",
+                     SimpleNamespace(clave=meta.get("modelo", "desconocido"), version="22"),
+                     "Verificación ciega node:test derivada del contrato público.",
+                     time.monotonic() - inicio, resultado.get("motor", "Contenedor Node.js"), None, error)
+        salida_n = dict(resultado, turno=turno, ronda=flow["ronda"], origen="independiente", directorio=relativo.as_posix())
+        flow.setdefault("pruebas_independientes", []).append(salida_n)
+        db.actualizar(t)
+        return salida_n
     try:
         suites = []
         for item in metas_suites(t):

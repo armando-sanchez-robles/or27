@@ -323,10 +323,17 @@ def nuevo_turno(t, mensaje):
         "correccion",
         "no_convergencia",
         "abstencion_estructurada",
+        "incertidumbre",
+        "historial_convergencia",
+        "convergencia",
+        "verificacion_cierre",
+        "consenso_multifamilia",
+        "gates_pendientes",
         "g2_sec",
         "g2_ui",
         "g2_hardware_twin",
         "g2_plus_quadruple",
+        "g2_plus_ejecutadas",
         "carril_degradado_por_pii",
     ):
         flow.pop(clave_efimera, None)

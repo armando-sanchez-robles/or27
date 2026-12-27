@@ -180,3 +180,208 @@ def procesar_pdf_mistral_ocr(
         "sobre_seguro": blindado["sobre_seguro"],
         "riesgo_inyeccion": blindado["riesgo_inyeccion"],
     }
+
+
+def extraer_texto_local_documento(
+    ruta: str,
+    raw_bytes: bytes,
+    *,
+    max_chars: int = 24_000,
+) -> tuple[str, int, bool]:
+    """Extrae texto/tablas localmente a $0.00 (Escalón 1) desde PDF, XLSX, DOCX, PPTX, CSV/TXT y ZIP.
+
+    Devuelve `(texto_extraido, num_paginas, contenedor_opaco_o_cifrado)` con semántica fail-closed ante cifrado/corrupción.
+    """
+    import io
+    import zipfile
+
+    ext = Path(ruta or "").suffix.casefold()
+    datos = bytes(raw_bytes or b"")
+    if not datos:
+        return "", 1, False
+
+    if ext in {".txt", ".md", ".csv", ".tsv", ".json", ".yaml", ".yml", ".xml", ".html", ".htm", ".py", ".js", ".ts", ".sql"}:
+        try:
+            txt = datos.decode("utf-8")
+        except UnicodeDecodeError:
+            txt = datos.decode("latin-1", errors="replace")
+        return txt[:max_chars], 1, ("\x00" in txt[:4096])
+
+    if ext == ".pdf":
+        if not datos.startswith(b"%PDF"):
+            return "", 1, True
+        try:
+            import pypdf
+
+            reader = pypdf.PdfReader(io.BytesIO(datos))
+            if reader.is_encrypted:
+                return "", max(1, len(reader.pages) if not reader.is_encrypted else 1), True
+            pags = max(1, len(reader.pages))
+            trozos = []
+            acum = 0
+            for idx, page in enumerate(reader.pages[:40], 1):
+                t_p = (page.extract_text() or "").strip()
+                if t_p:
+                    bloque = f"[Página {idx}]\n{t_p}"
+                    trozos.append(bloque)
+                    acum += len(bloque)
+                    if acum >= max_chars:
+                        break
+            return "\n\n".join(trozos)[:max_chars], pags, False
+        except Exception:
+            try:
+                import fitz
+
+                doc = fitz.open(stream=datos, filetype="pdf")
+                if doc.is_encrypted:
+                    return "", 1, True
+                pags = max(1, len(doc))
+                trozos = [f"[Página {i + 1}]\n{doc[i].get_text('text').strip()}" for i in range(min(40, pags))]
+                return "\n\n".join(trozos)[:max_chars], pags, False
+            except Exception:
+                return "", 1, True
+
+    if ext == ".xlsx":
+        try:
+            import openpyxl
+
+            wb = openpyxl.load_workbook(io.BytesIO(datos), read_only=True, data_only=True)
+            partes = []
+            acum = 0
+            for ws in wb.worksheets[:12]:
+                filas_txt = [f"[Hoja: {ws.title}]"]
+                for fila in ws.iter_rows(max_row=200, max_col=30, values_only=True):
+                    if any(celda is not None and str(celda).strip() != "" for celda in fila):
+                        filas_txt.append("\t".join("" if c is None else str(c) for c in fila))
+                bloque = "\n".join(filas_txt)
+                partes.append(bloque)
+                acum += len(bloque)
+                if acum >= max_chars:
+                    break
+            wb.close()
+            return "\n\n".join(partes)[:max_chars], max(1, len(partes)), False
+        except Exception:
+            return "", 1, True
+
+    if ext == ".docx":
+        try:
+            import docx
+
+            doc = docx.Document(io.BytesIO(datos))
+            lineas = [p.text.strip() for p in doc.paragraphs if p.text and p.text.strip()]
+            for tabla in doc.tables[:15]:
+                for row in tabla.rows[:100]:
+                    celdas = [c.text.strip().replace("\n", " ") for c in row.cells]
+                    if any(celdas):
+                        lineas.append(" | ".join(celdas))
+            return "\n".join(lineas)[:max_chars], 1, False
+        except Exception:
+            return "", 1, True
+
+    if ext == ".pptx":
+        try:
+            import pptx
+
+            prs = pptx.Presentation(io.BytesIO(datos))
+            slides_txt = []
+            for idx, slide in enumerate(prs.slides[:40], 1):
+                items = [sh.text.strip() for sh in slide.shapes if getattr(sh, "has_text_frame", False) and sh.text.strip()]
+                if items:
+                    slides_txt.append(f"[Diapositiva {idx}]\n" + "\n".join(items))
+            return "\n\n".join(slides_txt)[:max_chars], max(1, len(prs.slides)), False
+        except Exception:
+            return "", 1, True
+
+    if ext == ".zip":
+        try:
+            with zipfile.ZipFile(io.BytesIO(datos)) as zf:
+                partes_z = []
+                acum = 0
+                for info in zf.infolist()[:20]:
+                    if info.is_dir():
+                        continue
+                    if info.flag_bits & 0x1:  # ZIP cifrado
+                        return "", 1, True
+                    if ".." in info.filename or info.file_size > 4 * 1024 * 1024:
+                        continue
+                    sub_raw = zf.read(info.filename)
+                    sub_txt, _, sub_opaco = extraer_texto_local_documento(
+                        info.filename,
+                        sub_raw,
+                        max_chars=max(1000, max_chars - acum),
+                    )
+                    if sub_opaco:
+                        return "", 1, True
+                    if sub_txt:
+                        bloque_z = f"[ZIP/{info.filename}]\n{sub_txt}"
+                        partes_z.append(bloque_z)
+                        acum += len(bloque_z)
+                        if acum >= max_chars:
+                            break
+                return "\n\n".join(partes_z)[:max_chars], 1, False
+        except Exception:
+            return "", 1, True
+
+    # Otros formatos binarios (imágenes/audio/video/3D): intentar solo si son UTF-8 legible
+    try:
+        dec = datos.decode("utf-8")
+        if "\x00" not in dec:
+            return dec[:max_chars], 1, False
+    except UnicodeDecodeError:
+        pass
+    return "", 1, False
+
+
+def extraer_texto_documento_cascada(
+    ruta: str,
+    raw_bytes: bytes,
+    *,
+    task_id: str = "",
+    permitir_ocr_remoto: bool = True,
+    max_chars: int = 16_000,
+) -> dict:
+    """Ejecuta la cascada documental (Escalón 1 local -> Escalón 2 Mistral OCR 4.1) y envuelve con escudo `nonce`."""
+    from . import seguridad_llm
+
+    texto_local, num_paginas, opaco = extraer_texto_local_documento(ruta, raw_bytes, max_chars=max_chars)
+    decision = clasificar_escalon_documento(ruta, texto_local_extraido=texto_local, num_paginas=num_paginas)
+    motor_usado = decision["motor"]
+    escalon_usado = int(decision["escalon"])
+    texto_final = texto_local
+
+    if escalon_usado == 2 and permitir_ocr_remoto and Path(ruta or "").suffix.casefold() == ".pdf":
+        try:
+            res_ocr = procesar_pdf_mistral_ocr(
+                raw_bytes,
+                nombre_archivo=Path(ruta).name,
+                paginas_estimadas=num_paginas,
+                task_id=task_id,
+            )
+            if res_ocr.get("markdown"):
+                texto_final = str(res_ocr["markdown"])[:max_chars]
+                motor_usado = MODELO_MISTRAL_OCR
+        except ErrorMistralOCR:
+            motor_usado = "markitdown_local_0usd"
+            escalon_usado = 1
+
+    if not texto_final.strip():
+        return {
+            "ruta": ruta,
+            "escalon": escalon_usado,
+            "motor": motor_usado,
+            "opaco_o_cifrado": opaco,
+            "texto_limpio": "",
+            "texto_blindado": "",
+        }
+
+    esc_inj = seguridad_llm.escanear_inyeccion_indirecta(texto_final, origen=ruta)
+    sobre, _ = seguridad_llm.envolver_datos_no_confiables(esc_inj["texto_neutralizado"], fuente=ruta)
+    return {
+        "ruta": ruta,
+        "escalon": escalon_usado,
+        "motor": motor_usado,
+        "opaco_o_cifrado": opaco,
+        "riesgo_inyeccion": esc_inj["riesgo"],
+        "texto_limpio": esc_inj["texto_neutralizado"],
+        "texto_blindado": sobre,
+    }

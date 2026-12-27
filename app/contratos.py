@@ -1,5 +1,6 @@
 """Contratos comunes de los transportes y validación local de cada respuesta."""
 import ast
+import fnmatch
 import json
 import ntpath
 import re
@@ -99,7 +100,7 @@ def pruebas_requeridas(req):
     return salida
 
 
-def revisar_plan(plan, req):
+def revisar_plan(plan, req, *, exigir_suite_python: bool = False, rutas_existentes=()):
     limite = plan["limite"].strip().casefold()
     if (limite in ('""', "''", "ninguno", "ninguna", "no aplica", "n/a", "none", "null")
             or ("factible" in limite and "no es factible" not in limite)
@@ -143,6 +144,24 @@ def revisar_plan(plan, req):
     exigir(len(rutas) <= 64, "Se excedió el máximo de archivos.")
     faltantes = pruebas_requeridas(req) - rutas
     exigir(not faltantes, "El plan omite archivos de pruebas exigidos: " + ", ".join(sorted(faltantes)))
+    if exigir_suite_python and any(r.endswith(".py") for r in rutas):
+        pide_sin_pruebas = bool(
+            re.search(
+                r"\b(?:sin\s+(?:pruebas|tests)|no\s+(?:incluyas|agregues|añadas|crees)\s+(?:pruebas|tests)|"
+                r"un\s+solo\s+archivo\s+[\w./-]+\.py|[uú]nicamente\s+(?:el\s+archivo\s+)?[\w./-]+\.py)\b",
+                req,
+                re.I,
+            )
+        )
+        todas_rutas = rutas | {str(r).casefold() for r in (rutas_existentes or ())}
+        tiene_suite_py = any(
+            fnmatch.fnmatch(r.rsplit("/", 1)[-1], "test*.py") or fnmatch.fnmatch(r.rsplit("/", 1)[-1], "pruebas*.py")
+            for r in todas_rutas
+        )
+        exigir(
+            tiene_suite_py or pide_sin_pruebas,
+            "Las entregas ejecutables de código Python requieren incluir en el plan al menos un archivo de pruebas unitarias (test_*.py o pruebas_*.py).",
+        )
     if solo_txt(req):
         exigir(len(rutas) == 1 and next(iter(rutas)).endswith(".txt"), "Se solicitó un único archivo TXT.")
     if re.search(r"\bEntrega informe\.json\b", req, re.I):
