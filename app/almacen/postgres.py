@@ -13,7 +13,8 @@ import time
 from .. import seguridad_gcp
 
 SCHEMA_SQL = Path(__file__).resolve().parent / "schema_postgres.sql"
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
+_SPOOL_LOCK = threading.RLock()
 _POOL = None
 
 
@@ -37,14 +38,41 @@ class PoolCloudSQL:
         self._connector = None
         self._dsn = os.getenv("OR27_DB_DSN", "").strip()
         self._cfg = None if self._dsn else seguridad_gcp.cargar_config_gcp()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def _asegurar_connector(self):
-        if self._connector is None:
-            from google.cloud.sql.connector import Connector
+        if self._connector is not None:
+            return self._connector
+        with self._lock:
+            if self._connector is None:
+                import asyncio
+                from google.cloud.sql.connector import Connector
 
-            creds = seguridad_gcp.credenciales_gcp()
-            self._connector = Connector(credentials=creds)
+                creds = seguridad_gcp.credenciales_gcp()
+                tiene_loop_activo = False
+                try:
+                    asyncio.get_running_loop()
+                    tiene_loop_activo = True
+                except RuntimeError:
+                    tiene_loop_activo = False
+
+                if tiene_loop_activo:
+                    caja: dict = {}
+
+                    def _crear_en_hilo_limpio():
+                        try:
+                            caja["instancia"] = Connector(credentials=creds)
+                        except Exception as exc:
+                            caja["error"] = exc
+
+                    hilo_c = threading.Thread(target=_crear_en_hilo_limpio, name="or27-sql-connector-init", daemon=True)
+                    hilo_c.start()
+                    hilo_c.join(timeout=20.0)
+                    if "error" in caja:
+                        raise caja["error"]
+                    self._connector = caja["instancia"]
+                else:
+                    self._connector = Connector(credentials=creds)
         return self._connector
 
     def _crear_conexion(self):
@@ -170,9 +198,83 @@ def conexion_pg():
             pool.devolver(conn)
 
 
+def tablas_existen_pg(*tablas_calificadas: str, conn=None) -> bool:
+    """Comprueba existencia en catálogo PostgreSQL con to_regclass() sin requerir permiso CREATE en el esquema."""
+    nombres = [str(t).strip() for t in tablas_calificadas if str(t).strip()]
+    if not nombres:
+        return True
+    sql = "SELECT COALESCE(bool_and(to_regclass(nombre) IS NOT NULL), FALSE) AS ok FROM unnest(%s::text[]) AS t(nombre)"
+    if conn is not None:
+        fila = conn.execute(sql, (nombres,)).fetchone()
+        return bool(fila["ok"] if isinstance(fila, dict) else fila[0])
+    with conexion_pg() as c:
+        fila = c.execute(sql, (nombres,)).fetchone()
+        return bool(fila["ok"] if isinstance(fila, dict) else fila[0])
+
+
+def tablas_requeridas_esquema(ruta_sql: Path | None = None) -> tuple[str, ...]:
+    """Extrae dinámicamente las tablas calificadas (`esquema.tabla`) declaradas en `schema_postgres.sql`."""
+    import re
+
+    archivo = Path(ruta_sql) if ruta_sql is not None else SCHEMA_SQL
+    if not archivo.is_file():
+        return ()
+    texto = archivo.read_text(encoding="utf-8")
+    halladas = re.findall(
+        r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*)\b",
+        texto,
+        flags=re.I,
+    )
+    return tuple(dict.fromkeys(h.casefold() for h in halladas))
+
+
+def tablas_faltantes_pg(tablas: tuple[str, ...] | list[str] | None = None, *, conn=None) -> list[str]:
+    """Devuelve la lista exacta de tablas de `schema_postgres.sql` que aún no existen en PostgreSQL."""
+    objetivo = list(tablas if tablas is not None else tablas_requeridas_esquema())
+    if not objetivo:
+        return []
+    sql = "SELECT nombre FROM unnest(%s::text[]) AS t(nombre) WHERE to_regclass(nombre) IS NULL"
+    if conn is not None:
+        filas = conn.execute(sql, (objetivo,)).fetchall()
+    else:
+        with conexion_pg() as c:
+            filas = c.execute(sql, (objetivo,)).fetchall()
+    return [str(r["nombre"] if isinstance(r, dict) else r[0]) for r in filas]
+
+
+def asegurar_esquema_postgres_completo(*, auto_migrar: bool = True) -> dict:
+    """Verifica todas las tablas de `schema_postgres.sql` y aplica migración admin solo cuando falta alguna."""
+    requeridas = tablas_requeridas_esquema()
+    faltantes = tablas_faltantes_pg(requeridas)
+    if not faltantes:
+        return {
+            "completo": True,
+            "migracion_ejecutada": False,
+            "total_tablas": len(requeridas),
+            "faltantes": [],
+        }
+    if not auto_migrar:
+        return {
+            "completo": False,
+            "migracion_ejecutada": False,
+            "total_tablas": len(requeridas),
+            "faltantes": faltantes,
+        }
+    res_admin = aplicar_esquema_admin_gcp()
+    restantes = tablas_faltantes_pg(requeridas)
+    return {
+        "completo": len(restantes) == 0,
+        "migracion_ejecutada": True,
+        "total_tablas": len(requeridas),
+        "migradas": faltantes,
+        "faltantes": restantes,
+        "admin_detalle": {"instance": res_admin.get("instance", ""), "database": res_admin.get("database", "")},
+    }
+
+
 def guardar_en_spool(evento: dict) -> None:
     linea = json.dumps(evento, ensure_ascii=False, separators=(",", ":")) + "\n"
-    with _LOCK:
+    with _SPOOL_LOCK:
         with ruta_spool().open("a", encoding="utf-8") as handle:
             handle.write(linea)
             handle.flush()
@@ -182,7 +284,7 @@ def drenar_spool() -> int:
     archivo = ruta_spool()
     if not archivo.is_file() or archivo.stat().st_size == 0:
         return 0
-    with _LOCK:
+    with _SPOOL_LOCK:
         lineas = [l for l in archivo.read_text(encoding="utf-8").splitlines() if l.strip()]
         if not lineas:
             archivo.unlink(missing_ok=True)
@@ -195,7 +297,8 @@ def drenar_spool() -> int:
                         cur.execute(
                             """INSERT INTO orquestador.event_log
                                (task_id, turno, event_type, trace_id, parent_event_id, actor, payload, created)
-                               VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s)""",
+                               SELECT %s, %s, %s, %s, %s, %s, %s::jsonb, %s
+                               WHERE EXISTS (SELECT 1 FROM orquestador.tasks WHERE id = %s)""",
                             (
                                 ev["task_id"],
                                 ev.get("turno", 1),
@@ -205,6 +308,7 @@ def drenar_spool() -> int:
                                 ev.get("actor", ""),
                                 json.dumps(ev.get("payload", {}), ensure_ascii=False),
                                 ev.get("created", time.time()),
+                                ev["task_id"],
                             ),
                         )
             archivo.unlink(missing_ok=True)

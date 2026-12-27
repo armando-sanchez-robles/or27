@@ -1,10 +1,11 @@
 """Preferencias por rol, disponibilidad, independencia y resultados observados."""
 import hashlib
 import os
+import threading
 import time
 from dataclasses import replace
 
-from . import cola, cumplimiento, estado, eventos, finops, gobierno_claves, prompts_registro, proveedores, resiliencia
+from . import alineacion_defensas, cola, cumplimiento, estado, eventos, finops, gobierno_claves, prompts_registro, proveedores, resiliencia
 from .contratos import validar
 from .proveedores import Fallo, RUTAS
 
@@ -25,14 +26,25 @@ def candidatos(
     forzar_tier_economico=False,
     allowed_models=(),
     strict_region_residency="",
+    exigir_familia_independiente=True,
 ):
     stats = estado.metricas(rol)
     familias = {RUTAS[a].familia for a in autores if a in RUTAS}
+    es_rol_juez = rol in ("revision", "verificacion")
     elegido = preferencia or configurado(rol)
     respaldo = os.getenv("OR27_FALLBACK_MODEL", "") if rol not in ("plan", "revision") else ""
     orden = []
     for r in RUTAS.values():
         if not r.binario or r.clave in descartados or r.clave in autores:
+            continue
+        if es_rol_juez and (
+            r.clave in alineacion_defensas.MODELOS_VETADOS_COMO_JUEZ
+            or r.canonico in alineacion_defensas.MODELOS_VETADOS_COMO_JUEZ
+            or r.modelo in alineacion_defensas.MODELOS_VETADOS_COMO_JUEZ
+        ):
+            continue
+        if es_rol_juez and exigir_familia_independiente and familias and r.familia in familias:
+            # P0-2 (ADR-041): Veto duro anti-misma-familia para revisión y verificación independiente
             continue
         if not permitir_cli_argv and proveedores.ruta_usa_argv_prompt(r):
             continue
@@ -75,78 +87,81 @@ class Selector:
         self.descartados = set()
         self.inactivos = set()
         self.permitir_cli_argv = permitir_cli_argv
+        self._lock = threading.RLock()
 
     def pedir(self, etapa, rol, prompt, schema, comprobar, autores=(), evitar=(), step=None):
-        flujo_tarea = self.tarea.setdefault("flujo", {})
-        turno_act = estado.turno_actual(self.tarea)
-        pol_finops = finops.evaluar_politica_presupuesto(
-            self.tarea["id"],
-            tenant_id=str(flujo_tarea.get("tenant_id") or "personal"),
-            flujo=flujo_tarea,
-            emitir_senales=True,
-            turno=turno_act,
-        )
-        flujo_tarea["finops_estado"] = {
-            "modo_finops": pol_finops["modo_finops"],
-            "estado_umbral": pol_finops["estado_umbral"],
-            "accion_simulada": pol_finops["accion_simulada"],
-            "accion_efectiva": pol_finops["accion_efectiva"],
-            "nivel_critico": pol_finops["nivel_critico"],
-            "ratio_max": pol_finops["ratio_max"],
-        }
-        if not pol_finops["permitido"]:
-            raise Fallo(
-                "presupuesto",
-                f"Tope duro FinOps alcanzado ({pol_finops['nivel_critico']}: "
-                f"${pol_finops['gasto_nivel_critico_usd']:.4f} / ${pol_finops['limite_nivel_critico_usd']:.2f} USD "
-                f"en modo aplicacion_activa). PRESUPUESTO_COSTO_AGOTADO.",
+        with self._lock:
+            flujo_tarea = self.tarea.setdefault("flujo", {})
+            turno_act = estado.turno_actual(self.tarea)
+            pol_finops = finops.evaluar_politica_presupuesto(
+                self.tarea["id"],
+                tenant_id=str(flujo_tarea.get("tenant_id") or "personal"),
+                flujo=flujo_tarea,
+                emitir_senales=True,
+                turno=turno_act,
             )
-        preferencia = flujo_tarea.get("preferencia", "") if rol not in ("plan", "revision") else ""
-        previos = estado.fallos_previos(self.tarea["id"], etapa)
-        opciones = candidatos(
-            rol, autores, self.descartados, set(evitar) | previos, preferencia,
-            permitir_cli_argv=self.permitir_cli_argv,
-            forzar_tier_economico=pol_finops["forzar_tier_economico"],
-            allowed_models=tuple(flujo_tarea.get("allowed_models") or ()),
-            strict_region_residency=str(flujo_tarea.get("strict_region_residency") or ""),
-        )
+            flujo_tarea["finops_estado"] = {
+                "modo_finops": pol_finops["modo_finops"],
+                "estado_umbral": pol_finops["estado_umbral"],
+                "accion_simulada": pol_finops["accion_simulada"],
+                "accion_efectiva": pol_finops["accion_efectiva"],
+                "nivel_critico": pol_finops["nivel_critico"],
+                "ratio_max": pol_finops["ratio_max"],
+            }
+            if not pol_finops["permitido"]:
+                raise Fallo(
+                    "presupuesto",
+                    f"Tope duro FinOps alcanzado ({pol_finops['nivel_critico']}: "
+                    f"${pol_finops['gasto_nivel_critico_usd']:.4f} / ${pol_finops['limite_nivel_critico_usd']:.2f} USD "
+                    f"en modo aplicacion_activa). PRESUPUESTO_COSTO_AGOTADO.",
+                )
+            preferencia = flujo_tarea.get("preferencia", "") if rol not in ("plan", "revision") else ""
+            previos = estado.fallos_previos(self.tarea["id"], etapa)
+            opciones = candidatos(
+                rol, autores, set(self.descartados), set(evitar) | previos, preferencia,
+                permitir_cli_argv=self.permitir_cli_argv,
+                forzar_tier_economico=pol_finops["forzar_tier_economico"],
+                allowed_models=tuple(flujo_tarea.get("allowed_models") or ()),
+                strict_region_residency=str(flujo_tarea.get("strict_region_residency") or ""),
+            )
         errores = []
         ultimo = None
         for _ in range(3):
             if cola.cancelacion_solicitada(self.tarea["id"]):
                 raise cola.TrabajoCancelado("Ejecución cancelada por solicitud del usuario.")
-            opciones = [p for p in opciones if proveedores.suscripcion_id_ruta(p[1]) not in self.inactivos]
-            if not opciones:
-                break
-            indice_sano = next(
-                (
-                    i
-                    for i, p in enumerate(opciones)
-                    if proveedores.suscripcion_id_ruta(p[1]) != ultimo
-                    and resiliencia.CIRCUITOS.permite_ejecucion(p[1].clave)[0]
-                ),
-                None,
-            )
-            if indice_sano is None:
+            with self._lock:
+                opciones = [p for p in opciones if proveedores.suscripcion_id_ruta(p[1]) not in self.inactivos]
+                if not opciones:
+                    break
                 indice_sano = next(
-                    (i for i, p in enumerate(opciones) if resiliencia.CIRCUITOS.permite_ejecucion(p[1].clave)[0]),
+                    (
+                        i
+                        for i, p in enumerate(opciones)
+                        if proveedores.suscripcion_id_ruta(p[1]) != ultimo
+                        and resiliencia.CIRCUITOS.permite_ejecucion(p[1].clave)[0]
+                    ),
                     None,
                 )
-            indice = (
-                indice_sano
-                if indice_sano is not None
-                else next((i for i, p in enumerate(opciones) if proveedores.suscripcion_id_ruta(p[1]) != ultimo), 0)
-            )
-            _, ruta, motivo = opciones.pop(indice)
-            if rol == "complejo":
-                ruta = replace(ruta, complejo=True)
-            if previos and ruta.clave not in previos:
-                motivo += " Se priorizó un perfil que aún no falló en este paso."
-            if errores:
-                motivo += " Alternativa tras " + errores[-1] + "."
-            if step is not None:
-                step.update(modelo=ruta.clave, estado="ejecutando")
-            estado.actualizar(self.tarea, stage=f"{etapa} · {ruta.modelo}")
+                if indice_sano is None:
+                    indice_sano = next(
+                        (i for i, p in enumerate(opciones) if resiliencia.CIRCUITOS.permite_ejecucion(p[1].clave)[0]),
+                        None,
+                    )
+                indice = (
+                    indice_sano
+                    if indice_sano is not None
+                    else next((i for i, p in enumerate(opciones) if proveedores.suscripcion_id_ruta(p[1]) != ultimo), 0)
+                )
+                _, ruta, motivo = opciones.pop(indice)
+                if rol == "complejo":
+                    ruta = replace(ruta, complejo=True)
+                if previos and ruta.clave not in previos:
+                    motivo += " Se priorizó un perfil que aún no falló en este paso."
+                if errores:
+                    motivo += " Alternativa tras " + errores[-1] + "."
+                if step is not None:
+                    step.update(modelo=ruta.clave, estado="ejecutando")
+                estado.actualizar(self.tarea, stage=f"{etapa} · {ruta.modelo}")
             inicio = time.monotonic()
             error = costo = None
             real = ""
@@ -183,6 +198,7 @@ class Selector:
                         task_id=self.tarea["id"],
                         turno=turno_act,
                         etapa=etapa,
+                        rol=rol,
                         permitir_cli_argv=self.permitir_cli_argv,
                         perfil_mcp=perfil_efectivo,
                         solicitud=solicitud_ctx,
@@ -246,6 +262,15 @@ class Selector:
                     reasoning_tokens=rs_t,
                     costo_reportado_proveedor_usd=costo if isinstance(costo, (int, float)) else None,
                 )
+                alineacion_defensas.evaluar_anomalia_reasoning_tokens(
+                    rol=rol,
+                    modelo=real or ruta.canonico or ruta.modelo,
+                    complejidad_alta=(rol == "complejo"),
+                    reasoning_tokens=rs_t,
+                    output_tokens=out_t,
+                    task_id=self.tarea["id"],
+                    turno=turno_act,
+                )
             eventos.BUS.emitir(
                 self.tarea["id"],
                 "MODEL_CALL_FINISHED",
@@ -274,10 +299,11 @@ class Selector:
                 resiliencia.CIRCUITOS.registrar_fallo(ruta.clave, es_transitorio=True)
             ultimo = proveedores.suscripcion_id_ruta(ruta)
             errores.append(f"{ruta.clave} ({error.codigo})")
-            if error.codigo in ("inicio", "sesion", "cuota"):
-                self.inactivos.add(proveedores.suscripcion_id_ruta(ruta))
-            if error.codigo not in ("contrato", "formato"):
-                self.descartados.add(ruta.clave)
+            with self._lock:
+                if error.codigo in ("inicio", "sesion", "cuota"):
+                    self.inactivos.add(proveedores.suscripcion_id_ruta(ruta))
+                if error.codigo not in ("contrato", "formato"):
+                    self.descartados.add(ruta.clave)
             if error.codigo == "contrato":
                 prompt += "\nValidación local del intento anterior: " + str(error)
         info = ", ".join(errores) or "sin perfiles compatibles instalados y disponibles"

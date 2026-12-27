@@ -24,7 +24,10 @@ from . import (
     artefactos,
     auditoria_cloud_codigo,
     audio,
+    axion_physical_ai,
+    blender_estudio,
     cerebras_integracion,
+    code_agent,
     cohere_integracion,
     cola,
     compuertas,
@@ -32,6 +35,8 @@ from . import (
     deepgram_integracion,
     e2b_integracion,
     ejecucion,
+    empresas_academia,
+    empresas_gemelas,
     estado as db,
     estrategias,
     eventos,
@@ -46,8 +51,10 @@ from . import (
     groq_integracion,
     imagen,
     kaggle_integracion,
+    lyria_integracion,
     mcp_servidor,
     memoria,
+    memoria_episodica,
     mistral_ocr,
     modal_integracion,
     neon_integracion,
@@ -95,16 +102,22 @@ def _token_valido(recibido: str | None) -> bool:
     return bool(recibido) and hmac.compare_digest(str(recibido), token_csrf_actual())
 
 
-@asynccontextmanager
-async def lifespan(app):
+def _inicializar_almacenes_startup() -> None:
     db.iniciar()
     memoria.iniciar()
     eventos.asegurar_tabla_sqlite()
     finops.asegurar_tabla_finops()
     gobierno_claves.asegurar_tablas_gobierno()
+    empresas_gemelas.asegurar_tablas_empresas()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    await asyncio.to_thread(_inicializar_almacenes_startup)
     num_workers = max(1, min(16, int(os.getenv("OR27_QUEUE_WORKERS") or "2")))
     despachador = cola.DespachadorDurable(ejecutar, workers=num_workers)
     despachador.iniciar()
+    await asyncio.to_thread(empresas_gemelas.reconciliar_corridas_huerfanas)
     try:
         app.state.despachador = despachador
         app.state.csrf_token = token_csrf_actual()
@@ -188,6 +201,7 @@ class Solicitud(BaseModel):
     carril: Literal[
         "auto",
         "cloud_run_job",
+        "axion_arm64",
         "vertex_sandbox",
         "colab_mcp",
         "modal_gpu",
@@ -248,6 +262,16 @@ class AuditoriaScaOsvSolicitud(BaseModel):
     archivos: list[ArchivoProyecto] = Field(min_length=1, max_length=200)
 
 
+class AuditoriaArm64AxionSolicitud(BaseModel):
+    archivos: list[ArchivoProyecto] = Field(min_length=1, max_length=200)
+
+
+class SimularHardwareTwinSolicitud(BaseModel):
+    archivos: list[ArchivoProyecto] = Field(default_factory=list, max_length=200)
+    ejecutar_caos_estandar: bool = True
+    machine_type_axion: str = Field(default="c4a-highcpu-2", max_length=48)
+
+
 class ModalSandboxSolicitud(BaseModel):
     codigo: str = Field(min_length=3, max_length=500000)
     gpu: str = Field(default="T4", max_length=24)
@@ -281,6 +305,45 @@ class DeepgramTtsSolicitud(BaseModel):
     sample_rate: int = Field(default=24000, ge=8000, le=48000)
     task_id: str = Field(default="", max_length=80)
     descargar_binario: bool = False
+
+
+class LyriaCredencialSolicitud(BaseModel):
+    api_key: str = Field(min_length=30, max_length=128)
+    cubierto_por_creditos_gcp: bool = True
+
+
+class LyriaGenerarSolicitud(BaseModel):
+    prompt: str = Field(min_length=5, max_length=8000)
+    modelo: Literal["lyria-4", "lyria-3.5", "lyria-3-pro-preview", "lyria-3-clip-preview", "lyria-002"] = "lyria-4"
+    formato: Literal["mp3", "wav"] = "mp3"
+    referencia_instrumental_b64: str = Field(default="", max_length=70_000_000)
+    nombre_referencia: str = Field(default="referencia.wav", max_length=120)
+    task_id: str = Field(default="", max_length=80)
+    incluir_audio_b64: bool = True
+
+
+class LyriaEditarSolicitud(BaseModel):
+    previous_interaction_id: str = Field(min_length=3, max_length=240)
+    operacion: Literal[
+        "inpaint_seccion",
+        "extender_final",
+        "anteponer_intro",
+        "aislar_stem",
+        "quitar_stem",
+        "agregar_stem",
+        "cambiar_stem",
+        "editar_o_traducir_letra",
+        "instruccion_libre",
+    ] = "instruccion_libre"
+    detalle: str = Field(default="", max_length=4000)
+    ventana_inicio: str = Field(default="", max_length=16)
+    ventana_fin: str = Field(default="", max_length=16)
+    seccion: str = Field(default="", max_length=80)
+    stem: str = Field(default="", max_length=80)
+    idioma_destino: str = Field(default="", max_length=40)
+    formato: Literal["mp3", "wav"] = "mp3"
+    task_id: str = Field(default="", max_length=80)
+    incluir_audio_b64: bool = True
 
 
 class WolframConsultaSolicitud(BaseModel):
@@ -400,6 +463,61 @@ class E2bDesktopCapturaSolicitud(BaseModel):
     alto: int = Field(default=720, ge=480, le=1080)
     espera_ms: int = Field(default=800, ge=0, le=5000)
     task_id: str = Field(default="", max_length=80)
+
+
+class CrearEmpresaGemelaSolicitud(BaseModel):
+    nombre: str = Field(min_length=3, max_length=120)
+    referente_o_giro: str = Field(min_length=5, max_length=400)
+    arquetipo: str = Field(default="estudio_personalizado", max_length=60)
+    cosechar_literatura_online: bool = False
+
+
+class IniciarCorridaEmpresaSolicitud(BaseModel):
+    empresa_id: str = Field(min_length=3, max_length=80)
+    objetivo: str = Field(min_length=5, max_length=65536)
+    escala: Literal["agil", "estudio", "corporativo"] = "estudio"
+    modo_ceo: bool = False
+    sincrono: bool = False
+
+
+class DecisionSillaCeoSolicitud(BaseModel):
+    decision: Literal["aprobar", "rechazar"]
+    propuesta_seleccionada: int = Field(default=1, ge=1, le=5)
+    directriz_ceo: str = Field(default="", max_length=800)
+
+
+class PromoverMaquetaHubSolicitud(BaseModel):
+    propuesta_idx: int = Field(default=1, ge=1, le=5)
+    escala_hub: Literal["agil", "estudio", "corporativo"] = "corporativo"
+    modo_ceo: bool = False
+    notas_adicionales: str = Field(default="", max_length=800)
+    sincrono: bool = False
+
+
+class SiguienteEpisodioSerieSolicitud(BaseModel):
+    notas_episodio: str = Field(default="", max_length=800)
+    sincrono: bool = False
+
+
+class CosecharLiteraturaDeptoSolicitud(BaseModel):
+    consulta_especialidad: str = Field(default="", max_length=400)
+    max_papers: int = Field(default=3, ge=1, le=8)
+    max_libros: int = Field(default=2, ge=1, le=6)
+
+
+class CodeAgentEjecucionSolicitud(BaseModel):
+    objetivo: str = Field(min_length=3, max_length=8000)
+    insumos: dict = Field(default_factory=dict)
+    codigo_python: str = Field(min_length=3, max_length=120000)
+    carril_preferido: str = Field(default="auto", max_length=32)
+    timeout_s: float = Field(default=25.0, ge=2.0, le=120.0)
+    task_id: str = Field(default="", max_length=80)
+
+
+class GepaEvolucionSolicitud(BaseModel):
+    plantilla_clave: str = Field(default="productor", max_length=48)
+    trazas_fallo: list[dict] | None = None
+    generar_script_kaggle: bool = True
 
 
 def validar_solicitud(mensaje, preferencia):
@@ -576,10 +694,41 @@ def verificar_g2_ui_tarea(tid: str):
     t = tarea(tid)
     es_3d = t.get("flujo", {}).get("estrategia") == "web_3d_interactiva"
     url_local = f"http://127.0.0.1:8765/preview/{tid}/"
-    rep_ui = verificacion_ui_preview.verificar_preview_ui(url_local, exigir_webgl_3d=es_3d)
+    ruta_png = db.TASKS / tid / "pruebas" / "g2_ui_preview.png"
+    rep_ui = verificacion_ui_preview.verificar_preview_ui(
+        url_local,
+        exigir_webgl_3d=es_3d,
+        usar_navegador_headless=True,
+        guardar_captura_en=ruta_png,
+    )
     t["flujo"]["g2_ui"] = rep_ui
     db.actualizar(t)
     return rep_ui
+
+
+@app.get("/api/code-agent/estado")
+def obtener_estado_code_agent():
+    return code_agent.estado_code_agent()
+
+
+@app.post("/api/code-agent/ejecutar")
+def ejecutar_code_agent_endpoint(req: Request, body: CodeAgentEjecucionSolicitud):
+    exigir_csrf_o_vk = _es_contexto_navegador(req)
+    if exigir_csrf_o_vk and not _token_valido(req.headers.get(CSRF_HEADER)):
+        raise HTTPException(403, "Token anti-CSRF inválido o ausente.")
+    try:
+        return code_agent.ejecutar_turno_code_agent(
+            objetivo=body.objetivo,
+            insumos=body.insumos,
+            codigo_python=body.codigo_python,
+            carril_preferido=body.carril_preferido,
+            timeout_s=body.timeout_s,
+            task_id=body.task_id,
+        )
+    except code_agent.ErrorSeguridadCodeAgent as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/api/finops/conciliacion")
@@ -1293,6 +1442,111 @@ def tiingo_estado_endpoint():
     return tiingo_integracion.estado_tiingo()
 
 
+@app.get("/api/lyria/estado")
+def lyria_estado_endpoint():
+    return lyria_integracion.estado_lyria()
+
+
+@app.get("/api/physical-ai/estado")
+def physical_ai_estado_endpoint():
+    return axion_physical_ai.estado_physical_ai_or27()
+
+
+@app.get("/api/physical-ai/playbook-gcp-axion")
+def physical_ai_playbook_axion_endpoint():
+    return axion_physical_ai.playbook_arquitectura_gcp_axion()
+
+
+@app.post("/api/physical-ai/auditar-arm64")
+def physical_ai_auditar_arm64_endpoint(body: AuditoriaArm64AxionSolicitud):
+    archivos = [{"ruta": a.ruta, "contenido": a.contenido} for a in body.archivos]
+    return axion_physical_ai.auditar_portabilidad_arm64_axion(archivos)
+
+
+@app.post("/api/physical-ai/simular-twin")
+def physical_ai_simular_twin_endpoint(body: SimularHardwareTwinSolicitud):
+    try:
+        axion_physical_ai.validar_maquina_axion_permitida(body.machine_type_axion)
+    except axion_physical_ai.ErrorPoliticaAxionFinOps as exc:
+        raise HTTPException(403, str(exc)) from exc
+    archivos = [{"ruta": a.ruta, "contenido": a.contenido} for a in body.archivos]
+    return axion_physical_ai.ejecutar_verificacion_g2_hardware_twin(
+        archivos,
+        ejecutar_caos_estandar=body.ejecutar_caos_estandar,
+    )
+
+
+@app.post("/api/lyria/credencial")
+def lyria_guardar_credencial_endpoint(body: LyriaCredencialSolicitud):
+    try:
+        return lyria_integracion.guardar_credencial_gemini_api_dpapi(
+            body.api_key,
+            cubierto_por_creditos_gcp=body.cubierto_por_creditos_gcp,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/lyria/generar")
+def lyria_generar_endpoint(body: LyriaGenerarSolicitud):
+    import base64 as _b64
+
+    ref_bytes = None
+    if body.referencia_instrumental_b64.strip():
+        try:
+            ref_bytes = _b64.b64decode(body.referencia_instrumental_b64.strip())
+        except Exception as exc:
+            raise HTTPException(400, "referencia_instrumental_b64 no es base64 válido.") from exc
+    try:
+        res = lyria_integracion.generar_musica_lyria(
+            body.prompt,
+            modelo=body.modelo,
+            formato_salida=body.formato,
+            referencia_instrumental_bytes=ref_bytes,
+            nombre_referencia_instrumental=body.nombre_referencia,
+            task_id=body.task_id,
+        )
+        salida = {k: v for k, v in res.items() if k != "audio_bytes"}
+        if body.incluir_audio_b64:
+            salida["audio_b64"] = _b64.b64encode(res["audio_bytes"]).decode("ascii")
+        return salida
+    except (lyria_integracion.ErrorSeguridadLyria, lyria_integracion.ErrorCuotaLyriaPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except (ValueError, lyria_integracion.ErrorBloqueoSeguridadLyria) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except lyria_integracion.ErrorLyriaOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.post("/api/lyria/editar")
+def lyria_editar_endpoint(body: LyriaEditarSolicitud):
+    import base64 as _b64
+
+    try:
+        res = lyria_integracion.editar_cancion_lyria(
+            previous_interaction_id=body.previous_interaction_id,
+            operacion=body.operacion,
+            detalle=body.detalle,
+            ventana_inicio=body.ventana_inicio,
+            ventana_fin=body.ventana_fin,
+            seccion=body.seccion,
+            stem=body.stem,
+            idioma_destino=body.idioma_destino,
+            formato_salida=body.formato,
+            task_id=body.task_id,
+        )
+        salida = {k: v for k, v in res.items() if k != "audio_bytes"}
+        if body.incluir_audio_b64:
+            salida["audio_b64"] = _b64.b64encode(res["audio_bytes"]).decode("ascii")
+        return salida
+    except (lyria_integracion.ErrorSeguridadLyria, lyria_integracion.ErrorCuotaLyriaPreventiva) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except (ValueError, lyria_integracion.ErrorBloqueoSeguridadLyria) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except lyria_integracion.ErrorLyriaOR27 as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
 @app.get("/api/tiingo/precios/{ticker}")
 def tiingo_precios_endpoint(
     ticker: str,
@@ -1433,6 +1687,181 @@ def mcp_or27_estado_endpoint():
     return mcp_servidor.estado_servidor_mcp()
 
 
+# =========================================================================
+# Gemelos Organizacionales y Estudios Digitales Vivos (#empresas · ADR-034)
+# =========================================================================
+
+@app.get("/api/empresas")
+def empresas_listar_endpoint():
+    return {"empresas": empresas_gemelas.listar_empresas_gemelas()}
+
+
+@app.post("/api/empresas")
+def empresas_crear_endpoint(body: CrearEmpresaGemelaSolicitud):
+    try:
+        return empresas_gemelas.investigar_y_crear_empresa_gemela(
+            nombre=body.nombre,
+            referente_o_giro=body.referente_o_giro,
+            arquetipo=body.arquetipo,
+            cosechar_literatura_online=bool(body.cosechar_literatura_online),
+        )
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except (ValueError, empresas_gemelas.ErrorEmpresaGemela) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/empresas/corridas")
+def empresas_corridas_listar_endpoint(empresa_id: str = "", limite: int = 25):
+    return {"corridas": empresas_gemelas.listar_corridas_empresa(empresa_id=empresa_id, limite=limite)}
+
+
+@app.post("/api/empresas/corridas")
+def empresas_corridas_iniciar_endpoint(request: Request, body: IniciarCorridaEmpresaSolicitud):
+    vk = _resolver_contexto_clave_virtual(request)
+    _aplicar_cuota_rpm_tpm(vk, body.objetivo)
+    try:
+        return empresas_gemelas.iniciar_corrida_empresa(
+            empresa_id=body.empresa_id,
+            objetivo=body.objetivo,
+            escala=body.escala,
+            modo_ceo=bool(body.modo_ceo),
+            ejecutar_en_hilo=not bool(body.sincrono),
+        )
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (ValueError, empresas_gemelas.ErrorEmpresaGemela) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/empresas/corridas/{corrida_id}")
+def empresas_corrida_detalle_endpoint(corrida_id: str):
+    try:
+        return empresas_gemelas.obtener_corrida_empresa(corrida_id)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/empresas/corridas/{corrida_id}/reanudar")
+def empresas_reanudar_corrida_endpoint(corrida_id: str, sincrono: bool = False):
+    try:
+        return empresas_gemelas.reanudar_corrida_empresa(corrida_id, ejecutar_en_hilo=not bool(sincrono))
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (ValueError, empresas_gemelas.ErrorEmpresaGemela) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/empresas/corridas/{corrida_id}/ceo")
+def empresas_resolver_silla_ceo_endpoint(corrida_id: str, body: DecisionSillaCeoSolicitud):
+    try:
+        return empresas_gemelas.resolver_silla_ceo(
+            corrida_id,
+            decision=body.decision,
+            propuesta_seleccionada=body.propuesta_seleccionada,
+            directriz_ceo=body.directriz_ceo,
+        )
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (ValueError, empresas_gemelas.ErrorEmpresaGemela) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/empresas/corridas/{corrida_id}/promover-hub")
+def empresas_promover_maqueta_hub_endpoint(corrida_id: str, body: PromoverMaquetaHubSolicitud):
+    try:
+        return empresas_gemelas.promover_maqueta_al_hub_evolucion(
+            corrida_id,
+            propuesta_idx=body.propuesta_idx,
+            escala_hub=body.escala_hub,
+            modo_ceo=bool(body.modo_ceo),
+            notas_adicionales=body.notas_adicionales,
+            ejecutar_en_hilo=not bool(body.sincrono),
+        )
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (ValueError, empresas_gemelas.ErrorEmpresaGemela) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/empresas/corridas/{corrida_id}/siguiente-episodio")
+def empresas_siguiente_episodio_endpoint(corrida_id: str, body: SiguienteEpisodioSerieSolicitud):
+    try:
+        return empresas_gemelas.producir_siguiente_episodio_serie(
+            corrida_id,
+            notas_episodio=body.notas_episodio,
+            ejecutar_en_hilo=not bool(body.sincrono),
+        )
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (ValueError, empresas_gemelas.ErrorEmpresaGemela) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/empresas/{empresa_id}")
+def empresas_detalle_endpoint(empresa_id: str):
+    try:
+        return empresas_gemelas.obtener_empresa_gemela(empresa_id)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/empresas/{empresa_id}/biblioteca")
+def empresas_biblioteca_endpoint(empresa_id: str, departamento_id: str = ""):
+    return {"obras": empresas_academia.listar_estanteria_empresa(empresa_id, departamento_id=departamento_id)}
+
+
+@app.post("/api/empresas/{empresa_id}/departamentos/{departamento_id}/cosechar")
+def empresas_cosechar_literatura_endpoint(empresa_id: str, departamento_id: str, body: CosecharLiteraturaDeptoSolicitud):
+    try:
+        emp = empresas_gemelas.obtener_empresa_gemela(empresa_id)
+        dep = next((d for d in emp.get("departamentos", []) if d["id"] == departamento_id), None)
+        if dep is None:
+            raise HTTPException(404, "Departamento no encontrado en esta empresa gemela.")
+        consulta = (body.consulta_especialidad or dep.get("consulta_academia") or emp["nombre"]).strip()
+        res = empresas_academia.cosechar_literatura_departamento(
+            empresa_id=empresa_id,
+            departamento_id=departamento_id,
+            consulta_especialidad=consulta,
+            max_papers=body.max_papers,
+            max_libros=body.max_libros,
+        )
+        return res
+    except empresas_academia.ErrorSeguridadAcademia as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/empresas/{empresa_id}/departamentos/{departamento_id}/subir-libro")
+def empresas_subir_libro_usuario_endpoint(
+    empresa_id: str,
+    departamento_id: str,
+    archivo: UploadFile = File(...),
+    titulo: str = Form(""),
+    autores: str = Form(""),
+):
+    try:
+        emp = empresas_gemelas.obtener_empresa_gemela(empresa_id)
+        if not any(d["id"] == departamento_id for d in emp.get("departamentos", [])):
+            raise HTTPException(404, "Departamento no encontrado.")
+        datos = _leer_upload_streaming(archivo, empresas_academia.MAX_BYTES_LIBRO_USUARIO)
+        return empresas_academia.ingestar_archivo_libro_usuario(
+            empresa_id=empresa_id,
+            departamento_id=departamento_id,
+            nombre_archivo=archivo.filename or "obra.txt",
+            datos_bytes=datos,
+            titulo=titulo,
+            autores=autores,
+        )
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except empresas_academia.ErrorSeguridadAcademia as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.get("/api/mcp/clientes")
 def mcp_or27_clientes_endpoint(request: Request):
     base = str(request.base_url).rstrip("/")
@@ -1475,6 +1904,247 @@ async def mcp_or27_streamable_http_endpoint(request: Request):
     return JSONResponse(respuesta)
 
 
+@app.get("/api/acp")
+def acp_or27_descubrimiento_get():
+    est = mcp_servidor.estado_servidor_mcp()
+    return {
+        "disponible": True,
+        "protocol": "ACP",
+        "protocolVersion": est.get("acp_protocol_version", 1),
+        "agent": est["nombre"],
+        "version": est["version"],
+        "transportes": est.get("transportes_acp", ["stdio_--acp", "http_post_/api/acp"]),
+        "seguridad": est["seguridad"],
+    }
+
+
+@app.post("/api/acp")
+async def acp_or27_http_endpoint(request: Request):
+    """Transporte HTTP JSON-RPC 2.0 para Agent Client Protocol (ACP) autenticable con Virtual API Keys (`or27_vk_*`)."""
+    vk = _resolver_contexto_clave_virtual(request)
+    if vk is None and (os.getenv("OR27_MCP_REQUIRE_VIRTUAL_KEY") or "").strip() == "1":
+        raise HTTPException(
+            401,
+            "Este endpoint ACP exige una Virtual API Key válida (Authorization: Bearer or27_vk_...).",
+        )
+    cuerpo_raw = await request.body()
+    if len(cuerpo_raw) > 8 * 1024 * 1024:
+        raise HTTPException(413, "Payload JSON-RPC ACP excede 8 MiB.")
+    try:
+        payload = json.loads(cuerpo_raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return JSONResponse(
+            {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON-RPC ACP malformado."}},
+            status_code=400,
+        )
+
+    _aplicar_cuota_rpm_tpm(vk, cuerpo_raw[:4000].decode("utf-8", errors="ignore"))
+    puente = mcp_servidor.PuenteControlOR27(modo_backend="direct", contexto_vk_preautenticado=vk)
+    respuesta = await asyncio.to_thread(mcp_servidor.manejar_lote_o_mensaje_acp, payload, puente=puente)
+    if respuesta is None:
+        return Response(status_code=202)
+    return JSONResponse(respuesta)
+
+
+@app.get("/api/evaluacion/gepa")
+def gepa_estado_rapido_endpoint(plantilla_clave: str = "productor"):
+    from evaluacion import optimizar_prompts_gepa
+
+    try:
+        return optimizar_prompts_gepa.ejecutar_ciclo_gepa(
+            plantilla_clave=plantilla_clave,
+            generar_script_kaggle=True,
+        )
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/evaluacion/gepa/evolucionar")
+def gepa_evolucionar_endpoint(body: GepaEvolucionSolicitud):
+    from evaluacion import optimizar_prompts_gepa
+
+    try:
+        return optimizar_prompts_gepa.ejecutar_ciclo_gepa(
+            plantilla_clave=body.plantilla_clave,
+            trazas_fallo=body.trazas_fallo,
+            generar_script_kaggle=body.generar_script_kaggle,
+        )
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+class BlenderConstruirSolicitud(BaseModel):
+    solicitud: str = Field(..., min_length=4, max_length=16000)
+    dominio: str = Field(default="", max_length=64)
+    ejecutar_blender_real: bool | None = None
+
+
+class BlenderAuditarScriptSolicitud(BaseModel):
+    codigo_bpy: str = Field(..., min_length=1, max_length=250000)
+
+
+@app.get("/api/blender/estado")
+def blender_estado_endpoint():
+    return blender_estudio.estado_blender_estudio()
+
+
+@app.post("/api/blender/planificar")
+def blender_planificar_endpoint(body: BlenderConstruirSolicitud):
+    g0_rep = compuertas.evaluar_g0(body.solicitud)
+    tiene_pii = bool(g0_rep["contiene_sensibles"]) or seguridad_llm.redactar_pii_y_secretos_l1(body.solicitud)["total_redacciones"] > 0
+    return blender_estudio.planificar_computo_blender_local_o_cloud(
+        body.solicitud,
+        dominio_id=body.dominio,
+        contiene_sensibles=tiene_pii,
+    )
+
+
+@app.post("/api/blender/auditar-script")
+def blender_auditar_script_endpoint(body: BlenderAuditarScriptSolicitud):
+    return blender_estudio.auditar_script_bpy_seguro(body.codigo_bpy)
+
+
+@app.post("/api/blender/construir")
+def blender_construir_endpoint(body: BlenderConstruirSolicitud):
+    g0_rep = compuertas.evaluar_g0(body.solicitud)
+    tiene_pii = bool(g0_rep["contiene_sensibles"]) or seguridad_llm.redactar_pii_y_secretos_l1(body.solicitud)["total_redacciones"] > 0
+    try:
+        res = blender_estudio.construir_proyecto_blender(
+            body.solicitud,
+            dominio_forzado=body.dominio,
+            contiene_sensibles=tiene_pii,
+            ejecutar_blender_real=body.ejecutar_blender_real,
+        )
+    except blender_estudio.ErrorSeguridadBlender as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except blender_estudio.ErrorEjecucionBlender as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    resumen_archivos = []
+    for ruta, cont in sorted(res["archivos"].items()):
+        raw = cont.encode("utf-8") if isinstance(cont, str) else bytes(cont)
+        resumen_archivos.append(
+            {
+                "ruta": ruta,
+                "bytes": len(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+            }
+        )
+    return {
+        "dominio": res["dominio"],
+        "clasificacion": res["clasificacion"],
+        "plan_computo": res["plan_computo"],
+        "blender_runtime": res["blender_runtime"],
+        "producto_principal": res["producto_principal"],
+        "g2_blender_3d": res["g2_blender_3d"],
+        "artefactos": resumen_archivos,
+    }
+
+
+class MemoriaEpisodicaRecallSolicitud(BaseModel):
+    query: str = Field(..., min_length=2, max_length=4000)
+    k: int = Field(default=8, ge=1, le=50)
+    candidates: int = Field(default=30, ge=1, le=120)
+    oneline: bool = False
+    block_type: str = Field(default="", max_length=32)
+    role: str = Field(default="", max_length=32)
+    harness: str = Field(default="", max_length=64)
+    repo: str = Field(default="", max_length=160)
+    since: str = Field(default="", max_length=32)
+    until: str = Field(default="", max_length=32)
+    solo_dead_ends: bool = False
+    rerank_cohere: bool = False
+
+
+class MemoriaEpisodicaImportarSolicitud(BaseModel):
+    contenido_jsonl: str = Field(..., min_length=10, max_length=2_000_000)
+
+
+@app.get("/api/memoria-episodica/estado")
+def memoria_episodica_estado_endpoint():
+    return memoria_episodica.estado_memoria_episodica()
+
+
+@app.post("/api/memoria-episodica/recall")
+def memoria_episodica_recall_endpoint(body: MemoriaEpisodicaRecallSolicitud):
+    g0_rep = compuertas.evaluar_g0(body.query)
+    tiene_pii = bool(g0_rep["contiene_sensibles"]) or seguridad_llm.redactar_pii_y_secretos_l1(body.query)["total_redacciones"] > 0
+    return memoria_episodica.recall(
+        body.query,
+        k=body.k,
+        candidates=body.candidates,
+        oneline=body.oneline,
+        block_type=body.block_type,
+        role=body.role,
+        harness=body.harness,
+        repo=body.repo,
+        since=body.since,
+        until=body.until,
+        solo_dead_ends=body.solo_dead_ends,
+        rerank_cohere=body.rerank_cohere,
+        contiene_sensibles=tiene_pii,
+    )
+
+
+@app.get("/api/memoria-episodica/sesiones")
+def memoria_episodica_sesiones_endpoint(
+    repo: str = "",
+    harness: str = "",
+    since: str = "",
+    until: str = "",
+    limit: int = 20,
+    offset: int = 0,
+):
+    return {"sesiones": memoria_episodica.listar_sesiones(repo=repo, harness=harness, since=since, until=until, limit=limit, offset=offset)}
+
+
+@app.get("/api/memoria-episodica/sesiones/{session_id}")
+def memoria_episodica_detalle_sesion_endpoint(
+    session_id: str,
+    modo: str = "get",
+    seq_from: int = 0,
+    seq_to: int | None = None,
+    literal: str = "",
+):
+    try:
+        if modo == "sketch":
+            return memoria_episodica.sketch_sesion(session_id)
+        if modo == "scan":
+            return memoria_episodica.scan_sesion(session_id, literal)
+        if modo == "funes_jsonl":
+            return Response(content=memoria_episodica.exportar_sesion_funes_jsonl(session_id), media_type="application/x-ndjson")
+        return memoria_episodica.get_turns(session_id, seq_from=seq_from, seq_to=seq_to)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/memoria-episodica/importar-jsonl")
+def memoria_episodica_importar_jsonl_endpoint(body: MemoriaEpisodicaImportarSolicitud):
+    try:
+        return memoria_episodica.validar_e_importar_funes_jsonl(body.contenido_jsonl)
+    except memoria_episodica.ErrorContratoFunesJSONL as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/api/memoria-episodica/sesiones/{session_id}/atif")
+def memoria_episodica_exportar_atif_sesion_endpoint(session_id: str):
+    try:
+        return memoria_episodica.exportar_trayectoria_atif_v17(session_id)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/tareas/{tid}/exportar-atif")
+def tarea_exportar_atif_endpoint(tid: str):
+    tarea(tid)
+    try:
+        return memoria_episodica.exportar_trayectoria_atif_v17(tid)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
 @app.get("/api/capacidades")
 def capacidades():
     return dict(
@@ -1495,6 +2165,8 @@ def capacidades():
         tiingo=tiingo_integracion.estado_tiingo(),
         nvidia_nim=nvidia_nim_integracion.estado_nvidia_nim(),
         e2b=e2b_integracion.estado_e2b(),
+        blender_estudio=blender_estudio.estado_blender_estudio(),
+        memoria_episodica=memoria_episodica.estado_memoria_episodica(),
         mcp_or27=mcp_servidor.estado_servidor_mcp(),
         conectores_cero_cuenta=finanzas_publicas.estado_proveedores_cero_cuenta(),
         csrf_token=token_csrf_actual(),
@@ -1654,7 +2326,17 @@ def crear_universal(
         raise HTTPException(400, "Perfil MCP inválido.")
     if perfil_mcp == "P1" and compuertas.evaluar_g0(mensaje)["contiene_sensibles"]:
         raise HTTPException(400, "El perfil P1 está bloqueado cuando la solicitud contiene PII o datos sensibles.")
-    if carril not in ("auto", "cloud_run_job", "vertex_sandbox", "colab_mcp", "modal_gpu", "kaggle_gpu", "kaggle_tpu", "e2b_sandbox"):
+    if carril not in (
+        "auto",
+        "cloud_run_job",
+        "axion_arm64",
+        "vertex_sandbox",
+        "colab_mcp",
+        "modal_gpu",
+        "kaggle_gpu",
+        "kaggle_tpu",
+        "e2b_sandbox",
+    ):
         raise HTTPException(400, "Carril Cloud inválido.")
     if carril in ("modal_gpu", "kaggle_gpu", "kaggle_tpu", "e2b_sandbox") and (
         compuertas.evaluar_g0(mensaje)["contiene_sensibles"]
@@ -2291,11 +2973,11 @@ async def proxy_preview_cloud_run(request: Request, tid: str, subpath: str = "")
 
 @app.get("/")
 def inicio():
-    return FileResponse(db.ROOT / "app/index.html")
+    return FileResponse(db.ROOT / "app/index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/static/{nombre}")
 def interfaz(nombre: str):
-    if nombre not in ("ui.js", "style.css", "guia_datos.js"):
+    if nombre not in ("ui.js", "style.css", "guia_datos.js", "empresas_ui.js"):
         raise HTTPException(404)
-    return FileResponse(db.ROOT / "app" / nombre)
+    return FileResponse(db.ROOT / "app" / nombre, headers={"Cache-Control": "no-cache"})

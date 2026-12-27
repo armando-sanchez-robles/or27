@@ -27,7 +27,7 @@ PLANES = {
     ],
     "multimedia": [
         ("Diseñar guion estructurado storyboard.json", "texto", ["storyboard.json"]),
-        ("Producir medios MiniMax-H3 Video 2K / Speech 2.8 HD / Music 3.0", "multimedia", []),
+        ("Producir medios MiniMax-H3 Video 2K / Speech 2.8 HD / Lyria 4 & Music 3.0", "multimedia", []),
         ("Verificar artefactos binarios G2-Media (ffprobe + SHA-256)", "revision", []),
     ],
 }
@@ -341,7 +341,8 @@ def generar_multimedia(t, selector, root):
     if paso_guion["estado"] != "completado":
         prompt_sb = instruccion(
             "Diseña un storyboard.json válido para producción audiovisual determinista con MiniMax-H3 (Video 2K con audio), "
-            "speech-2.8-hd (locución) y music-3.0 (música). Incluye solo las listas solicitadas por el usuario (al menos un elemento en total).",
+            "speech-2.8-hd (locución) y música (usa modelo 'lyria-4' si el usuario pide Lyria 4, 48 kHz, stems o canción con letra estructurada; "
+            "de lo contrario usa 'music-3.0'). Incluye solo las listas solicitadas por el usuario (al menos un elemento en total).",
             solicitud=solicitud(t),
             imagen_referencia=refs[0].name if refs else "",
         )
@@ -378,8 +379,9 @@ def generar_multimedia(t, selector, root):
         ruta_reg = root / "registros" / f"turno-{turno(t)}" / "version-1" / str(ev_mm) / nombre_art
         db.guardar(ruta_reg, datos_bin)
         db.guardar(root / "resultado" / nombre_art, datos_bin)
+        pref_prov = "google" if str(art.get("modelo") or "").startswith("lyria") else "mmx"
         flow["entregas"][nombre_art] = {
-            "modelo": f"mmx:{art['modelo']}",
+            "modelo": f"{pref_prov}:{art['modelo']}",
             "evento": ev_mm,
             "turno": turno(t),
             "version": 1,

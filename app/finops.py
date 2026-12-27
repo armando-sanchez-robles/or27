@@ -143,6 +143,7 @@ def _inferir_familia(identificador: str) -> str:
         ("fable", "claude"),
         ("gemini", "gemini"),
         ("imagen", "gemini"),
+        ("lyria", "gemini"),
         ("gpt", "openai"),
         ("codex", "openai"),
         ("qwen", "qwen"),
@@ -289,7 +290,7 @@ def calcular_costo_operacion(
 
     calculado_lista = costo_in + costo_out + costo_cr + costo_cw + costo_rs + costo_img + costo_compute
     cli_norm = (proveedor_cli or "").strip().casefold()
-    if cli_norm in ("kaggle-ai-models", "kaggle-compute", "modal-compute", "deepgram-api", "e2b-sandbox") and costo_reportado_proveedor_usd is not None and costo_reportado_proveedor_usd > 0:
+    if cli_norm in ("kaggle-ai-models", "kaggle-compute", "modal-compute", "deepgram-api", "e2b-sandbox", "gemini-api", "vertex") and costo_reportado_proveedor_usd is not None and costo_reportado_proveedor_usd > 0:
         api_equivalente = max(calculado_lista, float(costo_reportado_proveedor_usd))
     elif costo_reportado_proveedor_usd is not None and costo_reportado_proveedor_usd > 0 and calculado_lista == 0.0:
         api_equivalente = float(costo_reportado_proveedor_usd)
@@ -367,6 +368,10 @@ def calcular_costo_operacion(
         gcp_bruto = costo_compute
         desembolso_neto = 0.0
         modalidad_cobertura = "e2b_hobby_creditos_100usd"
+    elif cli_norm == "gemini-api":
+        gcp_bruto = costo_compute
+        desembolso_neto = float(costo_reportado_proveedor_usd) if costo_reportado_proveedor_usd is not None else api_equivalente
+        modalidad_cobertura = "gemini_developer_api_paid_tier"
     else:
         gcp_bruto = costo_compute
         desembolso_neto = float(costo_reportado_proveedor_usd) if costo_reportado_proveedor_usd is not None else 0.0
@@ -506,38 +511,39 @@ def asegurar_tabla_finops() -> None:
             from .almacen import postgres
 
             with postgres.conexion_pg() as conn:
-                conn.execute(
-                    """CREATE TABLE IF NOT EXISTS orquestador.cost_ledger (
-                        id BIGSERIAL PRIMARY KEY,
-                        task_id TEXT NOT NULL,
-                        turno INTEGER NOT NULL DEFAULT 1,
-                        event_id BIGINT,
-                        tenant_id TEXT NOT NULL DEFAULT 'personal',
-                        agent_role TEXT NOT NULL,
-                        provider TEXT NOT NULL,
-                        model TEXT NOT NULL,
-                        familia TEXT NOT NULL DEFAULT '',
-                        region TEXT NOT NULL DEFAULT 'global',
-                        pricing_version TEXT NOT NULL,
-                        token_source TEXT NOT NULL DEFAULT 'estimated',
-                        input_tokens INTEGER NOT NULL DEFAULT 0,
-                        output_tokens INTEGER NOT NULL DEFAULT 0,
-                        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-                        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-                        reasoning_tokens INTEGER NOT NULL DEFAULT 0,
-                        imagenes INTEGER NOT NULL DEFAULT 0,
-                        vcpu_segundos DOUBLE PRECISION NOT NULL DEFAULT 0,
-                        gib_segundos DOUBLE PRECISION NOT NULL DEFAULT 0,
-                        api_equivalente_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
-                        gcp_bruto_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
-                        desembolso_neto_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
-                        ahorro_ultra_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
-                        modalidad_cobertura TEXT NOT NULL DEFAULT '',
-                        created DOUBLE PRECISION NOT NULL
-                    )"""
-                )
-                conn.execute("CREATE INDEX IF NOT EXISTS cost_ledger_task_idx ON orquestador.cost_ledger (task_id, id)")
-                conn.execute("CREATE INDEX IF NOT EXISTS cost_ledger_created_idx ON orquestador.cost_ledger (created DESC, tenant_id)")
+                if not postgres.tablas_existen_pg("orquestador.cost_ledger", conn=conn):
+                    conn.execute(
+                        """CREATE TABLE IF NOT EXISTS orquestador.cost_ledger (
+                            id BIGSERIAL PRIMARY KEY,
+                            task_id TEXT NOT NULL,
+                            turno INTEGER NOT NULL DEFAULT 1,
+                            event_id BIGINT,
+                            tenant_id TEXT NOT NULL DEFAULT 'personal',
+                            agent_role TEXT NOT NULL,
+                            provider TEXT NOT NULL,
+                            model TEXT NOT NULL,
+                            familia TEXT NOT NULL DEFAULT '',
+                            region TEXT NOT NULL DEFAULT 'global',
+                            pricing_version TEXT NOT NULL,
+                            token_source TEXT NOT NULL DEFAULT 'estimated',
+                            input_tokens INTEGER NOT NULL DEFAULT 0,
+                            output_tokens INTEGER NOT NULL DEFAULT 0,
+                            cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                            cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                            reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                            imagenes INTEGER NOT NULL DEFAULT 0,
+                            vcpu_segundos DOUBLE PRECISION NOT NULL DEFAULT 0,
+                            gib_segundos DOUBLE PRECISION NOT NULL DEFAULT 0,
+                            api_equivalente_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+                            gcp_bruto_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+                            desembolso_neto_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+                            ahorro_ultra_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+                            modalidad_cobertura TEXT NOT NULL DEFAULT '',
+                            created DOUBLE PRECISION NOT NULL
+                        )"""
+                    )
+                    conn.execute("CREATE INDEX IF NOT EXISTS cost_ledger_task_idx ON orquestador.cost_ledger (task_id, id)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS cost_ledger_created_idx ON orquestador.cost_ledger (created DESC, tenant_id)")
         else:
             db.DB.parent.mkdir(parents=True, exist_ok=True)
             with db.conexion() as conn:

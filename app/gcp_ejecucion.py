@@ -112,6 +112,9 @@ def seleccionar_carril(
     gpu = (spec.get("gpu") or "").casefold()
     bloqueado_kaggle = bool(spec.get("contiene_sensibles") or spec.get("strict_region"))
 
+    if rt in ("axion_arm64", "axion_spot", "gcp_axion", "arm64_axion"):
+        return "axion_arm64"
+
     if rt in ("e2b_sandbox", "e2b_firecracker"):
         if not bloqueado_kaggle and e2b_ejecucion_lista():
             return "e2b_sandbox"
@@ -707,6 +710,17 @@ def ejecutar_programa(codigo: str, *, task_id: str = "", turno: int = 1, runtime
             timeout_s=int(spec_k.get("timeout_s", 900)),
             contiene_sensibles=bool(spec_k.get("contiene_sensibles")),
             strict_region=str(spec_k.get("strict_region") or ""),
+        )
+    if carril == "axion_arm64":
+        from . import axion_physical_ai
+
+        spec_ax = runtime_spec or {}
+        return axion_physical_ai.ejecutar_en_axion_arm64_efimero(
+            codigo,
+            machine_type=str(spec_ax.get("machine_type") or axion_physical_ai.MAQUINA_AXION_DEFECTO),
+            timeout_s=int(spec_ax.get("timeout_s", 300)),
+            task_id=task_id,
+            turno=turno,
         )
     if carril == "colab_mcp":
         return ejecutar_colab_gpu(codigo, acelerador=(runtime_spec or {}).get("gpu", "L4"), task_id=task_id, turno=turno)

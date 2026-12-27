@@ -26,7 +26,15 @@ from .seguridad_gcp import ErrorSeguridadGCP
 SECRETO_MINIMAX_MPLAN = "or27-minimax-mplan-key"
 MODELOS_VIDEO_PERMITIDOS = frozenset({"MiniMax-H3", "MiniMax-Hailuo-2.3", "MiniMax-Hailuo-2.3-Fast"})
 MODELOS_SPEECH_PERMITIDOS = frozenset({"speech-2.8-hd"})
-MODELOS_MUSICA_PERMITIDOS = frozenset({"music-3.0", "music-2.6"})
+MODELOS_MUSICA_PERMITIDOS = frozenset({
+    "music-3.0",
+    "music-2.6",
+    "lyria-4",
+    "lyria-3.5",
+    "lyria-3-pro-preview",
+    "lyria-3-clip-preview",
+    "lyria-002",
+})
 _FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -255,11 +263,14 @@ def ejecutar_storyboard_multimedia(
     ffprobe_runner=None,
     gestor: secretos_gcp.GestorSecretosGCP | None = None,
 ) -> dict:
-    """Materializa determinísticamente escenas Video H3, Locución Speech-2.8-HD y Música 3.0 con validación G2."""
+    """Materializa determinísticamente escenas Video H3, Locución Speech-2.8-HD y Música (Lyria 4 o MiniMax 3.0) con validación G2."""
     destino = Path(carpeta_salida)
     destino.mkdir(parents=True, exist_ok=True)
-    cmd_base = _binario_mmx() if mmx_runner is None else ("mmx",)
-    if not cmd_base:
+    requiere_mmx = bool(storyboard.get("videos") or storyboard.get("locuciones")) or any(
+        not str(m.get("modelo") or "music-3.0").startswith("lyria") for m in (storyboard.get("musica") or [])
+    )
+    cmd_base = (_binario_mmx() if mmx_runner is None else ("mmx",)) if requiere_mmx else ()
+    if requiere_mmx and not cmd_base:
         raise ErrorMiniMaxMultimodal("El ejecutable mmx (>= 1.0.19) no está disponible en el host.")
 
     producidos: list[dict] = []
@@ -331,13 +342,43 @@ def ejecutar_storyboard_multimedia(
                 raise ErrorMiniMaxMultimodal("G2-Media rechazó locución generada: " + "; ".join(insp_s["errores"]))
             producidos.append({"tipo": "locucion", "modelo": modelo_s, **insp_s})
 
-        # 3) Música (music-3.0)
+        # 3) Música (Google DeepMind Lyria 4 o MiniMax music-3.0)
         for idx, mus in enumerate(storyboard.get("musica") or [], 1):
             modelo_m = str(mus.get("modelo") or "music-3.0")
             if modelo_m not in MODELOS_MUSICA_PERMITIDOS:
                 raise ErrorMiniMaxMultimodal(f"Modelo de música no permitido: {modelo_m!r}")
             nombre_m = str(mus.get("ruta") or f"musica_{idx}.mp3")
             salida_m = destino / Path(nombre_m).name
+            if modelo_m.startswith("lyria"):
+                from . import lyria_integracion
+
+                prompt_lyria = str(mus.get("prompt") or "")
+                if mus.get("lyrics"):
+                    prompt_lyria = f"{prompt_lyria}\n\n{mus['lyrics']}"
+                fmt_lyria = "wav" if salida_m.suffix.casefold() == ".wav" else "mp3"
+                try:
+                    res_lyria = lyria_integracion.generar_musica_lyria(
+                        prompt_lyria,
+                        modelo=modelo_m,
+                        formato_salida=fmt_lyria,
+                        previous_interaction_id=str(mus.get("previous_interaction_id") or ""),
+                        ruta_salida=salida_m,
+                    )
+                except Exception as exc:
+                    raise ErrorMiniMaxMultimodal(f"Lyria ({modelo_m}) falló: {exc}") from exc
+                insp_m = inspeccionar_artefacto_multimedia_g2(salida_m, ffprobe_runner=ffprobe_runner)
+                if not insp_m["valido"]:
+                    raise ErrorMiniMaxMultimodal("G2-Media rechazó pista musical Lyria: " + "; ".join(insp_m["errores"]))
+                producidos.append(
+                    {
+                        "tipo": "musica",
+                        "modelo": modelo_m,
+                        "interaction_id": res_lyria.get("interaction_id", ""),
+                        **insp_m,
+                    }
+                )
+                continue
+
             args_m = [
                 *cmd_base,
                 "music",

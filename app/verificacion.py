@@ -13,10 +13,45 @@ from .proveedores import Fallo
 
 NOMBRE = "or27_verificacion.py"
 PATRON = "or27*_verificacion.py"
+NOMBRE_NODE = "or27_verificacion.test.mjs"
 
 
 def requerido(plan):
     return any(ruta.casefold().endswith(".py") for paso in plan for ruta in paso["rutas"])
+
+
+def requerido_node(plan):
+    """Determina si el plan es un proyecto Node.js/TypeScript sin Python que admite verificación ciega node:test."""
+    if requerido(plan):
+        return False
+    return any(ruta.casefold().endswith((".ts", ".mts", ".mjs", ".cjs")) for paso in plan for ruta in paso["rutas"])
+
+
+_RX_EXPORT_NODE = re.compile(
+    r"^\s*export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*[^\n{;]{0,100})",
+    re.M,
+)
+
+
+def interfaces_publicas_node(archivos):
+    salida = []
+    for archivo in archivos or ():
+        ruta = str(archivo.get("ruta") or "")
+        if not ruta.casefold().endswith((".ts", ".mts", ".mjs", ".cjs", ".js")):
+            continue
+        for m in _RX_EXPORT_NODE.finditer(str(archivo.get("contenido") or "")):
+            salida.append(f"{ruta}: export {m.group(1).strip()}")
+    return "\n".join(salida)[:12000]
+
+
+def validar_suite_node(obj):
+    archivos = revisar_archivos(obj, [NOMBRE_NODE])
+    contenido = archivos[0]["contenido"]
+    exigir("node:test" in contenido and "node:assert" in contenido, "La suite Node debe usar node:test y node:assert.")
+    exigir(bool(re.search(r"\b(?:test|it)\s*\(", contenido)), "La suite Node no declara casos test(...).")
+    for prohibido in ("child_process", "node:child_process", "http.request", "fetch("):
+        exigir(prohibido not in contenido, f"La suite Node ciega no puede invocar {prohibido}.")
+    return archivos
 
 
 def interfaces_publicas(archivos):
@@ -263,6 +298,20 @@ def sanitizar_fallo_independiente(resultado: dict | None, codigo_suite: str = ""
 
 def sanitizar_revision_corrector(revision_md: str, codigo_suite: str = "") -> str:
     return sanitizar_texto_verificador(revision_md or "", codigo_suite)
+
+
+def verificar_aislamiento_sin_fuga_grader(rutas_sandbox: list[str] | tuple[str, ...]) -> dict:
+    """P2-9 (ADR-041): Garantiza Zero-Grader-Leakage en el workspace visible del agente productor."""
+    from . import alineacion_defensas
+
+    return alineacion_defensas.validar_zero_grader_leakage(rutas_sandbox)
+
+
+def plazo_verificador_asimetrico(plazo_candidato_s: float, *, factor: int = 10) -> float:
+    """P2-9 (ADR-041): Presupuesto temporal Verificador >= 10x Candidato contra ataques de inanición de timeout."""
+    from . import alineacion_defensas
+
+    return alineacion_defensas.calcular_timeout_asimetrico_verificador(plazo_candidato_s, factor=factor)
 
 
 def ejecutar(t, archivos):

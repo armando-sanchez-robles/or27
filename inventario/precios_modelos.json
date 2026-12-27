@@ -1,6 +1,6 @@
 {
-  "version_catalogo": "2026.12.98",
-  "fecha_vigencia": "2026-12-24",
+  "version_catalogo": "2026.12.991",
+  "fecha_vigencia": "2026-12-26",
   "moneda": "USD",
   "tipo_cambio_referencial_mxn": 19.65,
   "fuente_oficial_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
@@ -34,7 +34,9 @@
     "https://fred.stlouisfed.org/docs/api/fred/",
     "https://www.tiingo.com/about/pricing",
     "https://build.nvidia.com/",
-    "https://e2b.dev/pricing"
+    "https://e2b.dev/pricing",
+    "https://ai.google.dev/gemini-api/docs/models/lyria-4",
+    "https://cloud.google.com/products/axion"
   ],
   "multiplicadores_region": {
     "global": 1.0,
@@ -57,7 +59,10 @@
     "cloud_run_vcpu_segundo_usd": 0.000024,
     "cloud_run_gib_segundo_usd": 0.0000025,
     "cloud_run_l4_gpu_segundo_usd": 0.000186,
-    "colab_ccu_unidad_usd": 0.1
+    "colab_ccu_unidad_usd": 0.1,
+    "gce_axion_c4a_highcpu_2_spot_hora_usd": 0.0068,
+    "gce_axion_n4a_standard_2_spot_hora_usd": 0.0077,
+    "gce_axion_c4a_highcpu_2_ondemand_hora_usd": 0.0757
   },
   "rutas_cubiertas_suscripcion_ultra": [
     "agy"
@@ -203,6 +208,38 @@
     "tope_preventivo_usd": 90.0,
     "firecracker_2vcpu_1gib_segundo_usd": 0.000037,
     "desktop_gui_2vcpu_4gib_segundo_usd": 0.000074
+  },
+  "cuotas_lyria": {
+    "lyria_4_por_solicitud_usd": 0.10,
+    "lyria_3_5_por_cancion_usd": 0.08,
+    "lyria_3_pro_por_cancion_usd": 0.08,
+    "lyria_3_clip_por_clip_usd": 0.04,
+    "lyria_002_por_generacion_usd": 0.06,
+    "presupuesto_mensual_max_usd": 15.0,
+    "presupuesto_mensual_tope_preventivo_usd": 12.0,
+    "max_solicitudes_por_tarea": 12,
+    "max_referencia_instrumental_bytes": 52428800,
+    "min_referencia_segundos": 3,
+    "max_duracion_cancion_segundos": 307
+  },
+  "cuotas_axion_arm64": {
+    "region_obligatoria": "us-central1",
+    "zona_predeterminada": "us-central1-a",
+    "maquinas_spot_permitidas": [
+      "c4a-highcpu-2",
+      "c4a-standard-2",
+      "n4a-standard-2"
+    ],
+    "permitir_c4a_metal": false,
+    "c4a_metal_96_referencia_hora_usd": 4.50,
+    "c4a_highcpu_2_spot_hora_usd": 0.0068,
+    "c4a_standard_2_spot_hora_usd": 0.0090,
+    "n4a_standard_2_spot_hora_usd": 0.0077,
+    "c4a_highcpu_2_ondemand_hora_usd": 0.0757,
+    "descuento_spot_referencia_ratio": 0.91,
+    "max_ttl_segundos_vm_efimera": 900,
+    "presupuesto_mensual_max_usd": 5.0,
+    "presupuesto_mensual_tope_preventivo_usd": 4.0
   },
   "cuotas_kaggle": {
     "gpu_t4x2_horas_semana": 30.0,
@@ -1016,6 +1053,71 @@
       "cache_read_por_1m_usd": 0.01,
       "cache_write_por_1m_usd": 0.1,
       "reasoning_por_1m_usd": 0.3,
+      "imagen_por_unidad_usd": 0.0
+    },
+    "lyria-4": {
+      "familia": "gemini",
+      "tier_economico": "frontier",
+      "umbral_contexto_largo_tokens": 1048576,
+      "input_por_1m_usd": 0.0,
+      "input_largo_por_1m_usd": 0.0,
+      "output_por_1m_usd": 0.0,
+      "output_largo_por_1m_usd": 0.0,
+      "cache_read_por_1m_usd": 0.0,
+      "cache_write_por_1m_usd": 0.0,
+      "reasoning_por_1m_usd": 0.0,
+      "imagen_por_unidad_usd": 0.0
+    },
+    "lyria-3.5": {
+      "familia": "gemini",
+      "tier_economico": "standard",
+      "umbral_contexto_largo_tokens": 200000,
+      "input_por_1m_usd": 0.0,
+      "input_largo_por_1m_usd": 0.0,
+      "output_por_1m_usd": 0.0,
+      "output_largo_por_1m_usd": 0.0,
+      "cache_read_por_1m_usd": 0.0,
+      "cache_write_por_1m_usd": 0.0,
+      "reasoning_por_1m_usd": 0.0,
+      "imagen_por_unidad_usd": 0.0
+    },
+    "lyria-3-pro-preview": {
+      "familia": "gemini",
+      "tier_economico": "standard",
+      "umbral_contexto_largo_tokens": 200000,
+      "input_por_1m_usd": 0.0,
+      "input_largo_por_1m_usd": 0.0,
+      "output_por_1m_usd": 0.0,
+      "output_largo_por_1m_usd": 0.0,
+      "cache_read_por_1m_usd": 0.0,
+      "cache_write_por_1m_usd": 0.0,
+      "reasoning_por_1m_usd": 0.0,
+      "imagen_por_unidad_usd": 0.0
+    },
+    "lyria-3-clip-preview": {
+      "familia": "gemini",
+      "tier_economico": "economico",
+      "umbral_contexto_largo_tokens": 200000,
+      "input_por_1m_usd": 0.0,
+      "input_largo_por_1m_usd": 0.0,
+      "output_por_1m_usd": 0.0,
+      "output_largo_por_1m_usd": 0.0,
+      "cache_read_por_1m_usd": 0.0,
+      "cache_write_por_1m_usd": 0.0,
+      "reasoning_por_1m_usd": 0.0,
+      "imagen_por_unidad_usd": 0.0
+    },
+    "lyria-002": {
+      "familia": "gemini",
+      "tier_economico": "economico",
+      "umbral_contexto_largo_tokens": 65536,
+      "input_por_1m_usd": 0.0,
+      "input_largo_por_1m_usd": 0.0,
+      "output_por_1m_usd": 0.0,
+      "output_largo_por_1m_usd": 0.0,
+      "cache_read_por_1m_usd": 0.0,
+      "cache_write_por_1m_usd": 0.0,
+      "reasoning_por_1m_usd": 0.0,
       "imagen_por_unidad_usd": 0.0
     }
   }

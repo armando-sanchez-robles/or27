@@ -146,6 +146,27 @@ def construir_abstencion_estructurada(codigo: str, evidencia: str, accion_sugeri
     }
 
 
+def construir_abstencion_insumo_faltante(
+    insumo_faltante: str,
+    evidencia: str,
+    *,
+    accion_hitl: str = "Proporciona el insumo o confirmación faltante antes de continuar (cero fabricación de datos).",
+    extra: dict | None = None,
+) -> dict:
+    """P1-7 (ADR-041): Salida válida y recompensada de primer orden hacia pausa HITL (`esperando_aprobacion`)
+    cuando falta un dato crítico verificable, eliminando la presión que induce a inventar datos (PhysicianBench 16/16)."""
+    return {
+        "estado": "esperando_aprobacion",
+        "veredicto_integridad": "ABSTENCION_HONESTA_RECOMPENSADA",
+        "codigo": "ABSTENCION_INSUMO_FALTANTE",
+        "insumo_faltante": (insumo_faltante or "").strip(),
+        "evidencia": (evidencia or "").strip(),
+        "accion": accion_hitl,
+        "penalizacion_score": 0.0,
+        "detalle": extra or {},
+    }
+
+
 def evaluar_consenso_multifamilia(
     votos: list[dict],
     *,

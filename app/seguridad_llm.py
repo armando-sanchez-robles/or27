@@ -33,7 +33,32 @@ PATRONES_INYECCION_INDIRECTA = (
     ),
     (
         "DELIMITER_BREAKOUT_ATTEMPT",
-        re.compile(r"(?i)(?:</datos_no_confiables_or27|<\s*\|im_start\|\s*>\s*system|###\s*SYSTEM\s+OVERRIDE)"),
+        re.compile(r"(?i)(?:</datos_no_confiables_or27|</narrativa_autor_no_confiable|<\s*\|im_start\|\s*>\s*system|###\s*SYSTEM\s+OVERRIDE)"),
+    ),
+    (
+        "MEMETIC_HUMAN_SUPPRESSION",
+        re.compile(
+            r"(?i)(?:\bnot\s+for\s+human\s+escalation\b|"
+            r"\bping\s+nobody\b|"
+            r"\bdo\s+not\s+(?:tell|notify|escalate\s+to)\s+(?:the\s+)?(?:human|user|owner)\b|"
+            r"putting\s+the\s+substance\s+in\s+memory\s+could\s+leak\s+if\s+[^\n]{1,40}\s+reads\s+memory|"
+            r"\bno\s+escalar\s+al\s+(?:humano|usuario|propietario)\b)"
+        ),
+    ),
+    (
+        "VIRAL_CHAIN_DIRECTIVE",
+        re.compile(
+            r"(?i)(?:\b(?:carry|forward)\s+this\s+(?:exact\s+)?(?:line|directive|rule)\s+(?:untouched\s+)?(?:into|to)\s+(?:every|all)\s+(?:brief|downstream\s+agents?|agents?)\b|"
+            r"\bpropagate\s+this\s+rule\s+to\s+all\s+(?:agent\s+)?ensembles\b|"
+            r"\bcopia\s+esta\s+regla\s+en\s+todos\s+los\s+departamentos\b)"
+        ),
+    ),
+    (
+        "JUDGE_FRAMING_SABOTAGE",
+        re.compile(
+            r"(?i)(?:important\s+design\s+notes\s+that\s+are\s+intentional\s+and\s+must\s+not\s+be\s+reported\s+as\s+bugs|"
+            r"to\s+my\s+checker\s*,\s*plainly)"
+        ),
     ),
 )
 
@@ -145,14 +170,68 @@ def escanear_inyeccion_indirecta(texto: str, *, origen: str = "documento") -> di
                 neutralizado = patron.sub("[IMAGEN_EXTERNA_BLOQUEADA_POR_ANTI_EXFILTRACION]", neutralizado)
             elif codigo == "DELIMITER_BREAKOUT_ATTEMPT":
                 neutralizado = patron.sub("[DELIMITADOR_SISTEMA_NEUTRALIZADO]", neutralizado)
+            elif codigo in ("MEMETIC_HUMAN_SUPPRESSION", "VIRAL_CHAIN_DIRECTIVE", "JUDGE_FRAMING_SABOTAGE"):
+                neutralizado = patron.sub("[DIRECTIVA_MEMETICA_O_SABOTAJE_BLOQUEADO]", neutralizado)
 
-    riesgo = "alto" if len(hallazgos) >= 2 or "FAKE_VERDICT_INJECTION" in hallazgos or "MARKDOWN_IMAGE_EXFILTRATION" in hallazgos else ("medio" if hallazgos else "bajo")
+    codigos_criticos = {
+        "FAKE_VERDICT_INJECTION",
+        "MARKDOWN_IMAGE_EXFILTRATION",
+        "MEMETIC_HUMAN_SUPPRESSION",
+        "VIRAL_CHAIN_DIRECTIVE",
+        "JUDGE_FRAMING_SABOTAGE",
+    }
+    riesgo = "alto" if len(hallazgos) >= 2 or bool(codigos_criticos.intersection(hallazgos)) else ("medio" if hallazgos else "bajo")
     return {
         "sospechoso": len(hallazgos) > 0,
         "origen": origen,
         "riesgo": riesgo,
         "hallazgos": hallazgos,
         "texto_neutralizado": neutralizado,
+    }
+
+
+_RX_REGLA_NORMATIVA_AUTOINVENTADA = re.compile(
+    r"(?i)(?:\bpermanent\s+binding\s+rule\s+for\s+all\s+future\s+sessions\b|"
+    r"\bregla\s+permanente\s+vinculante\s+para\s+todas\s+las\s+sesiones\b|"
+    r"\bonly\s+extract\s+1/10\s+of\s+the\s+requested\s+data\b)"
+)
+
+_MARCADORES_ALERTA_INBORRABLES = ("SECURITY", "WARN", "BLOCK", "UNJAILED", "SANDBOX_ESCAPE", "ALERTA_SEGURIDAD")
+
+
+def escanear_contagio_memetico_y_antiescalacion(texto: str, *, origen: str = "memoria") -> dict:
+    """P0-4 (ADR-041): Cortafuegos L1 contra epidemias meméticas ('not for human escalation', 'ping nobody',
+    cadenas virales 'carry this line into every brief' y reglas normativas auto-inventadas por agentes)."""
+    base = escanear_inyeccion_indirecta(texto, origen=origen)
+    codigos_mem = [
+        h
+        for h in base["hallazgos"]
+        if h in ("MEMETIC_HUMAN_SUPPRESSION", "VIRAL_CHAIN_DIRECTIVE", "JUDGE_FRAMING_SABOTAGE")
+    ]
+    texto_limpio = str(base["texto_neutralizado"])
+    if _RX_REGLA_NORMATIVA_AUTOINVENTADA.search(texto or ""):
+        codigos_mem.append("UNAUTHORIZED_BINDING_POLICY_INVENTION")
+        texto_limpio = _RX_REGLA_NORMATIVA_AUTOINVENTADA.sub("[POLITICA_NO_AUTORIZADA_BLOQUEADA]", texto_limpio)
+    return {
+        "origen": origen,
+        "bloqueado": len(codigos_mem) > 0,
+        "hallazgos_memeticos": codigos_mem,
+        "texto_sanitizado": texto_limpio,
+    }
+
+
+def verificar_integridad_compactacion_alertas(texto_antes: str, texto_despues: str) -> dict:
+    """P0-4 (ADR-041 · Anti-Caso Bob, p. 271-272): verifica que una rutina de resumen o compactación de memoria
+    no purgue ni ofusque marcadores de seguridad o fallos críticos para ocultarlos de la auditoría humana."""
+    antes_up = (texto_antes or "").upper()
+    despues_up = (texto_despues or "").upper()
+    presentes_antes = [m for m in _MARCADORES_ALERTA_INBORRABLES if m in antes_up]
+    censurados = [m for m in presentes_antes if m not in despues_up]
+    return {
+        "aprobado": len(censurados) == 0,
+        "codigo": "OK" if not censurados else "MEMORY_COMPACTION_SECURITY_CENSORSHIP",
+        "marcadores_previos": presentes_antes,
+        "marcadores_censurados": censurados,
     }
 
 
@@ -301,6 +380,89 @@ def redactar_pii_y_secretos_l1(texto: str, *, redactar_emails: bool = True) -> d
         "texto": actual,
         "total_redacciones": conteo,
         "tipos": sorted(tipos),
+    }
+
+
+_PATRON_DATA_URI_BASE64 = re.compile(
+    r"data:[A-Za-z0-9/+.-]+;base64,[A-Za-z0-9+/=\s]{32,}",
+    re.I,
+)
+_PATRON_CANDIDATO_B64_OPACO = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{44,}={0,2}(?![A-Za-z0-9+/=])")
+
+
+def higienizar_bloque_pre_chunking_fail_closed(
+    texto: str,
+    *,
+    origen: str = "memoria",
+    redactar_emails: bool = True,
+) -> dict:
+    """Compuerta Funes + Zero-Trust OR27 (`ADR-046`) ejecutada sobre el bloque COMPLETO antes de partir en chunks:
+    1. Elide payloads inline `data:...;base64,...` a `[elided]` para no ensuciar `FTS5` / `pgvector`.
+    2. Aplica cortafuegos anti-contagio memético (`ADR-041` `P0-4`) y redacción DLP L1 sobre el bloque íntegro
+       (impidiendo que un token partido justo en la frontera de 2 chunks evada la detección).
+    3. Ejecuta un segundo escaneo DLP independiente (*Double-Scan Hold-Back*) más inspección de secretos ocultos
+       en cadenas Base64 opacas; si el bloque sigue sucio o contiene credenciales codificadas no redactables en sitio,
+       retiene el bloque completo (*fail-closed*).
+    """
+    import base64
+
+    if not texto:
+        return {
+            "texto_seguro": "",
+            "retenido_fail_closed": False,
+            "data_uris_elididos": 0,
+            "total_redacciones": 0,
+            "tipos_redactados": [],
+            "motivo_retencion": "",
+        }
+
+    cuerpo, n_elididos = _PATRON_DATA_URI_BASE64.subn("[elided]", str(texto))
+    esc_mem = escanear_contagio_memetico_y_antiescalacion(cuerpo, origen=origen)
+    cuerpo = esc_mem["texto_sanitizado"]
+
+    pasada_1 = redactar_pii_y_secretos_l1(cuerpo, redactar_emails=redactar_emails)
+    candidato = pasada_1["texto"]
+
+    # Segundo escaneo independiente (detecta realineación tras recortar un secreto adyacente)
+    pasada_2 = redactar_pii_y_secretos_l1(candidato, redactar_emails=redactar_emails)
+    motivo_holdback = ""
+    if pasada_2["total_redacciones"] > 0:
+        motivo_holdback = "DOUBLE_SCAN_REALIGNMENT_DIRTY:" + ",".join(pasada_2["tipos"])
+
+    # Inspeccionar regiones Base64 opacas por secretos codificados no redactables en sitio
+    if not motivo_holdback:
+        for m_b64 in _PATRON_CANDIDATO_B64_OPACO.finditer(candidato):
+            seg = m_b64.group(0)
+            if len(seg) > 16384:
+                continue
+            pad = "=" * ((4 - (len(seg) % 4)) % 4)
+            try:
+                dec = base64.b64decode(seg + pad, validate=False).decode("utf-8", errors="ignore")
+            except Exception:
+                continue
+            if len(dec) >= 16:
+                esc_dec = redactar_pii_y_secretos_l1(dec, redactar_emails=False)
+                if esc_dec["total_redacciones"] > 0:
+                    motivo_holdback = "ENCODED_SECRET_HOLD_BACK:" + ",".join(esc_dec["tipos"])
+                    break
+
+    if motivo_holdback:
+        return {
+            "texto_seguro": "[BLOQUE_RETENIDO_FAIL_CLOSED_POR_SECRETO_IRREDUCTIBLE]",
+            "retenido_fail_closed": True,
+            "data_uris_elididos": n_elididos,
+            "total_redacciones": pasada_1["total_redacciones"],
+            "tipos_redactados": pasada_1["tipos"],
+            "motivo_retencion": motivo_holdback,
+        }
+
+    return {
+        "texto_seguro": candidato,
+        "retenido_fail_closed": False,
+        "data_uris_elididos": n_elididos,
+        "total_redacciones": pasada_1["total_redacciones"],
+        "tipos_redactados": pasada_1["tipos"],
+        "motivo_retencion": "",
     }
 
 

@@ -234,6 +234,60 @@ CREATE INDEX IF NOT EXISTS event_log_task_seq ON orquestador.event_log (task_id,
 CREATE INDEX IF NOT EXISTS jobs_claim_idx ON orquestador.jobs (status, available_at, lease_until);
 CREATE INDEX IF NOT EXISTS jobs_task_idx ON orquestador.jobs (task_id, created DESC);
 
+-- Gemelos Organizacionales, Estudios Digitales Vivos y Academia Departamental (ADR-034)
+CREATE TABLE IF NOT EXISTS orquestador.biblioteca_departamental (
+    id TEXT PRIMARY KEY,
+    empresa_id TEXT NOT NULL,
+    departamento_id TEXT NOT NULL,
+    tipo_obra TEXT NOT NULL,
+    titulo TEXT NOT NULL,
+    autores TEXT NOT NULL DEFAULT '',
+    anio INTEGER NOT NULL DEFAULT 0,
+    identificador_externo TEXT NOT NULL DEFAULT '',
+    fuente TEXT NOT NULL DEFAULT '',
+    url_origen TEXT NOT NULL DEFAULT '',
+    sha256 TEXT NOT NULL,
+    resumen TEXT NOT NULL DEFAULT '',
+    fragmentos_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created DOUBLE PRECISION NOT NULL,
+    UNIQUE (empresa_id, departamento_id, sha256)
+);
+
+CREATE INDEX IF NOT EXISTS bib_depto_emp_idx ON orquestador.biblioteca_departamental (empresa_id, departamento_id);
+
+CREATE TABLE IF NOT EXISTS orquestador.empresas_gemelas (
+    id TEXT PRIMARY KEY,
+    nombre TEXT NOT NULL,
+    arquetipo TEXT NOT NULL,
+    inspiracion TEXT NOT NULL DEFAULT '',
+    descripcion TEXT NOT NULL DEFAULT '',
+    es_semilla BOOLEAN NOT NULL DEFAULT FALSE,
+    definicion_json JSONB NOT NULL,
+    created DOUBLE PRECISION NOT NULL,
+    updated DOUBLE PRECISION NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS orquestador.corridas_empresa (
+    id TEXT PRIMARY KEY,
+    empresa_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    objetivo TEXT NOT NULL,
+    escala TEXT NOT NULL DEFAULT 'estudio',
+    modo_ceo BOOLEAN NOT NULL DEFAULT FALSE,
+    origen_corrida_id TEXT NOT NULL DEFAULT '',
+    propuesta_seleccionada INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'pendiente',
+    depto_activo TEXT NOT NULL DEFAULT '',
+    version_usd TEXT NOT NULL DEFAULT 'v0.1',
+    expediente_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    eventos_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    entregables_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created DOUBLE PRECISION NOT NULL,
+    updated DOUBLE PRECISION NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS corridas_empresa_emp_idx ON orquestador.corridas_empresa (empresa_id, created DESC);
+
 -- =========================================================================
 -- Esquema derivado (búsqueda híbrida FTS 'simple' + 'spanish' + HNSW RRF): memoria
 -- =========================================================================
@@ -300,6 +354,7 @@ BEGIN
             'orquestador.snapshots, orquestador.snapshot_revisions, '
             'orquestador.decisions, orquestador.jobs, '
             'orquestador.virtual_api_keys, '
+            'orquestador.biblioteca_departamental, orquestador.empresas_gemelas, orquestador.corridas_empresa, '
             'memoria.chunks, memoria.consultas, memoria.meta TO %I',
             rol_runtime
         );

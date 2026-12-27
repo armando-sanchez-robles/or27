@@ -117,7 +117,7 @@ class PruebasAzure(unittest.TestCase):
             "GOOGLE_API_KEY": "clave-api",
             "GEMINI_API_KEY": "clave-gemini",
             "GCLOUD_PROJECT": "or27-lab-2026",
-            "CLOUDSDK_CORE_ACCOUNT": "armandoenlared@gmail.com",
+            "CLOUDSDK_CORE_ACCOUNT": "cuenta-gcp-lab@ejemplo.invalid",
             "VERTEX_LOCATION": "us-central1",
             "OR27_GCP_BUCKET": "gs://privado",
             "PGPASSWORD": "pg-secret",

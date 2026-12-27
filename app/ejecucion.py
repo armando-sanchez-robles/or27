@@ -81,6 +81,12 @@ def _carril_externo_listo(carril: str) -> dict | None:
         return None
     from . import gcp_ejecucion
 
+    if c in ("axion_arm64", "axion_spot", "gcp_axion"):
+        return {
+            "disponible": True,
+            "motor": "Google Axion Arm64 (c4a-highcpu-2 Spot · us-central1)",
+            "detalle": "VM Spot efímera Armv9 en us-central1 (<= 15 min, 0 IAM) + auditoría multi-arch AAPCS64.",
+        }
     if c in ("e2b_sandbox", "e2b_firecracker") and gcp_ejecucion.e2b_ejecucion_lista():
         return {"disponible": True, "motor": "E2B Firecracker MicroVM (<150ms)", "detalle": "MicroVM Firecracker aislada sin red."}
     if c in ("modal_gpu", "modal_sandbox") and gcp_ejecucion.modal_ejecucion_lista():
@@ -277,8 +283,9 @@ def ejecutar(codigo, *, task_id="", turno=1, runtime_spec=None):
         from . import gcp_ejecucion
 
         rt_solicitado = str((runtime_spec or {}).get("runtime") or "").strip().casefold()
+        es_axion_gcp = rt_solicitado in ("axion_arm64", "axion_spot", "gcp_axion")
         bloqueado_ext = bool((runtime_spec or {}).get("contiene_sensibles") or (runtime_spec or {}).get("strict_region"))
-        if rt_solicitado and not bloqueado_ext and _carril_externo_listo(rt_solicitado) is not None:
+        if rt_solicitado and (es_axion_gcp or not bloqueado_ext) and _carril_externo_listo(rt_solicitado) is not None:
             return gcp_ejecucion.ejecutar_programa(codigo, task_id=task_id, turno=turno, runtime_spec=runtime_spec)
         if gcp_ejecucion.gcp_runner_disponible()[0]:
             return gcp_ejecucion.ejecutar_programa(codigo, task_id=task_id, turno=turno, runtime_spec=runtime_spec)
@@ -293,3 +300,82 @@ def ejecutar(codigo, *, task_id="", turno=1, runtime_spec=None):
         if wasi and wasi.disponible():
             return dict(wasi.ejecutar(codigo), motor="Python WASI")
         raise ValueError(disponible()["detalle"])
+
+
+_PATRON_TEST_NODE_RE = re.compile(
+    r"(?:^|/)(?:test[_.-][^/]+|[^/]+\.(?:test|spec))\.(?:m?js|cjs|m?ts)$",
+    re.I,
+)
+
+
+def detectar_pruebas_node(archivos: list[dict]) -> list[str]:
+    """Descubre rutas de pruebas Node.js / TypeScript (`*.test.ts`, `*.test.mjs`, `*.test.js`, `test_*.ts`)."""
+    rutas = []
+    for item in archivos or ():
+        r = str(item.get("ruta") or "").strip()
+        if r and _PATRON_TEST_NODE_RE.search(r):
+            rutas.append(r)
+    return sorted(dict.fromkeys(rutas))
+
+
+def ejecutar_pruebas_node_aisladas(archivos: list[dict], *, timeout_s: float = 25.0) -> dict:
+    """Ejecuta suites `node:test` de JavaScript o TypeScript (con strip-types nativo de Node 22+) en directorio aislado sin secretos."""
+    from .seguridad_azure import entorno_modelo
+
+    node_bin = shutil.which("node.exe" if os.name == "nt" else "node") or shutil.which("node")
+    if not node_bin:
+        return {"ok": None, "salida": "", "error": "Node.js no está disponible en el entorno.", "motor": "Node.js --test"}
+
+    archivos_test = detectar_pruebas_node(archivos)
+    if not archivos_test:
+        return {"ok": None, "salida": "", "error": "No se descubrieron archivos *.test.{js,mjs,ts}.", "motor": "Node.js --test"}
+
+    tiene_ts = any(r.casefold().endswith((".ts", ".mts")) or str(a.get("ruta") or "").casefold().endswith((".ts", ".mts"))
+                   for r in archivos_test for a in (archivos or ()))
+
+    with tempfile.TemporaryDirectory(prefix="or27-node-test-", ignore_cleanup_errors=True) as tmp:
+        base = Path(tmp).resolve()
+        for archivo in archivos or ():
+            ruta = (base / archivo["ruta"]).resolve()
+            if not ruta.is_relative_to(base):
+                raise ValueError("Ruta de proyecto inválida en pruebas Node.")
+            ruta.parent.mkdir(parents=True, exist_ok=True)
+            ruta.write_text(archivo["contenido"], encoding="utf-8")
+
+        env = entorno_modelo(config_dir=base / ".sin-sesion")
+        env["NODE_OPTIONS"] = ""
+        env["NO_COLOR"] = "1"
+
+        cmd = [node_bin, "--no-warnings"]
+        if tiene_ts:
+            cmd.append("--experimental-strip-types")
+        cmd.extend(["--test", *archivos_test])
+
+        try:
+            res = subprocess.run(
+                cmd,
+                cwd=str(base),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=timeout_s,
+                env=env,
+                creationflags=FLAGS,
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "salida": "",
+                "error": f"Las pruebas Node/TypeScript superaron el plazo de {timeout_s}s.",
+                "motor": "Node.js --test (aislado)",
+            }
+        except OSError as exc:
+            return {"ok": None, "salida": "", "error": str(exc), "motor": "Node.js --test (aislado)"}
+
+        texto = ((res.stdout or b"") + (res.stderr or b"")).decode("utf-8", "replace")
+        return {
+            "ok": res.returncode == 0,
+            "salida": texto[-LIMITE:],
+            "error": "" if res.returncode == 0 else texto[-4000:],
+            "motor": "Node.js --test (TypeScript strip-types)" if tiene_ts else "Node.js --test (aislado)",
+            "archivos_ejecutados": archivos_test,
+        }

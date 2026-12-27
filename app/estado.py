@@ -325,6 +325,7 @@ def nuevo_turno(t, mensaje):
         "abstencion_estructurada",
         "g2_sec",
         "g2_ui",
+        "g2_hardware_twin",
         "g2_plus_quadruple",
         "carril_degradado_por_pii",
     ):

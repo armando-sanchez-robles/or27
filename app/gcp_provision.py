@@ -349,13 +349,34 @@ def aprovisionar_runner(forzar_build: bool = False) -> dict:
 def controlar_sql(encender: bool) -> dict:
     cfg = cargar_config_gcp()
     politica = "ALWAYS" if encender else "NEVER"
+    inst_prev = _gcloud("sql", "instances", "describe", cfg.sql_instance, f"--project={cfg.project_id}")
+    estado_actual = inst_prev.get("state")
+    pol_actual = inst_prev.get("settings", {}).get("activationPolicy")
+    if (encender and estado_actual == "RUNNABLE" and pol_actual == "ALWAYS") or (
+        not encender and pol_actual == "NEVER"
+    ):
+        return {
+            "instance": cfg.sql_instance,
+            "state": estado_actual,
+            "activationPolicy": pol_actual,
+            "omitido_patch": True,
+        }
     _gcloud(
         "sql", "instances", "patch", cfg.sql_instance,
         f"--activation-policy={politica}",
         f"--project={cfg.project_id}",
     )
     inst = _gcloud("sql", "instances", "describe", cfg.sql_instance, f"--project={cfg.project_id}")
-    return {"instance": cfg.sql_instance, "state": inst.get("state"), "activationPolicy": politica}
+    return {"instance": cfg.sql_instance, "state": inst.get("state"), "activationPolicy": politica, "omitido_patch": False}
+
+
+def preparar_sql_arranque(*, auto_migrar: bool = True) -> dict:
+    """Enciende Cloud SQL por vía rápida (sin patch redundante) y auto-aplica schema_postgres.sql si faltan tablas."""
+    from .almacen import postgres
+
+    estado_sql = controlar_sql(True)
+    esquema_info = postgres.asegurar_esquema_postgres_completo(auto_migrar=auto_migrar)
+    return {**estado_sql, "esquema": esquema_info}
 
 
 def _bq_api(url: str, token: str, *, metodo: str = "GET", payload: dict | None = None) -> tuple[int, dict]:
@@ -694,7 +715,9 @@ def main(argv=None) -> int:
             "aprovisionar-identidades",
             "estado",
             "sql-start",
+            "sql-ready",
             "sql-stop",
+            "sql-schema",
         ),
     )
     parser.add_argument("--rebuild", action="store_true", help="Fuerza recompilar la imagen del runner en Cloud Build.")
@@ -714,6 +737,12 @@ def main(argv=None) -> int:
             salida = estado_gcp()
         elif args.operacion == "sql-start":
             salida = controlar_sql(True)
+        elif args.operacion == "sql-ready":
+            salida = preparar_sql_arranque(auto_migrar=True)
+        elif args.operacion == "sql-schema":
+            from .almacen import postgres
+
+            salida = postgres.aplicar_esquema_admin_gcp()
         else:
             salida = controlar_sql(False)
     except (ErrorSeguridadGCP, ErrorAprovisionamientoGCP) as exc:

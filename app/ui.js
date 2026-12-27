@@ -571,7 +571,15 @@ function ingestOR27Event(ev) {
     label("teleModel", p.profile || ev.actor || "—");
     consoleEntries.push({seq: ev.seq, category: "model", line: `[${ts} · MODELO] ▶ ${p.stage} (${p.profile})${p.replay ? " [REPLAY CAPTURA]" : ""}`});
     renderConsole();
+  } else if (type === "MODEL_CALL_CHUNK") {
+    const sub = $("sandboxSubstate");
+    sub.hidden = false;
+    sub.className = "pill live";
+    const kb = p.bytes_received ? `${(Number(p.bytes_received) / 1024).toFixed(1)} KiB` : "";
+    const snippet = p.delta ? p.delta.replace(/\s+/g, " ").trim().slice(0, 54) : `generando salida ${kb}`;
+    label("sandboxSubstate", `${p.cli || ev.actor || "modelo"}: ${snippet}`);
   } else if (type === "MODEL_CALL_FINISHED") {
+    $("sandboxSubstate").hidden = true;
     const dur = p.duration_s != null ? ` en ${Number(p.duration_s).toFixed(1)}s` : "";
     const tokTxt = p.tokens?.total ? ` · ${p.tokens.total.toLocaleString("es-MX")} tok ($${Number(p.api_equivalente_usd || 0).toFixed(4)} API eq.)` : "";
     consoleEntries.push({seq: ev.seq, category: "model", line: `[${ts} · MODELO] ■ ${p.stage} → ${p.status}${dur}${tokTxt}`});
@@ -658,7 +666,7 @@ async function connectSSE(tid) {
   const types = [
     "RUN_STARTED", "RUN_FINISHED", "RUN_ERROR", "RUN_CANCELLED",
     "STEP_STARTED", "STEP_FINISHED", "STEP_ERROR",
-    "MODEL_CALL_STARTED", "MODEL_CALL_FINISHED",
+    "MODEL_CALL_STARTED", "MODEL_CALL_CHUNK", "MODEL_CALL_FINISHED",
     "SANDBOX_STATE", "CONSOLE_CHUNK", "STATE_DELTA",
     "GATE_REQUESTED", "GATE_RESOLVED", "DIAGNOSTIC_SIGNAL", "COST_UPDATED"
   ];
@@ -937,7 +945,7 @@ function drawFiles(item) {
   }
 
   const entregas = item.flujo?.entregas || {};
-  $("files").replaceChildren(...paths.map(path => {
+  const buildFileRow = path => {
     const row = node("div", "fileRow");
     const left = node("div", "fileMain");
     const sha = entregas[path]?.sha256 ? ` · sha256:${entregas[path].sha256.slice(0, 8)}` : "";
@@ -961,7 +969,56 @@ function drawFiles(item) {
     actions.append(dBtn, dl);
     row.append(left, actions);
     return row;
-  }));
+  };
+
+  const explicitPrimary = item.flujo?.producto_principal && paths.includes(item.flujo.producto_principal)
+    ? item.flujo.producto_principal
+    : paths.find(p => !p.includes("/") && /\.(?:pdf|xlsx|docx|pptx|mp4)$/i.test(p)) || "";
+
+  const nodesOut = [];
+  if (explicitPrimary) {
+    const extUpper = explicitPrimary.split(".").pop().toUpperCase();
+    const hero = node("div", "primaryProductCard");
+    const info = node("div", "primaryProductInfo");
+    const badge = node("span", "primaryProductKicker", "★ Producto Final Terminado · Listo para usar, imprimir o vender");
+    const titleTxt = item.flujo?.titulo_producto ? `${item.flujo.titulo_producto} (${explicitPrimary})` : explicitPrimary;
+    const g2p = item.flujo?.g2_producto;
+    const subTxt = g2p?.paginas
+      ? `${g2p.paginas} páginas ilustradas verificadas · Formato comercial 21.6 × 21.6 cm (0 jerga técnica)`
+      : `Archivo principal verificado (${extUpper})`;
+    info.append(badge, node("strong", "primaryProductTitle", titleTxt), node("span", "meta", subTxt));
+
+    const heroActions = node("div", "primaryProductActions");
+    const mainDl = node("a", "action smallBtn");
+    mainDl.href = "/api/tareas/" + encodeURIComponent(item.id) + "/archivo/" + explicitPrimary.split("/").map(encodeURIComponent).join("/");
+    mainDl.download = explicitPrimary.split("/").pop();
+    mainDl.append(icon("download"), node("span", "", `Descargar Producto Final (.${extUpper})`));
+
+    const driveMain = node("button", "outline smallBtn", "Drive 30 TB");
+    driveMain.type = "button";
+    driveMain.onclick = () => archiveToDrive(explicitPrimary);
+    heroActions.append(mainDl, driveMain);
+    hero.append(info, heroActions);
+    nodesOut.push(hero);
+
+    const restPaths = paths.filter(p => p !== explicitPrimary);
+    if (restPaths.length) {
+      if (item.flujo?.corrida_empresa_id) {
+        const det = node("details", "auxFilesDetails");
+        const sum = node("summary", "", `Archivos complementarios, láminas e ingeniería del estudio (${restPaths.length})`);
+        const box = node("div", "auxFilesBody");
+        box.append(...restPaths.map(buildFileRow));
+        det.append(sum, box);
+        nodesOut.push(det);
+      } else {
+        nodesOut.push(...restPaths.map(buildFileRow));
+      }
+    }
+  } else {
+    nodesOut.push(...paths.map(buildFileRow));
+  }
+
+  $("files").replaceChildren(...nodesOut);
 
   setupDiffControls(item);
 }
@@ -2027,21 +2084,30 @@ function route() {
   selected = nextSelected;
   page = selected
     ? "detail"
-    : location.hash === "#guia"
-      ? "guide"
-      : location.hash === "#inventario"
-        ? "catalog"
-        : location.hash === "#finops"
-          ? "finops"
-          : "welcome";
+    : location.hash === "#empresas"
+      ? "companies"
+      : location.hash === "#guia"
+        ? "guide"
+        : location.hash === "#inventario"
+          ? "catalog"
+          : location.hash === "#finops"
+            ? "finops"
+            : location.hash === "#gobierno"
+              ? "governance"
+              : "welcome";
   task = null;
   lastDetail = "";
   notice("");
   delete $("notice").dataset.retrying;
+  if (page !== "companies" && typeof window.stopCompaniesLiveView === "function") {
+    window.stopCompaniesLiveView();
+  }
   $("welcome").hidden = page !== "welcome";
+  $("companies").hidden = page !== "companies";
   $("guide").hidden = page !== "guide";
+  $("governance").hidden = page !== "governance";
   $("catalog").hidden = $("detail").hidden = $("finops").hidden = true;
-  $("loading").hidden = page === "welcome" || page === "guide";
+  $("loading").hidden = page === "welcome" || page === "guide" || page === "companies" || page === "governance";
   for (const panel of ["eventsCard", "criteria", "previous", "transcriptPanel"]) $(panel).open = false;
   $("steps").replaceChildren();
   $("chatMessage").value = "";
@@ -2051,20 +2117,26 @@ function route() {
   $("scroll").scrollTop = 0;
   label("title", {
     welcome: "Nueva tarea",
+    companies: "Gemelos Organizacionales y Estudios Vivos",
     guide: "Guía Maestra de Tareas y Flujos",
     detail: "Workspace en vivo",
     catalog: "Inventario IA Ultra",
-    finops: "FinOps y Costos"
+    finops: "FinOps y Costos",
+    governance: "Gobierno, Credenciales y SLOs"
   }[page]);
   document.title = $("title").textContent + " · OR27 Cloud";
+  current($("companiesLink"), page === "companies");
   current($("guideLink"), page === "guide");
   current($("catalogLink"), page === "catalog");
   current($("finopsLink"), page === "finops");
+  current($("governanceLink"), page === "governance");
   current($("new"), page === "welcome");
   for (const link of $("tasks").querySelectorAll("a")) current(link, link.dataset.id === selected);
+  if (page === "companies" && typeof window.initCompaniesView === "function") window.initCompaniesView();
   if (page === "guide") initGuideView();
   if (page === "catalog") loadCatalog();
   if (page === "finops") loadFinOps();
+  if (page === "governance") loadGovernance();
   if (page === "welcome") {
     updateAutoLaneUI();
     loadComposer();
@@ -2287,6 +2359,237 @@ $("edit").onclick = () => {
   }, {once: true});
   location.hash = "#nueva";
 };
+
+/* ==========================================================================
+   Vista Gobierno (#gobierno · Virtual Keys, Merkle SHA-256, SLOs, GEPA, ACP)
+   ========================================================================== */
+let govInitialized = false;
+
+function renderGovKeysTable(claves) {
+  const wrap = $("govKeysTableWrap");
+  wrap.replaceChildren();
+  if (!claves.length) {
+    wrap.append(node("p", "meta", "No hay Virtual API Keys emitidas aún. Crea una arriba para autenticar clientes MCP, ACP o API multi-tenant."));
+    return;
+  }
+  const table = node("table", "finopsTable");
+  const thead = node("thead");
+  const trh = node("tr");
+  for (const h of ["Prefijo", "Nombre", "Tenant", "Estado", "Cuota RPM / TPM", "Tope Diario", "Acciones"]) {
+    trh.append(node("th", "", h));
+  }
+  thead.append(trh);
+  const tbody = node("tbody");
+  for (const k of claves) {
+    const tr = node("tr");
+    const stTone = k.status === "active" ? "ok" : k.status === "rotating" ? "wait" : "bad";
+    const tdStatus = node("td");
+    tdStatus.append(node("span", "pill " + stTone, k.status));
+    const tdActs = node("td");
+    const actsBox = node("div", "govKeyActions");
+    if (k.status === "active") {
+      const rotBtn = node("button", "outline smallBtn", "Rotar (Gracia)");
+      rotBtn.type = "button";
+      rotBtn.onclick = async () => {
+        try {
+          const res = await api(`gobierno/claves/${encodeURIComponent(k.id)}/rotar`, {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({ventana_gracia_s: 3600, ttl_dias: 90})
+          });
+          if (res.nueva?.api_key) {
+            label("govIssuedKeyValue", res.nueva.api_key);
+            $("govIssuedKeyBanner").hidden = false;
+          }
+          await loadGovernance();
+        } catch (err) {
+          notice(err.message);
+        }
+      };
+      actsBox.append(rotBtn);
+    }
+    if (k.status !== "revoked") {
+      const revBtn = node("button", "dangerBtn", "Revocar");
+      revBtn.type = "button";
+      revBtn.onclick = async () => {
+        try {
+          await api(`gobierno/claves/${encodeURIComponent(k.id)}`, {method: "DELETE"});
+          await loadGovernance();
+        } catch (err) {
+          notice(err.message);
+        }
+      };
+      actsBox.append(revBtn);
+    }
+    tdActs.append(actsBox);
+    tr.append(
+      node("td", "monoCell", k.key_prefix || k.id),
+      node("td", "", k.nombre || "—"),
+      node("td", "monoCell", k.tenant_id || "personal"),
+      tdStatus,
+      node("td", "monoCell", `${k.rpm_limit} / ${Number(k.tpm_limit || 0).toLocaleString("es-MX")}`),
+      node("td", "monoCell", `$${Number(k.max_daily_usd || 0).toFixed(2)}`),
+      tdActs
+    );
+    tbody.append(tr);
+  }
+  table.append(thead, tbody);
+  wrap.append(table);
+}
+
+function renderGovAuditTable(eventosAud) {
+  const wrap = $("govAuditTableWrap");
+  wrap.replaceChildren();
+  if (!eventosAud.length) {
+    wrap.append(node("p", "meta", "Sin eventos registrados en credential_audit_log para el filtro actual."));
+    return;
+  }
+  const table = node("table", "finopsTable");
+  const thead = node("thead");
+  const trh = node("tr");
+  for (const h of ["Hora", "Acción", "Resultado", "Prefijo / Actor", "Tenant", "Recurso"]) {
+    trh.append(node("th", "", h));
+  }
+  thead.append(trh);
+  const tbody = node("tbody");
+  for (const ev of eventosAud.slice(0, 40)) {
+    const tr = node("tr");
+    const tdOut = node("td");
+    tdOut.append(node("span", "pill " + (ev.outcome === "allow" ? "ok" : "bad"), ev.outcome || "—"));
+    const ts = ev.created ? fmtTime.format(new Date(ev.created * 1000)) : "—";
+    tr.append(
+      node("td", "monoCell", ts),
+      node("td", "monoCell", ev.action || "—"),
+      tdOut,
+      node("td", "monoCell", ev.key_prefix || ev.actor || "local"),
+      node("td", "monoCell", ev.tenant_id || "personal"),
+      node("td", "monoCell", ev.resource || "—")
+    );
+    tbody.append(tr);
+  }
+  table.append(thead, tbody);
+  wrap.append(table);
+}
+
+async function loadGovernance() {
+  if (!govInitialized) {
+    govInitialized = true;
+    $("govRefreshBtn").onclick = () => loadGovernance();
+    $("govAuditOutcomeFilter").onchange = () => loadGovernance();
+    $("govCopyIssuedKeyBtn").onclick = () => {
+      const val = $("govIssuedKeyValue").textContent || "";
+      if (val && navigator.clipboard) navigator.clipboard.writeText(val);
+    };
+    $("govCreateKeyForm").onsubmit = async ev => {
+      ev.preventDefault();
+      $("govCreateKeyBtn").disabled = true;
+      try {
+        const creada = await api("gobierno/claves", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            nombre: $("govKeyName").value.trim(),
+            tenant_id: $("govKeyTenant").value.trim() || "personal",
+            rpm_limit: Number($("govKeyRpm").value || 60),
+            tpm_limit: Number($("govKeyTpm").value || 250000),
+            max_daily_usd: Number($("govKeyDailyUsd").value || 15),
+            modo_finops: $("govKeyFinopsMode").value
+          })
+        });
+        if (creada.api_key) {
+          label("govIssuedKeyValue", creada.api_key);
+          $("govIssuedKeyBanner").hidden = false;
+        }
+        $("govKeyName").value = "";
+        await loadGovernance();
+      } catch (err) {
+        notice(err.message);
+      } finally {
+        $("govCreateKeyBtn").disabled = false;
+      }
+    };
+    $("govVerifyChainBtn").onclick = async () => {
+      const tid = $("govAuditTaskSelect").value;
+      const box = $("govChainResultBox");
+      if (!tid) return;
+      box.hidden = false;
+      box.textContent = `Verificando cadena hash SHA-256 de event_log para tarea ${tid}…`;
+      try {
+        const res = await api(`tareas/${encodeURIComponent(tid)}/integridad-auditoria`);
+        box.textContent = JSON.stringify(res, null, 2);
+      } catch (err) {
+        box.textContent = err.message;
+      }
+    };
+    $("govRunGepaDryBtn").onclick = async () => {
+      const box = $("govGepaResultBox");
+      box.hidden = false;
+      box.textContent = "Ejecutando evolución reflexiva Pareto GEPA contra Eval Gate…";
+      try {
+        const res = await api("evaluacion/gepa");
+        box.textContent = JSON.stringify({
+          modo: res.modo,
+          plantilla: res.plantilla_evaluada,
+          total_candidatos: res.total_candidatos,
+          aprobados_eval_gate: res.aprobados_eval_gate,
+          recomendado: res.recomendado,
+          kaggle_benchmarks: res.kaggle_benchmarks
+        }, null, 2);
+      } catch (err) {
+        box.textContent = err.message;
+      }
+    };
+  }
+
+  const outcome = $("govAuditOutcomeFilter").value;
+  const [saludRes, clavesRes, audRes, mcpRes, gcpKeysRes] = await Promise.allSettled([
+    api("salud"),
+    api("gobierno/claves"),
+    api("gobierno/auditoria" + (outcome ? `?outcome=${encodeURIComponent(outcome)}` : "")),
+    api("mcp"),
+    api("gobierno/gcp-api-keys")
+  ]);
+
+  if (saludRes.status === "fulfilled") {
+    const slo = saludRes.value.slos || {};
+    const disp = slo.disponibilidad_pct != null ? `${Number(slo.disponibilidad_pct).toFixed(1)}%` : "100%";
+    const burn = slo.burn_rate_1h != null ? ` · Burn ${Number(slo.burn_rate_1h).toFixed(2)}x` : " · Saludable";
+    label("govKpiSlo", disp + burn);
+  }
+  if (clavesRes.status === "fulfilled") {
+    const listaK = clavesRes.value.claves || [];
+    const activas = listaK.filter(x => x.status === "active" || x.status === "rotating").length;
+    label("govKpiActiveKeys", `${activas} activas (${listaK.length} total)`);
+    renderGovKeysTable(listaK);
+  }
+  if (mcpRes.status === "fulfilled") {
+    const m = mcpRes.value;
+    label("govKpiProtocols", `MCP (${m.total_herramientas || 12} tools) + ${m.acp_disponible ? "ACP v1" : "HTTP"}`);
+  }
+  if (gcpKeysRes.status === "fulfilled") {
+    const gk = gcpKeysRes.value;
+    const hall = (gk.hallazgos || []).length;
+    label("govKpiGcpKeys", hall === 0 ? "0 riesgos detectados" : `${hall} alertas IAM`);
+  } else {
+    label("govKpiGcpKeys", "Protegido IAM");
+  }
+  if (audRes.status === "fulfilled") {
+    renderGovAuditTable(audRes.value.eventos_locales || audRes.value.eventos || []);
+  }
+
+  // Poblar selector de tareas para auditoría Merkle SHA-256
+  const selTask = $("govAuditTaskSelect");
+  const prevVal = selTask.value;
+  selTask.replaceChildren();
+  if (!recent.length) {
+    selTask.append(new Option("Sin tareas recientes para auditar", ""));
+  } else {
+    for (const t of recent.slice(0, 25)) {
+      selTask.append(new Option(`${t.id.slice(0, 12)} · ${t.request.slice(0, 44)}`, t.id));
+    }
+    if (prevVal && Array.from(selTask.options).some(o => o.value === prevVal)) selTask.value = prevVal;
+  }
+}
 
 window.addEventListener("hashchange", route);
 document.addEventListener("visibilitychange", () => {

@@ -5,7 +5,7 @@ Objetivo: **Ejecutar de forma general cualquier tipo de tarea de manera independ
 
 ---
 
-## 0. Base real ya aprovisionada en Google (`armandoenlared@gmail.com`)
+## 0. Base real ya aprovisionada en Google (`cuenta-gcp-lab@ejemplo.invalid`)
 
 - **Configuración aislada de `gcloud`:** `[or27]` (separada de `[default]` para no cruzar entornos).
 - **Proyecto GCP activo:** `or27-lab-2026` (*Nombre:* `OR27`, *Project Number:* `14036266998`).

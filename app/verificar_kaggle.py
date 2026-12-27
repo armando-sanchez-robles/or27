@@ -267,7 +267,11 @@ class VerificarIntegracionKaggle(unittest.TestCase):
         self.assertEqual(gcp_ejecucion.seleccionar_carril({"runtime": "kaggle_gpu"}, None), "kaggle_gpu")
         self.assertEqual(gcp_ejecucion.seleccionar_carril({"runtime": "kaggle_tpu"}, None), "kaggle_tpu")
         # Con PII o strict_region nunca sale a Kaggle; cae a Cloud Run (GCP Enterprise)
-        with patch.object(gcp_ejecucion, "colab_configurado", return_value=False):
+        with (
+            patch.object(gcp_ejecucion, "colab_configurado", return_value=False),
+            patch.object(gcp_ejecucion, "modal_ejecucion_lista", return_value=False),
+            patch.object(gcp_ejecucion, "e2b_ejecucion_lista", return_value=False),
+        ):
             self.assertEqual(
                 gcp_ejecucion.seleccionar_carril({"runtime": "kaggle_gpu", "contiene_sensibles": True}, None),
                 "cloud_run_job",
@@ -276,7 +280,7 @@ class VerificarIntegracionKaggle(unittest.TestCase):
                 gcp_ejecucion.seleccionar_carril({"runtime": "kaggle_tpu", "strict_region": "us-central1"}, None),
                 "cloud_run_job",
             )
-            # Failover automático de GPU T4 genérica a Kaggle 2xT4 cuando Colab no está activo
+            # Failover automático de GPU T4 genérica a Kaggle 2xT4 cuando Colab/Modal/E2B no están activos
             self.assertEqual(gcp_ejecucion.seleccionar_carril({"gpu": "t4"}, None), "kaggle_gpu")
 
         # Ciclo completo push -> status (running -> complete) -> output en TPU v5e-8

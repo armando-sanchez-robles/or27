@@ -25,6 +25,124 @@ DIMENSIONES = 384
 TRABAJADOR = threading.Lock()
 
 
+class ErrorEspacioVectorialIncompatible(RuntimeError):
+    """Se lanza cuando se intenta mezclar vectores de un modelo de embeddings distinto al fijado en la memoria."""
+
+
+def derivar_chunk_id_determinista(
+    session_id: str,
+    turn_uuid: str,
+    block_idx: int,
+    split_idx: int,
+) -> str:
+    """Identidad determinista estilo Funes libre de colisión de separadores (prohíbe ':' en session_id y turn_uuid)."""
+    sid = str(session_id or "").strip()
+    tid = str(turn_uuid or "").strip()
+    if not sid or not tid:
+        raise ValueError("session_id y turn_uuid no pueden estar vacíos.")
+    if ":" in sid or ":" in tid:
+        raise ValueError("Prohibido incluir ':' en session_id o turn_uuid (evita colisión 'a:b'+'c' == 'a'+'b:c').")
+    semilla = f"{sid}:{tid}:{int(block_idx)}:{int(split_idx)}"
+    return hashlib.sha256(semilla.encode("utf-8")).hexdigest()[:16]
+
+
+def verificar_o_fijar_modelo_embeddings(
+    modelo_candidato: str,
+    *,
+    clave_meta: str = "embedding_model_fijo",
+) -> str:
+    """Garantiza que una memoria vectorial solo contenga vectores de un único modelo de embeddings."""
+    mod = str(modelo_candidato or "").strip()
+    if not mod:
+        raise ValueError("El identificador del modelo de embeddings no puede estar vacío.")
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            fila = conn.execute("SELECT valor FROM memoria.meta WHERE clave = %s", (clave_meta,)).fetchone()
+            if fila and fila["valor"] and fila["valor"] != mod:
+                raise ErrorEspacioVectorialIncompatible(
+                    f"Espacio vectorial bloqueado: la memoria está fijada a {fila['valor']!r} y rechazó {mod!r}. "
+                    "Reconstruye el índice desde las transcripciones fuente."
+                )
+            if not fila:
+                conn.execute(
+                    "INSERT INTO memoria.meta (clave, valor) VALUES (%s, %s) ON CONFLICT (clave) DO NOTHING",
+                    (clave_meta, mod),
+                )
+        return mod
+
+    with conexion() as conn:
+        fila = conn.execute("SELECT valor FROM meta WHERE clave = ?", (clave_meta,)).fetchone()
+        if fila and fila["valor"] and fila["valor"] != mod:
+            raise ErrorEspacioVectorialIncompatible(
+                f"Espacio vectorial bloqueado: la memoria está fijada a {fila['valor']!r} y rechazó {mod!r}. "
+                "Reconstruye el índice desde las transcripciones fuente."
+            )
+        if not fila:
+            conn.execute("INSERT OR REPLACE INTO meta (clave, valor) VALUES (?, ?)", (clave_meta, mod))
+    return mod
+
+
+def repartir_pool_equitativo_por_tipo(
+    candidatos_ordenados: list[dict],
+    limite_pool: int,
+    *,
+    campo_tipo: str = "tipo",
+    tipos_base: tuple[str, ...] = (),
+) -> list[dict]:
+    """Reparto equitativo del pool por tipo de bloque (validado en `huggingface/recall-eval`):
+    asigna cuota base `N // K` a cada tipo presente y redistribuye huecos sobrantes por mejor score global."""
+    n_max = max(1, int(limite_pool))
+    if len(candidatos_ordenados) <= n_max:
+        return list(candidatos_ordenados)
+
+    grupos: dict[str, list[dict]] = {}
+    orden_tipos: list[str] = []
+    for t_b in tipos_base:
+        grupos[t_b] = []
+        orden_tipos.append(t_b)
+    for item in candidatos_ordenados:
+        tp = str(item.get(campo_tipo) or item.get("ambito") or "general")
+        if tp not in grupos:
+            grupos[tp] = []
+            orden_tipos.append(tp)
+        grupos[tp].append(item)
+
+    tipos_activos = [tp for tp in orden_tipos if grupos.get(tp)]
+    if len(tipos_activos) <= 1:
+        return list(candidatos_ordenados[:n_max])
+
+    cuota_base = max(1, n_max // len(tipos_activos))
+    cursores: dict[str, int] = {tp: 0 for tp in tipos_activos}
+    seleccionados: list[dict] = []
+
+    # Asignar en rondas intercaladas (round-robin por rango interno de cada tipo) hasta cubrir cuota_base
+    for r_onda in range(cuota_base):
+        for tp in tipos_activos:
+            if r_onda < len(grupos[tp]) and len(seleccionados) < n_max:
+                seleccionados.append(grupos[tp][r_onda])
+                cursores[tp] = r_onda + 1
+
+    # Redistribuir huecos restantes al siguiente mejor candidato entre todos los tipos
+    while len(seleccionados) < n_max:
+        mejor_tp = ""
+        mejor_score = -1e18
+        for tp in tipos_activos:
+            idx_c = cursores[tp]
+            if idx_c < len(grupos[tp]):
+                sc = float(grupos[tp][idx_c].get("_score_fusion", 0.0))
+                if sc > mejor_score:
+                    mejor_score = sc
+                    mejor_tp = tp
+        if not mejor_tp:
+            break
+        seleccionados.append(grupos[mejor_tp][cursores[mejor_tp]])
+        cursores[mejor_tp] += 1
+
+    return seleccionados[:n_max]
+
+
 def ruta_db():
     return db.DB.with_name("memoria.sqlite")
 
@@ -134,6 +252,21 @@ def fragmentos(ruta, texto, tipo="archivo"):
 
 
 def indexar(proyecto, tarea, turno, entradas, ambito="archivo", snapshot=""):
+    from . import seguridad_llm
+
+    entradas_higienizadas = []
+    redactar_correos = ambito not in ("archivo",)
+    for ent in entradas or ():
+        cont_raw = ent.get("contenido", "")
+        if isinstance(cont_raw, str):
+            hig = seguridad_llm.higienizar_bloque_pre_chunking_fail_closed(
+                cont_raw,
+                origen=str(ent.get("ruta") or ambito),
+                redactar_emails=redactar_correos,
+            )
+            ent = {**ent, "contenido": hig["texto_seguro"]}
+        entradas_higienizadas.append(ent)
+    entradas = entradas_higienizadas
     if es_postgres():
         from .almacen import repositorio_pg
 
@@ -335,6 +468,7 @@ def recuperar(
     limite=8,
     *,
     rerank_cohere: bool = False,
+    cuota_equitativa_por_tipo: bool = False,
     contiene_sensibles: bool = False,
     strict_region: str = "",
     task_id: str = "",
@@ -342,7 +476,7 @@ def recuperar(
     http_transport_cohere=None,
     ruta_secreto_cohere=None,
 ):
-    limite_candidatos = max(limite, min(24, limite * 3)) if rerank_cohere else limite
+    limite_candidatos = max(limite, min(30, limite * 3)) if (rerank_cohere or cuota_equitativa_por_tipo) else limite
     if es_postgres():
         from .almacen import repositorio_pg
 
@@ -388,15 +522,25 @@ def recuperar(
                     else:
                         candidatos[fila["id"]] = [dict(fila), 1 / (60 + rango), "vector"]
     ordenados = sorted(candidatos.values(), key=lambda x: (-x[1], -x[0]["turno"], x[0]["ruta"]))
-    salida, por_ruta = [], {}
-    max_por_ruta = 4 if rerank_cohere else 2
-    for fila, _, origen in ordenados:
-        if por_ruta.get(fila["ruta"], 0) >= max_por_ruta:
-            continue
-        por_ruta[fila["ruta"]] = por_ruta.get(fila["ruta"], 0) + 1
-        salida.append(dict(fila, origen=origen))
-        if len(salida) >= limite_candidatos:
-            break
+    if cuota_equitativa_por_tipo and len(ordenados) > 1:
+        enriquecidos = [dict(fila, origen=origen, _score_fusion=sc) for fila, sc, origen in ordenados]
+        equitativos = repartir_pool_equitativo_por_tipo(
+            enriquecidos,
+            limite_candidatos,
+            campo_tipo="ambito",
+            tipos_base=("mensaje", "criterio", "archivo", "dictamen"),
+        )
+        salida = [{k: v for k, v in it.items() if k != "_score_fusion"} for it in equitativos]
+    else:
+        salida, por_ruta = [], {}
+        max_por_ruta = 4 if rerank_cohere else 2
+        for fila, _, origen in ordenados:
+            if por_ruta.get(fila["ruta"], 0) >= max_por_ruta:
+                continue
+            por_ruta[fila["ruta"]] = por_ruta.get(fila["ruta"], 0) + 1
+            salida.append(dict(fila, origen=origen))
+            if len(salida) >= limite_candidatos:
+                break
     if rerank_cohere:
         salida = reordenar_fragmentos_con_cohere(
             consulta,
@@ -487,4 +631,5 @@ def reconstruir(t, archivos):
         conn.execute("DELETE FROM chunks WHERE proyecto=?", (t["flujo"]["proyecto"],))
         conn.execute("""DELETE FROM chunks_fts WHERE rowid NOT IN (SELECT id FROM chunks)""")
         conn.execute("DELETE FROM consultas")
+        conn.execute("DELETE FROM meta WHERE clave='embedding_model_fijo'")
     return sincronizar(t, archivos)

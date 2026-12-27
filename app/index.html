@@ -6,6 +6,7 @@
   <title>Nueva tarea · OR27 Cloud</title>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/guia_datos.js" defer></script>
+  <script src="/static/empresas_ui.js" defer></script>
   <script src="/static/ui.js" defer></script>
 </head>
 <body>
@@ -35,6 +36,7 @@
     <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 4 3-4 3m6 0h6"/></symbol>
     <symbol id="i-diff" viewBox="0 0 24 24"><path d="M12 3v18M5 8h4M7 6v4m8-2h4M5 16h4m6 0h4"/></symbol>
     <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M4 19.5A2.5 2.5 0 0 0 6.5 22H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M8 7h8M8 11h6"/></symbol>
+    <symbol id="i-building" viewBox="0 0 24 24"><path d="M3 21h18M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16M9 7h2m2 0h2M9 11h2m2 0h2M9 15h2m2 0h2M11 21v-3h2v3"/></symbol>
   </svg>
 
   <a class="skip" href="#main" id="skip">Ir al contenido</a>
@@ -45,12 +47,14 @@
       <button class="mobile icon" id="close" aria-label="Cerrar menú"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
     <a id="new" href="#nueva" class="action"><svg aria-hidden="true"><use href="#i-add"/></svg>Nueva tarea</a>
+    <a id="companiesLink" href="#empresas"><svg aria-hidden="true"><use href="#i-building"/></svg>Empresas Gemelas · Hub</a>
     <a id="guideLink" href="#guia"><svg aria-hidden="true"><use href="#i-book"/></svg>Guía · 128 Tareas y Flujos</a>
     <a id="catalogLink" href="#inventario"><svg aria-hidden="true"><use href="#i-grid"/></svg>10 Familias Frontera</a>
     <a id="finopsLink" href="#finops"><svg aria-hidden="true"><use href="#i-sheet"/></svg>FinOps · 9 Suscripciones</a>
+    <a id="governanceLink" href="#gobierno"><svg aria-hidden="true"><use href="#i-shield"/></svg>Gobierno · Keys &amp; SLOs</a>
     <h2 class="eyebrow">Tareas recientes</h2>
     <nav aria-label="Historial de tareas" id="tasks"></nav>
-    <div class="sidebarFoot">OR27 <span>Google Cloud · v6.0</span></div>
+    <div class="sidebarFoot">OR27 <span>Google Cloud · v6.1</span></div>
   </aside>
 
   <main id="main" tabindex="-1">
@@ -136,6 +140,7 @@
                   <select id="carrilSelect" name="carril" aria-label="Carril Cloud">
                     <option value="auto" selected>Automático (Vertex / Cloud Run / Modal GPU &lt;2 s / Colab / Kaggle)</option>
                     <option value="cloud_run_job">Cloud Run Jobs Políglota (UID 65534, sin IAM)</option>
+                    <option value="axion_arm64">Google Axion Arm64 Spot (c4a-highcpu-2 / n4a · Armv9 us-central1, 0 IAM)</option>
                     <option value="vertex_sandbox">Vertex AI Code Execution Sandbox</option>
                     <option value="modal_gpu">Modal Serverless GPU (&lt;2 s · T4 / L4 / A100 / H100 / B200 · $30/mes gratis, 0 red)</option>
                     <option value="e2b_sandbox">E2B Firecracker MicroVM (&lt;150 ms · Python/Node/Bash + Desktop GUI · $100 gratis, 0 red)</option>
@@ -176,12 +181,15 @@
             <div><span id="modeHelp">Frontera cero-credenciales: ningún modelo recibe llaves de GCP, base de datos ni acceso al host.</span> <span id="capInfo"></span></div>
           </div>
 
-          <div class="guideHeroCallout" aria-label="Acceso rápido a la Guía Maestra de OR27">
+          <div class="guideHeroCallout" aria-label="Accesos rápidos a Empresas Gemelas y Guía Maestra de OR27">
             <div class="guideHeroCalloutText">
-              <strong><svg aria-hidden="true"><use href="#i-book"/></svg> Guía Maestra Interactiva de Capacidades y Tareas (OR27 v6.0)</strong>
-              <span>Explora las 16 categorías, 128 tipos de tareas ejecutables, 5 diagramas interactivos de arquitectura y carga plantillas en 1 clic.</span>
+              <strong><svg aria-hidden="true"><use href="#i-building"/></svg> Estudios Digitales Vivos y Guía Maestra de 128 Tareas (OR27 v6.0)</strong>
+              <span>Simula empresas completas con departamentos heterogéneos, estantería científica <code>arXiv / OpenAlex / Libros</code> y campus 2.5D + 3D, o explora el catálogo de 128 flujos.</span>
             </div>
-            <a id="openGuideCalloutLink" class="outline smallBtn" href="#guia">Explorar Guía y Diagramas <svg aria-hidden="true"><use href="#i-right"/></svg></a>
+            <div class="heroCalloutActions">
+              <a id="openCompaniesCalloutLink" class="action smallBtn" href="#empresas">Abrir Empresas Gemelas <svg aria-hidden="true"><use href="#i-right"/></svg></a>
+              <a id="openGuideCalloutLink" class="outline smallBtn" href="#guia">Guía · 128 Tareas <svg aria-hidden="true"><use href="#i-right"/></svg></a>
+            </div>
           </div>
 
           <div id="examples" aria-label="Ejemplos de tareas">
@@ -512,6 +520,105 @@
           </section>
         </section>
 
+        <section id="governance" hidden aria-labelledby="govTitle">
+          <div class="sectionTop finopsHeader">
+            <div>
+              <div class="heroBadge"><svg aria-hidden="true"><use href="#i-shield"/></svg><span>Gobierno Enterprise Zero-Trust · Secret Manager · Merkle SHA-256 · SLOs · MCP + ACP + GEPA</span></div>
+              <h1 id="govTitle">Gobierno de Credenciales, Integridad Criptográfica y SLOs</h1>
+              <p class="meta">Broker multi-tenant de Virtual API Keys (<code>HMAC-SHA256</code> con <em>pepper</em> en Secret Manager y rotación dual sin caída), verificación de cadena hash en <code>event_log</code>, optimización reflexiva <code>GEPA</code> y puentes <code>MCP + ACP</code>.</p>
+            </div>
+            <div class="finopsActions">
+              <button type="button" id="govRefreshBtn" class="outline smallBtn">Actualizar panel</button>
+            </div>
+          </div>
+
+          <div class="telemetryStrip" aria-label="Indicadores de gobierno y confiabilidad">
+            <div class="teleItem"><span class="teleLabel">SLO Disponibilidad / Burn</span><strong id="govKpiSlo">—</strong></div>
+            <div class="teleItem"><span class="teleLabel">Virtual API Keys Activas</span><strong id="govKpiActiveKeys">—</strong></div>
+            <div class="teleItem"><span class="teleLabel">Protocolos Agénticos</span><strong id="govKpiProtocols">MCP + ACP v1</strong></div>
+            <div class="teleItem"><span class="teleLabel">Inspector GCP API Keys</span><strong id="govKpiGcpKeys">—</strong></div>
+          </div>
+
+          <section class="panel">
+            <div class="sectionTop">
+              <div>
+                <h2>Broker Multi-Tenant de Virtual API Keys (<code>or27_vk_*</code>) y Rotación Dual</h2>
+                <p class="meta">El material secreto jamás se persiste en base de datos: solo se almacena <code>key_prefix</code> y <code>HMAC-SHA256(key, secret_manager_pepper)</code>.</p>
+              </div>
+            </div>
+
+            <form id="govCreateKeyForm" class="govKeyForm">
+              <label><span>Nombre descriptivo</span><input id="govKeyName" type="text" required minlength="2" maxlength="80" placeholder="Ej. Cliente MCP/ACP Ingeniería"></label>
+              <label><span>Tenant / Proyecto</span><input id="govKeyTenant" type="text" required minlength="2" maxlength="60" value="personal"></label>
+              <label><span>Cuota RPM</span><input id="govKeyRpm" type="number" min="1" max="5000" value="60"></label>
+              <label><span>Cuota TPM</span><input id="govKeyTpm" type="number" min="1000" max="50000000" step="1000" value="250000"></label>
+              <label><span>Tope diario (USD eq.)</span><input id="govKeyDailyUsd" type="number" min="0.5" max="10000" step="0.5" value="15"></label>
+              <label>
+                <span>Modo FinOps</span>
+                <select id="govKeyFinopsMode">
+                  <option value="simulacion_paralela" selected>Simulación paralela</option>
+                  <option value="aplicacion_activa">Enforcement activo</option>
+                </select>
+              </label>
+              <button type="submit" id="govCreateKeyBtn" class="action smallBtn">Emitir Virtual Key</button>
+            </form>
+
+            <div id="govIssuedKeyBanner" class="driveNotice govIssuedBanner" hidden>
+              <strong>Copia esta Virtual API Key ahora (solo se muestra una vez en memoria):</strong>
+              <div class="govIssuedRow">
+                <code id="govIssuedKeyValue"></code>
+                <button type="button" id="govCopyIssuedKeyBtn" class="outline smallBtn">Copiar llave</button>
+              </div>
+            </div>
+
+            <div id="govKeysTableWrap" class="finopsTableWrap"></div>
+          </section>
+
+          <div class="govDualGrid">
+            <section class="panel">
+              <div class="sectionTop">
+                <div>
+                  <h2>Auditoría Criptográfica Merkle SHA-256 (<code>event_log</code>)</h2>
+                  <p class="meta">Verifica matemáticamente que ningún evento histórico haya sido alterado ni eliminado (<code>prev_hash → entry_hash</code>).</p>
+                </div>
+              </div>
+              <div class="govActionRow">
+                <select id="govAuditTaskSelect" aria-label="Seleccionar tarea para verificar integridad"></select>
+                <button type="button" id="govVerifyChainBtn" class="action smallBtn">Verificar Cadena SHA-256</button>
+              </div>
+              <pre id="govChainResultBox" class="inlinePreview" hidden></pre>
+            </section>
+
+            <section class="panel">
+              <div class="sectionTop">
+                <div>
+                  <h2>Optimización Reflexiva de Prompts (<code>DSPy GEPA</code>)</h2>
+                  <p class="meta">Evalúa mutaciones en frontera de Pareto contra <code>Eval Gate</code> y prepara lotes gratuitos <code>@kbench.task</code> ($100/mes Kaggle).</p>
+                </div>
+              </div>
+              <div class="govActionRow">
+                <button type="button" id="govRunGepaDryBtn" class="outline smallBtn">Ejecutar Simulación Pareto GEPA</button>
+              </div>
+              <pre id="govGepaResultBox" class="inlinePreview" hidden></pre>
+            </section>
+          </div>
+
+          <section class="panel">
+            <div class="sectionTop">
+              <div>
+                <h2>Bitácora Forense Append-Only de Credenciales (<code>credential_audit_log</code>)</h2>
+                <p class="meta">Registro inmutable de emisiones, rotaciones, revocaciones, accesos y rechazos HTTP 401/403 (0 secretos almacenados).</p>
+              </div>
+              <select id="govAuditOutcomeFilter" aria-label="Filtrar eventos de auditoría">
+                <option value="">Todos los resultados</option>
+                <option value="allow">Permitidos (allow)</option>
+                <option value="deny">Denegados (deny)</option>
+              </select>
+            </div>
+            <div id="govAuditTableWrap" class="finopsTableWrap"></div>
+          </section>
+        </section>
+
         <section id="guide" hidden aria-labelledby="guideTitle">
           <div class="guideHeroHeader">
             <div>
@@ -613,6 +720,238 @@
           </section>
 
           <div id="guideCategoriesList" class="guideCategoriesList"></div>
+        </section>
+
+        <section id="companies" hidden aria-labelledby="companiesTitle">
+          <div class="guideHero companiesHero">
+            <div>
+              <div class="heroBadge"><svg aria-hidden="true"><use href="#i-building"/></svg><span>Gemelos Organizacionales Vivos · Campus 2.5D + 3D · Estantería Científica &amp; Libros · Anti-MAST Multi-Familia</span></div>
+              <div class="companiesHeroTop">
+                <h1 id="companiesTitle">Gemelos Organizacionales y Estudios Digitales Vivos</h1>
+                <button type="button" id="toggleNewCompanyBtn" class="outline smallBtn"><svg aria-hidden="true"><use href="#i-add"/></svg> Investigar y Clonar Nueva Empresa / Equipo</button>
+              </div>
+              <p class="guideLead">Replica digitalmente estudios creativos complejos (estilo <strong>Disney Imagineering + Pixar</strong>), agencias de radar de tendencias y fábricas masivas de maquetas SaaS, o cualquier equipo especializado. Cada departamento consulta su propia <strong>estantería de papers científicos y libros</strong>, debate con familias matemáticas distintas (<em>Anti-MAST</em>) y evoluciona el producto de <code>v0.1 → v1.0</code> hasta superar la compuerta <code>G2</code>.</p>
+            </div>
+          </div>
+
+          <details id="newCompanyDrawer" class="panel companyClonerDrawer">
+            <summary>Clonador Etnográfico · Investigar Puestos, Flujos y Literatura de una Nueva Empresa o Equipo</summary>
+            <form id="newCompanyForm" class="companyClonerForm">
+              <div class="companyClonerGrid">
+                <label>
+                  <span>Nombre de la nueva Empresa o Equipo Gemelo</span>
+                  <input id="newCompName" type="text" required minlength="3" maxlength="100" placeholder="Ej. Editorial Infantil Interactiva, Despacho FinTech Quant, Agencia Pentesting…">
+                </label>
+                <label>
+                  <span>Arquetipo de línea de producción</span>
+                  <select id="newCompArchetype">
+                    <option value="estudio_personalizado" selected>Estudio / Hub de Creación y Evolución Profunda</option>
+                    <option value="radar_y_maquetas_masivas">Agencia de Investigación de Mercado y Lote de Maquetas</option>
+                  </select>
+                </label>
+              </div>
+              <label class="companyBlockLabel">
+                <span>Referentes reales, departamentos clave y especialidad a investigar</span>
+                <textarea id="newCompRef" rows="2" required minlength="5" maxlength="1200" placeholder="Ej. Inspirado en Pixar + Scholastic para libros infantiles ilustrados interactivos con revisión pedagógica, dirección de color y narración sonora…"></textarea>
+              </label>
+              <div class="companyClonerActions">
+                <label class="checkInline">
+                  <input type="checkbox" id="newCompHarvestCheck" checked>
+                  <span>Cosechar automáticamente papers y libros Open-Access (<code>arXiv · OpenAlex · Open Library</code>) al crearla</span>
+                </label>
+                <button type="submit" id="createCompanyBtn" class="action smallBtn">Crear Empresa Gemela</button>
+              </div>
+              <p id="newCompFeedback" class="meta" hidden></p>
+            </form>
+          </details>
+
+          <div id="companyCardsGrid" class="companyCardsGrid" role="listbox" aria-label="Selector de Empresas Gemelas"></div>
+
+          <section class="panel companyMissionPanel" aria-labelledby="selectedCompanyHeading">
+            <div class="sectionTop companyMissionHeader">
+              <div>
+                <h2 id="selectedCompanyHeading">Cargando empresa gemela…</h2>
+                <p id="selectedCompanyMeta" class="meta"></p>
+              </div>
+              <div class="companyRunsToolbar">
+                <select id="companyRunsSelect" aria-label="Historial de corridas de empresas gemelas">
+                  <option value="">Corridas recientes…</option>
+                </select>
+                <button type="button" id="refreshCompanyRunsBtn" class="outline smallBtn">Actualizar</button>
+                <a id="openCompanyTaskWorkspaceLink" class="outline smallBtn" href="#nueva" hidden>Workspace y Preview Cloud Run <svg aria-hidden="true"><use href="#i-right"/></svg></a>
+              </div>
+            </div>
+
+            <div id="companyPresetChips" class="companyPresetChips" aria-label="Encargos sugeridos"></div>
+
+            <form id="companyRunForm" class="companyRunForm">
+              <textarea id="companyBriefInput" rows="3" maxlength="65536" required placeholder="Describe el producto digital, experiencia interactiva o investigación de tendencias de software que deseas encargar a la empresa gemela…"></textarea>
+              <div class="companyRunControls">
+                <label class="companyScaleBox">
+                  <span>Escala operativa</span>
+                  <select id="companyScaleSelect" aria-label="Escala operativa de la empresa">
+                    <option value="agil">Escala 1 · Célula Ágil (Pod compacto · Entrega directa)</option>
+                    <option value="estudio" selected>Escala 2 · Estudio Corporativo (Pod dinámico + Braintrust + Dailies)</option>
+                    <option value="corporativo">Escala 3 · Hub Corporativo Total (Pod completo de 12 unidades + 3 rondas Dailies + G2-Producto)</option>
+                  </select>
+                </label>
+                <label class="checkInline companyCeoToggle" title="Por defecto corre en Piloto Automático; actívalo si deseas sentarte en la Silla del CEO para aprobar o redirigir tras la Mesa Crítica">
+                  <input type="checkbox" id="companyCeoModeCheck">
+                  <span>Activar <strong>Silla del CEO</strong> opcional (pausa HITL tras Mesa Crítica)</span>
+                </label>
+                <button type="submit" id="launchCompanyRunBtn" class="action"><svg aria-hidden="true"><use href="#i-up"/></svg> Iniciar Flujo en Campus Vivo</button>
+              </div>
+            </form>
+            <p id="companyRunNotice" class="notice" role="alert" hidden></p>
+          </section>
+
+          <section id="ceoChairCard" class="panel ceoChairCard" hidden aria-label="Silla del CEO — Compuerta Ejecutiva">
+            <div class="sectionTop">
+              <div>
+                <h2><svg aria-hidden="true"><use href="#i-shield"/></svg> <span id="ceoChairHeadingText">Silla del CEO · Decisión Ejecutiva antes de Producción Paralela</span></h2>
+                <p id="ceoChairMetaText" class="meta">La Mesa Crítica (familia matemática independiente) auditó las propuestas. Elige la dirección ganadora y añade una directriz opcional antes de movilizar a los departamentos de producción.</p>
+              </div>
+              <span id="ceoChairBadgePill" class="pill wait">Esperando decisión CEO</span>
+            </div>
+            <div id="ceoOptionsList" class="ceoOptionsList"></div>
+            <div class="ceoActionsBar">
+              <input id="ceoDirectiveInput" type="text" maxlength="600" placeholder="Directriz opcional del CEO (ej. 'Prioriza onboarding instantáneo en 15 segundos y estética cálida artesanal')…">
+              <button type="button" id="ceoApproveBtn" class="action smallBtn"><svg aria-hidden="true"><use href="#i-check"/></svg> Aprobar y Lanzar Producción</button>
+              <button type="button" id="ceoRejectBtn" class="dangerBtn">Detener Corrida</button>
+            </div>
+          </section>
+
+          <section id="promoteToHubCard" class="panel promoteHubCard" hidden aria-label="Promoción en 1 clic al Hub Complejo de Evolución Total">
+            <div class="sectionTop">
+              <div>
+                <h2><svg aria-hidden="true"><use href="#i-building"/></svg> Circuito Cerrado · Promover Maqueta Ganadora al Hub de Evolución Total (Empresa #1)</h2>
+                <p class="meta">La Agencia Radar fabricó y verificó las 3 maquetas interactivas y la matriz <code>portafolio_viabilidad.xlsx</code>. Envía en 1 clic la maqueta ganadora al <strong>Estudio Imagineering &amp; Hub Complejo</strong> para evolucionarla al límite por sus 8 departamentos.</p>
+              </div>
+              <span class="pill ok">Sinergia Empresa #2 → #1</span>
+            </div>
+            <div class="promoteHubControls">
+              <select id="promoteProposalSelect" aria-label="Seleccionar maqueta a promover"></select>
+              <select id="promoteScaleSelect" aria-label="Escala en el Hub de Evolución">
+                <option value="corporativo" selected>Hub Corporativo Completo (8 departamentos)</option>
+                <option value="estudio">Estudio con Mesa Braintrust (6 departamentos)</option>
+              </select>
+              <input id="promoteNotesInput" type="text" maxlength="500" placeholder="Notas opcionales para el Hub (ej. 'Añadir modo historia interactivo, paisaje sonoro y pulido visual premium')…">
+              <button type="button" id="promoteToHubBtn" class="action smallBtn">Evolucionar al Límite en el Hub <svg aria-hidden="true"><use href="#i-right"/></svg></button>
+            </div>
+          </section>
+
+          <section class="panel companyCampusPanel" aria-label="Campus Visual en Tiempo Real de la Empresa Gemela">
+            <div class="sectionTop companyCampusHeader">
+              <div class="companyCampusBadges">
+                <strong>Campus Vivo de Departamentos</strong>
+                <span id="companyRunStatusPill" class="pill">Campus listo</span>
+                <span id="companyUsdVersionPill" class="pill ok">OpenUSD v0.1</span>
+                <span id="companyActiveDeptPill" class="guideMiniBadge">Selecciona un departamento para inspeccionarlo</span>
+              </div>
+              <div class="guideDiagramTabs" role="tablist" aria-label="Modo visual del campus">
+                <button type="button" id="campusView2dBtn" class="guideDiagTab active">Plano Arquitectónico 2.5D (SVG)</button>
+                <button type="button" id="campusView3dBtn" class="guideDiagTab">Maqueta Espacial 3D (Canvas 60 FPS)</button>
+              </div>
+            </div>
+
+            <div id="campus2dStage" class="campus2dStage" aria-label="Plano arquitectónico 2.5D de departamentos y cápsula de producto"></div>
+
+            <div id="campus3dWrap" class="campus3dWrap" hidden>
+              <div class="campus3dToolbar">
+                <span id="campus3dHint" class="meta">Arrastra para rotar 360° · Rueda para zoom · Haz clic sobre cualquier edificio departamental para abrir su estantería y roles</span>
+                <button type="button" id="campus3dResetCamBtn" class="outline smallBtn">Centrar cámara 3D</button>
+              </div>
+              <canvas id="campus3dCanvas" width="940" height="430" aria-label="Maqueta espacial 3D interactiva de la empresa gemela"></canvas>
+            </div>
+
+            <div id="companyLiveFeed" class="companyLiveFeed" aria-live="polite"></div>
+          </section>
+
+          <div class="companyBottomGrid">
+            <section id="deptInspectorCard" class="panel deptInspectorCard" aria-labelledby="deptInspectorTitle">
+              <div class="sectionTop deptInspectorTop">
+                <div>
+                  <h3 id="deptInspectorTitle">Inspector de Departamento y Academia</h3>
+                  <div class="deptInspectorBadges">
+                    <span id="deptInspectorFamilyBadge" class="guideMiniBadge">Familia IA</span>
+                    <span id="deptInspectorAntiMastBadge" class="pill ok">Anti-MAST Verificado</span>
+                  </div>
+                </div>
+                <span id="deptBookshelfCount" class="pill">0 obras indexadas</span>
+              </div>
+
+              <div class="deptSubSection">
+                <h4>Gerente de Área (Accountable) y Especialistas</h4>
+                <div id="deptManagerBox" class="deptManagerCard"></div>
+                <div id="deptRolesList" class="deptRolesList"></div>
+              </div>
+
+              <div class="deptSubSection">
+                <h4>Caja de Herramientas Autorizadas del Área (Scoped Toolbox)</h4>
+                <div id="deptToolsBox" class="deptToolboxChips"></div>
+              </div>
+
+              <div id="deptDailiesTurnoverBox" class="deptDailiesBox" hidden></div>
+
+              <div id="deptCritiqueBox" class="deptCritiqueBox" hidden></div>
+
+              <div class="deptSubSection">
+                <h4>Playbook Destilado del Estado del Arte (&le; 4 KiB)</h4>
+                <div id="deptPlaybookBox" class="deptPlaybookBox"></div>
+              </div>
+
+              <div class="deptSubSection">
+                <h4>Estantería Científica &amp; Libros del Departamento (RAG L3)</h4>
+                <div id="deptBookshelfList" class="deptBookshelfList"></div>
+
+                <div class="deptHarvestBar">
+                  <input id="harvestQueryInput" type="text" maxlength="200" placeholder="Tema científico o técnico a cosechar en arXiv / OpenAlex / Open Library…">
+                  <button type="button" id="harvestDeptLitBtn" class="outline smallBtn"><svg aria-hidden="true"><use href="#i-download"/></svg> Cosechar Papers y Libros OA</button>
+                </div>
+
+                <div class="deptUploadBar">
+                  <label class="chipBtn" title="Subir libro o paper propio (.pdf, .epub, .docx, .md, .txt, .html) a la bóveda local de este departamento">
+                    <input type="file" id="uploadDeptBookInput" class="reader" accept=".pdf,.epub,.docx,.md,.txt,.html">
+                    <svg aria-hidden="true"><use href="#i-upload"/></svg><span>Subir Libro o Paper Propio (.pdf · .epub · .docx · .md)</span>
+                  </label>
+                </div>
+                <p id="deptLibraryFeedback" class="meta" hidden></p>
+              </div>
+            </section>
+
+            <section id="usdTimelineCard" class="panel usdTimelineCard" aria-label="Metamorfosis del Producto OpenUSD y Entregables G2">
+              <div class="sectionTop">
+                <div>
+                  <h3>Metamorfosis del Producto (OpenUSD <code>v0.1 → v1.0</code>)</h3>
+                  <p class="meta">Desliza para auditar qué aportó cada departamento, qué literatura citó y cómo evolucionó la obra.</p>
+                </div>
+              </div>
+
+              <div class="usdScrubberBox">
+                <input id="usdVersionRange" type="range" min="0" max="0" value="0" aria-label="Selector de versión evolutiva OpenUSD">
+                <span id="usdVersionStepLabel" class="guideTaskCode">v0.1 · Brief inicial</span>
+              </div>
+
+              <div id="usdTimelineList" class="usdTimelineList"></div>
+
+              <div class="deptSubSection companyDeliverablesBox">
+                <div class="sectionTop">
+                  <h4>Entregables Físicos Verificados por Compuerta <code>G2</code></h4>
+                  <span id="companyDeliverablesCount" class="pill">0 archivos</span>
+                </div>
+                <div id="companyDeliverablesList" class="companyDeliverablesList"></div>
+                <div id="nextEpisodeSeriesCard" class="seriesEpisodeCard" hidden>
+                  <strong>Temporada Episódica Activa · Continuidad Visual y Vocal Sellada</strong>
+                  <p id="nextEpisodeSeriesMeta" class="meta"></p>
+                  <div class="seriesEpisodeControls">
+                    <input id="nextEpisodeNotesInput" type="text" maxlength="500" placeholder="Directriz opcional para el siguiente episodio (ej. 'Introducir giro en el puente norte')…">
+                    <button type="button" id="produceNextEpisodeBtn" class="action smallBtn">Rodar Siguiente Episodio</button>
+                  </div>
+                </div>
+                <a id="openRunPreviewWorkspaceBtn" class="action smallBtn companyOpenWorkspaceBtn" href="#nueva" hidden>Abrir Workspace Completo y Live Preview Cloud Run <svg aria-hidden="true"><use href="#i-right"/></svg></a>
+              </div>
+            </section>
+          </div>
         </section>
       </div>
     </div>

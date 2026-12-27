@@ -223,6 +223,57 @@ def revisar_archivos(obj, esperadas, restantes=MAX_TEXTO, solicitud="", fuentes=
     return archivos
 
 
+_RX_BLOQUE_SR = re.compile(
+    r"<<<<<<<[ \t]*SEARCH[ \t]*\r?\n(.*?)\r?\n=======[ \t]*\r?\n(.*?)\r?\n>>>>>>>[ \t]*REPLACE",
+    re.S,
+)
+
+
+def contiene_bloques_search_replace(texto: str) -> bool:
+    return isinstance(texto, str) and "<<<<<<< SEARCH" in texto and ">>>>>>> REPLACE" in texto
+
+
+def expandir_bloques_search_replace(contenido_base: str, contenido_propuesto: str, *, ruta: str = "") -> str:
+    """Expande bloques quirúrgicos `<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE` sobre `contenido_base`."""
+    if not contiene_bloques_search_replace(contenido_propuesto):
+        return contenido_propuesto
+    coincidencias = list(_RX_BLOQUE_SR.finditer(contenido_propuesto))
+    exigir(bool(coincidencias), f"Formato de bloque SEARCH/REPLACE mal cerrado en {ruta or 'archivo'}.")
+    usa_crlf = "\r\n" in contenido_base and "\n" in contenido_base
+    resultado = contenido_base.replace("\r\n", "\n")
+    for idx, m in enumerate(coincidencias, 1):
+        buscar = m.group(1).replace("\r\n", "\n")
+        reemplazar = m.group(2).replace("\r\n", "\n")
+        exigir(bool(buscar), f"Bloque SEARCH #{idx} vacío en {ruta or 'archivo'}.")
+        ocurrencias = resultado.count(buscar)
+        exigir(ocurrencias > 0, f"Bloque SEARCH #{idx} no coincide con el contenido vigente de {ruta or 'archivo'}.")
+        exigir(
+            ocurrencias == 1,
+            f"Bloque SEARCH #{idx} es ambiguo ({ocurrencias} coincidencias) en {ruta or 'archivo'}; incluye más contexto.",
+        )
+        resultado = resultado.replace(buscar, reemplazar, 1)
+    return resultado.replace("\n", "\r\n") if usa_crlf else resultado
+
+
+def resolver_archivos_con_parches_quirurgicos(obj: dict, archivos_base: list[dict]) -> dict:
+    """Convierte en memoria cualquier entrega con bloques SEARCH/REPLACE al archivo completo resultante."""
+    if not isinstance(obj, dict) or not isinstance(obj.get("archivos"), list):
+        return obj
+    mapa_base = {a["ruta"]: a["contenido"] for a in (archivos_base or []) if isinstance(a, dict) and "ruta" in a}
+    resueltos = []
+    for item in obj["archivos"]:
+        if not isinstance(item, dict):
+            resueltos.append(item)
+            continue
+        ruta = item.get("ruta", "")
+        cont = item.get("contenido", "")
+        if isinstance(cont, str) and contiene_bloques_search_replace(cont):
+            exigir(ruta in mapa_base, f"No existe base previa para aplicar SEARCH/REPLACE en {ruta!r}.")
+            cont = expandir_bloques_search_replace(mapa_base[ruta], cont, ruta=ruta)
+        resueltos.append({"ruta": ruta, "contenido": cont})
+    return {**obj, "archivos": resueltos}
+
+
 def aplicar_parches_archivos(archivos_base, parches, *, solicitud="", fuentes=()):
     """Aplica parches verificados no solapados sobre archivos existentes y valida AST/JSON resultante."""
     from . import artefactos

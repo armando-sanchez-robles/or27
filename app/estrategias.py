@@ -79,10 +79,11 @@ def _es_multimedia_h3(req: str, rutas: list[str]) -> bool:
     )
     pide_voz_o_musica = bool(
         re.search(
-            r"\b(?:genera|crea|produce|sintetiza|compone|narra|graba)(?:me|la|lo)?\b"
-            r"[^.;\n]{0,70}\b(?:locucion|narracion\s+en\s+audio|voz\s+en\s+off|sintesis\s+de\s+voz|pista\s+musical|cancion|musica\s+original)\b",
+            r"\b(?:genera|crea|produce|sintetiza|compone|compon|narra|graba|edita)(?:me|la|lo)?\b"
+            r"[^.;\n]{0,75}\b(?:locucion|narracion\s+en\s+audio|voz\s+en\s+off|sintesis\s+de\s+voz|pista\s+musical|cancion|musica\s+original|banda\s+sonora|soundtrack|lyria(?:\s*4)?|stem|stems)\b",
             texto,
         )
+        or re.search(r"\blyria[-\s]?4\b", texto)
     )
     return pide_video or pide_voz_o_musica
 

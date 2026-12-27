@@ -28,10 +28,17 @@ def comando(args, plazo, log=None, cwd=None, env=None):
         salida, _ = proc.communicate(timeout=plazo)
     except subprocess.TimeoutExpired as exc:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError):
+            if hasattr(os, "killpg"):
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except (ProcessLookupError, PermissionError, OSError, AttributeError):
             proc.kill()
-        proc.wait()
+        try:
+            proc.communicate(timeout=3)
+        except (subprocess.TimeoutExpired, OSError):
+            proc.kill()
+            proc.wait()
         raise ErrorEjecucion("timeout", f"El comando superó {plazo:.1f} segundos.") from exc
     texto = salida.decode("utf-8", "replace")
     if log is not None:

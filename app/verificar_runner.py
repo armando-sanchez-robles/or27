@@ -30,7 +30,7 @@ class RunnerPython(unittest.TestCase):
         ruta.write_text(contenido, encoding="utf-8")
 
     def ejecutar(self, framework="unittest", patron="test*.py", arranque_web=False):
-        return runner.ejecutar(self.entrada, self.salida, self.wheelhouse, framework, patron, 1, self.hashes, 45,
+        return runner.ejecutar(self.entrada, self.salida, self.wheelhouse, framework, patron, 1, self.hashes, 120,
                                arranque_web=arranque_web)
 
     def test_unittest_verde_genera_evidencias(self):

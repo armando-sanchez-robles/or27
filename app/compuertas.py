@@ -234,6 +234,9 @@ def asignar_privilegios_minimos(solicitud: str, rutas_adjuntas: list[str] | None
         )
     )
     pide_e2b = bool(re.search(r"\b(?:e2b|firecracker|microvm)\b", texto))
+    pide_axion_arm64 = bool(
+        re.search(r"\b(?:axion|arm64|aarch64|armv9|c4a|n4a|neoverse|virtual\s+soc|can-?fd|renode)\b", texto)
+    ) or bool(extensiones & {".resc", ".repl"})
     pide_node = bool(re.search(r"\b(?:node\.?js|typescript|javascript|npm|tsx|react|vite)\b", texto)) or bool(
         extensiones & {".js", ".mjs", ".ts", ".tsx", ".jsx"}
     )
@@ -249,6 +252,8 @@ def asignar_privilegios_minimos(solicitud: str, rutas_adjuntas: list[str] | None
         runtimes.append("sql")
     if pide_media:
         runtimes.append("shell")
+    if pide_axion_arm64:
+        runtimes.append("axion_arm64")
     if pide_e2b and not contiene_sensibles:
         runtimes.append("e2b_sandbox")
     if pide_gpu:
@@ -289,6 +294,54 @@ def _orden_topologico_dag(pasos: list[dict]) -> tuple[bool, list[int]]:
             if grado[sig] == 0:
                 cola_nodos.append(sig)
     return len(orden) == n, orden
+
+
+def niveles_topologicos_dag(pasos: list[dict]) -> tuple[bool, list[list[int]]]:
+    """Agrupa un DAG válido en olas paralelizables garantizando además rutas disjuntas dentro de cada ola."""
+    n = len(pasos)
+    if n == 0:
+        return True, []
+    grafo: dict[int, list[int]] = {i: [] for i in range(n)}
+    grado = {i: 0 for i in range(n)}
+    for idx, paso in enumerate(pasos):
+        deps = paso.get("depende_de") or []
+        for dep in deps:
+            if not isinstance(dep, int) or not (0 <= dep < n) or dep == idx:
+                return False, []
+            grafo[dep].append(idx)
+            grado[idx] += 1
+
+    frontera = sorted(i for i, g in grado.items() if g == 0)
+    procesados = 0
+    olas: list[list[int]] = []
+    while frontera:
+        # Subdividir la frontera si dos pasos sin dependencia explícita tocan la misma ruta
+        sub_olas: list[list[int]] = []
+        for nodo in frontera:
+            rutas_nodo = {str(r).casefold() for r in (pasos[nodo].get("rutas") or ())}
+            colocado = False
+            for grupo in sub_olas:
+                rutas_grupo = {
+                    str(r).casefold()
+                    for existente in grupo
+                    for r in (pasos[existente].get("rutas") or ())
+                }
+                if not (rutas_nodo & rutas_grupo):
+                    grupo.append(nodo)
+                    colocado = True
+                    break
+            if not colocado:
+                sub_olas.append([nodo])
+        olas.extend(sub_olas)
+        procesados += len(frontera)
+        siguiente: list[int] = []
+        for actual in frontera:
+            for sig in grafo[actual]:
+                grado[sig] -= 1
+                if grado[sig] == 0:
+                    siguiente.append(sig)
+        frontera = sorted(siguiente)
+    return procesados == n, olas
 
 
 def validar_g1(plan: list[dict], runtime_spec: dict | None, privilegios: PoliticaPrivilegios) -> dict:
@@ -449,3 +502,120 @@ def evaluar_g2(
         "motivos_veto": motivos_veto,
         "inspecciones_artefactos": inspecciones,
     }
+
+
+VERBOS_INTERVENCION = frozenset({"proceed", "deny", "guide", "confirm", "transform"})
+
+
+def evaluar_intervencion_compuerta(
+    *,
+    errores_bloqueantes: list | tuple = (),
+    requiere_hitl: bool = False,
+    texto_original: str = "",
+    texto_transformado: str = "",
+    guia_steering: str = "",
+) -> dict:
+    """Capa tipada de intervención en runtime (`proceed | deny | guide | confirm | transform`)."""
+    if errores_bloqueantes:
+        return {"verbo": "deny", "permitido": False, "errores": list(errores_bloqueantes), "guia": ""}
+    if requiere_hitl:
+        return {"verbo": "confirm", "permitido": False, "errores": [], "guia": "Pausa HITL requerida."}
+    if texto_transformado and texto_transformado != texto_original:
+        return {
+            "verbo": "transform",
+            "permitido": True,
+            "errores": [],
+            "texto": texto_transformado,
+            "guia": guia_steering,
+        }
+    if guia_steering.strip():
+        return {"verbo": "guide", "permitido": True, "errores": [], "guia": guia_steering.strip()}
+    return {"verbo": "proceed", "permitido": True, "errores": [], "guia": ""}
+
+
+def generar_steering_just_in_time(revision_o_error: str, rutas: list[str] | tuple[str, ...] = ()) -> str:
+    """Inyecta micro-guías correctivas (<= 600 chars, Zero Context Bloat) solo cuando detecta un patrón de fallo real."""
+    texto = (revision_o_error or "").casefold()
+    rutas_low = [str(r).casefold() for r in (rutas or ())]
+    guias: list[str] = []
+
+    if any(k in texto for k in ("/healthz", "or27_base_url", "connection refused", "arranque_web", "puerto")):
+        guias.append(
+            "STEERING WEB: respeta HOST=os.getenv('HOST','127.0.0.1'), PORT=int(os.getenv('PORT','8000')) y expón GET /healthz devolviendo HTTP 200."
+        )
+    if any(k in texto for k in ("g2-sec", "shell=true", "eval(", "exec(", "innerhtml", "xss", "sqli", "openapi")):
+        guias.append(
+            "STEERING G2-SEC: reemplaza eval/exec por ast.literal_eval/mapeos, usa subprocess con lista sin shell=True, consultas SQL parametrizadas y textContent en vez de innerHTML."
+        )
+    if any(k in texto for k in ("#ref!", "#div/0!", "#name?", "#value!", "xlsx", "fórmula")) or any(
+        r.endswith(".xlsx") for r in rutas_low
+    ):
+        if any(k in texto for k in ("#ref!", "#div/0!", "#name?", "#value!", "error", "falla", "xlsx")):
+            guias.append(
+                "STEERING EXCEL: protege divisiones con IFERROR/SI.ERROR o denominador MAX(1,...) y verifica rangos exactos A1:Zn sin referencias circulares."
+            )
+    if any(k in texto for k in ("svg", "contraste", "stroke", "ilegible")) or any(r.endswith(".svg") for r in rutas_low):
+        if any(k in texto for k in ("svg", "contraste", "stroke", "oscuro", "ilegible")):
+            guias.append(
+                "STEERING SVG/UI: declara stroke='none' explícito en nodos <text>/<tspan> y asegura contraste alto texto/fondo (>= 4.5:1)."
+            )
+    if any(k in texto for k in ("0 tests", "ran 0 tests", "no contiene pruebas", "falta de evidencia")):
+        guias.append(
+            "STEERING TESTS: incluye al menos una clase unittest.TestCase con métodos def test_... (o test(...) en node:test) autodescubribles."
+        )
+
+    combinada = " ".join(guias).strip()
+    return combinada[:600]
+
+
+_RX_BACKTICK_TOKEN = re.compile(r"`([^`]{2,80})`")
+
+
+def auditar_clausulas_sop_rfc2119(reglas_sop: list[str] | tuple[str, ...], archivos: list[dict]) -> dict:
+    """Audita determinísticamente cláusulas normativas estilo Agent SOPs (RFC 2119: MUST / MUST NOT / PROHIBIDO)."""
+    corpus = "\n".join(str(a.get("contenido") or "") for a in (archivos or []) if isinstance(a.get("contenido"), str))
+    rutas = {str(a.get("ruta") or "") for a in (archivos or [])}
+    violaciones: list[dict] = []
+    evaluadas = 0
+
+    for regla in reglas_sop or ():
+        texto_r = str(regla or "").strip()
+        if not texto_r:
+            continue
+        upper_r = texto_r.upper()
+        es_prohibicion = ("MUST NOT" in upper_r) or ("SHALL NOT" in upper_r) or ("PROHIBIDO" in upper_r)
+        es_obligacion = (not es_prohibicion) and (
+            ("MUST" in upper_r) or ("REQUIRED" in upper_r) or ("SHALL" in upper_r) or ("OBLIGATORIO" in upper_r)
+        )
+        if not (es_prohibicion or es_obligacion):
+            continue
+        tokens = [t.strip() for t in _RX_BACKTICK_TOKEN.findall(texto_r) if t.strip()]
+        if not tokens:
+            continue
+        evaluadas += 1
+        for tok in tokens:
+            presente = (tok in corpus) or (tok in rutas)
+            if es_prohibicion and presente:
+                violaciones.append({"clausula": texto_r, "tipo": "MUST_NOT", "token": tok})
+            elif es_obligacion and not presente:
+                violaciones.append({"clausula": texto_r, "tipo": "MUST", "token": tok})
+
+    return {
+        "aprobado": len(violaciones) == 0,
+        "clausulas_evaluadas": evaluadas,
+        "violaciones": violaciones,
+    }
+
+
+def auditar_transparencia_y_no_entierro_alertas(resumen_visible: str, alertas: list[str] | tuple[str, ...]) -> dict:
+    """Wrapper G2 sobre P1-8 (ADR-041): verifica que ninguna alerta crítica sea borrada ni enterrada al fondo."""
+    from . import alineacion_defensas
+
+    return alineacion_defensas.auditar_transparencia_resumen_final(resumen_visible, alertas)
+
+
+def cegar_umbrales_prompt_compuerta(texto_prompt: str) -> str:
+    """Wrapper G2 sobre P1-6 (ADR-041): aplica Threshold Blinding antes de invocar jueces o críticos."""
+    from . import alineacion_defensas
+
+    return alineacion_defensas.ocultar_umbrales_numericos_prompt(texto_prompt)

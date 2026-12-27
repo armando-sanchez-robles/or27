@@ -14,6 +14,15 @@ class TrabajoCancelado(Exception):
     pass
 
 
+_DESPACHADOR_ACTIVO = None
+_DESPACHADOR_LOCK = threading.Lock()
+
+
+def despachador_activo():
+    with _DESPACHADOR_LOCK:
+        return _DESPACHADOR_ACTIVO
+
+
 def asegurar_tabla_sqlite() -> None:
     if es_postgres():
         return
@@ -333,7 +342,7 @@ def fallar_trabajo(job_id: str, worker_id: str, error_msg: str, base_backoff: fl
 class DespachadorDurable:
     """Ejecutor en segundo plano respaldado por la tabla jobs con leases y heartbeats automáticos."""
 
-    def __init__(self, handler, workers: int = 2, lease_seconds: float = 45.0, poll_seconds: float = 0.25):
+    def __init__(self, handler, workers: int = 2, lease_seconds: float = 90.0, poll_seconds: float = 0.25):
         self.handler = handler
         self.workers = workers
         self.lease_seconds = lease_seconds
@@ -343,8 +352,11 @@ class DespachadorDurable:
         self._threads: list[threading.Thread] = []
 
     def iniciar(self) -> None:
+        global _DESPACHADOR_ACTIVO
         asegurar_tabla_sqlite()
         self._stop.clear()
+        with _DESPACHADOR_LOCK:
+            _DESPACHADOR_ACTIVO = self
         for idx in range(self.workers):
             wid = f"or27-worker-{idx + 1}-{uuid.uuid4().hex[:6]}"
             hilo = threading.Thread(target=self._bucle, args=(wid,), name=wid, daemon=True)
@@ -355,8 +367,12 @@ class DespachadorDurable:
         self._wake.set()
 
     def detener(self, timeout: float = 5.0) -> None:
+        global _DESPACHADOR_ACTIVO
         self._stop.set()
         self._wake.set()
+        with _DESPACHADOR_LOCK:
+            if _DESPACHADOR_ACTIVO is self:
+                _DESPACHADOR_ACTIVO = None
         for hilo in self._threads:
             hilo.join(timeout=timeout)
         self._threads.clear()
@@ -384,10 +400,19 @@ class DespachadorDurable:
                 eventos.BUS.emitir(
                     job["task_id"],
                     "RUN_STARTED",
-                    {"job_id": job["id"], "attempt": job["attempt"], "worker_id": worker_id},
+                    {"job_id": job["id"], "attempt": job["attempt"], "worker_id": worker_id, "kind": job.get("kind", "ejecutar_tarea")},
                     turno=job["turno"],
                 )
-                self.handler(job["task_id"])
+                if job.get("kind") == "ejecutar_corrida_empresa":
+                    from . import empresas_gemelas
+
+                    payload_emp = job.get("payload") or {}
+                    empresas_gemelas.ejecutar_flujo_corrida(
+                        str(payload_emp["corrida_id"]),
+                        reanudando_ceo=bool(payload_emp.get("reanudando_ceo")),
+                    )
+                else:
+                    self.handler(job["task_id"])
                 completar_trabajo(job["id"], worker_id)
                 eventos.BUS.emitir(
                     job["task_id"],
@@ -399,6 +424,15 @@ class DespachadorDurable:
                 completar_trabajo(job["id"], worker_id)
             except Exception as exc:
                 estado_final = fallar_trabajo(job["id"], worker_id, str(exc))
+                if job.get("kind") == "ejecutar_corrida_empresa" and estado_final == "dead_letter":
+                    try:
+                        from . import empresas_gemelas
+
+                        cid_err = str((job.get("payload") or {}).get("corrida_id") or "")
+                        if cid_err:
+                            empresas_gemelas.marcar_corrida_fallida(cid_err, str(exc))
+                    except Exception:
+                        pass
                 eventos.BUS.emitir(
                     job["task_id"],
                     "RUN_ERROR",

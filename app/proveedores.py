@@ -66,6 +66,7 @@ def contexto_llamada(
     task_id: str = "",
     turno: int = 1,
     etapa: str = "",
+    rol: str = "",
     permitir_cli_argv: bool = True,
     perfil_mcp: str = "P0",
     solicitud: str = "",
@@ -76,6 +77,7 @@ def contexto_llamada(
         "task_id": task_id,
         "turno": turno,
         "etapa": etapa,
+        "rol": (rol or "").strip().casefold(),
         "permitir_cli_argv": permitir_cli_argv,
         "perfil_mcp": (perfil_mcp or "P0").strip().upper(),
         "solicitud": solicitud or "",
@@ -94,6 +96,7 @@ def obtener_contexto_llamada() -> dict:
             "task_id": "",
             "turno": 1,
             "etapa": "",
+            "rol": "",
             "permitir_cli_argv": True,
             "perfil_mcp": "P0",
             "solicitud": "",
@@ -244,15 +247,52 @@ def ejecutar_proceso_cli(
     def _leer_stdout():
         if proc.stdout is None:
             return
+        etapa_ctx = str(ctx.get("etapa") or "")
+        inicio_stream = time.monotonic()
+        ultimo_chunk_ts = 0.0
+        from . import seguridad_llm
+
         while True:
             linea = proc.stdout.readline()
             if not linea:
                 break
             out_buf.extend(linea)
             if task_id and cli_name:
+                ahora = time.monotonic()
                 frag = _extraer_fragmento_stream(cli_name, linea.decode("utf-8", "replace"))
                 if frag:
-                    eventos.BUS.emitir_consola(task_id, frag, canal="model", turno=turno, actor=cli_name)
+                    frag_seguro = seguridad_llm.redactar_pii_y_secretos_l1(frag)["texto"]
+                    eventos.BUS.emitir_consola(task_id, frag_seguro, canal="model", turno=turno, actor=cli_name)
+                    if ahora - ultimo_chunk_ts >= 0.35:
+                        ultimo_chunk_ts = ahora
+                        eventos.BUS.emitir(
+                            task_id,
+                            "MODEL_CALL_CHUNK",
+                            {
+                                "stage": etapa_ctx,
+                                "cli": cli_name,
+                                "delta": frag_seguro[:200],
+                                "bytes_received": len(out_buf),
+                                "elapsed_s": round(ahora - inicio_stream, 2),
+                            },
+                            turno=turno,
+                            actor=cli_name,
+                        )
+                elif ahora - ultimo_chunk_ts >= 1.5 and len(out_buf) > 0:
+                    ultimo_chunk_ts = ahora
+                    eventos.BUS.emitir(
+                        task_id,
+                        "MODEL_CALL_CHUNK",
+                        {
+                            "stage": etapa_ctx,
+                            "cli": cli_name,
+                            "delta": "",
+                            "bytes_received": len(out_buf),
+                            "elapsed_s": round(ahora - inicio_stream, 2),
+                        },
+                        turno=turno,
+                        actor=cli_name,
+                    )
 
     def _leer_stderr():
         if proc.stderr is None:
@@ -494,13 +534,31 @@ def comando(cli, version):
     return (exe,) if exe else ()
 
 
+def _cargar_cache_sondas_cli() -> dict[str, tuple[str, ...]] | None:
+    ruta_cache = (os.getenv("OR27_CLI_PROBE_CACHE") or "").strip()
+    if not ruta_cache:
+        return None
+    try:
+        datos = json.loads(Path(ruta_cache).read_text(encoding="utf-8"))
+        if isinstance(datos, dict):
+            return {str(k): tuple(str(x) for x in v) for k, v in datos.items() if isinstance(v, list)}
+    except (OSError, ValueError, TypeError):
+        return None
+    return None
+
+
 CATALOGO = catalogo()
 RUTAS = {}
+_CACHE_SONDAS_CLI = _cargar_cache_sondas_cli()
 for key in ("claude", "qwen", "agy", "vibe", *PUENTES):
     ficha = CATALOGO[key]
     if not any(m.get("esquema") or m.get("formato") == "json_validado" for m in ficha["modelos"]):
         continue
-    cmd = comando(key, ficha["version"])
+    clave_sonda = f"{key}@{ficha['version']}"
+    if _CACHE_SONDAS_CLI is not None and clave_sonda in _CACHE_SONDAS_CLI:
+        cmd = _CACHE_SONDAS_CLI[clave_sonda]
+    else:
+        cmd = comando(key, ficha["version"])
     for m in ficha["modelos"]:
         if not (m.get("esquema") or m.get("formato") == "json_validado"):
             continue
@@ -515,7 +573,10 @@ def preparar(ruta, prompt, schema, tmp, timeout, *, cfg_mcp: dict | None = None)
     perfil_mcp = (cfg_mcp or {}).get("perfil", "P0")
     flags_mcp = list((cfg_mcp or {}).get("flags_extra") or [])
     if ruta.cli == "claude":
-        esfuerzo_claude = "high" if ruta.complejo else "low"
+        from . import alineacion_defensas
+
+        ctx_rol = str(obtener_contexto_llamada().get("rol") or "")
+        esfuerzo_claude = alineacion_defensas.calibrar_esfuerzo_claude_por_rol(ctx_rol, complejo=ruta.complejo)
         if perfil_mcp in ("P1", "P3") and flags_mcp:
             flags_sin_dup = [f for f in flags_mcp if f != "--strict-mcp-config"]
             args += ["-p", "--model", ruta.modelo, "--effort", esfuerzo_claude, "--safe-mode",

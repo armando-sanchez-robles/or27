@@ -53,46 +53,51 @@ def asegurar_tablas_gobierno() -> None:
             from .almacen import postgres
 
             with postgres.conexion_pg() as conn:
-                conn.execute(
-                    """CREATE TABLE IF NOT EXISTS orquestador.virtual_api_keys (
-                        id TEXT PRIMARY KEY,
-                        key_prefix TEXT NOT NULL,
-                        key_hmac_sha256 TEXT NOT NULL UNIQUE,
-                        nombre TEXT NOT NULL,
-                        tenant_id TEXT NOT NULL,
-                        allowed_models JSONB NOT NULL DEFAULT '[]'::jsonb,
-                        rpm_limit INTEGER NOT NULL DEFAULT 60,
-                        tpm_limit INTEGER NOT NULL DEFAULT 250000,
-                        max_daily_usd DOUBLE PRECISION NOT NULL DEFAULT 15.0,
-                        modo_finops TEXT NOT NULL DEFAULT 'simulacion_paralela',
-                        status TEXT NOT NULL DEFAULT 'active',
-                        replaced_by TEXT NOT NULL DEFAULT '',
-                        grace_until DOUBLE PRECISION,
-                        expires_at DOUBLE PRECISION,
-                        last_used_at DOUBLE PRECISION,
-                        created DOUBLE PRECISION NOT NULL
-                    )"""
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS virtual_api_keys_tenant_idx ON orquestador.virtual_api_keys (tenant_id, status)"
-                )
-                conn.execute(
-                    """CREATE TABLE IF NOT EXISTS orquestador.credential_audit_log (
-                        id BIGSERIAL PRIMARY KEY,
-                        action TEXT NOT NULL,
-                        outcome TEXT NOT NULL,
-                        actor TEXT NOT NULL DEFAULT '',
-                        tenant_id TEXT NOT NULL DEFAULT '',
-                        key_id TEXT NOT NULL DEFAULT '',
-                        key_prefix TEXT NOT NULL DEFAULT '',
-                        resource TEXT NOT NULL DEFAULT '',
-                        detail JSONB NOT NULL DEFAULT '{}'::jsonb,
-                        created DOUBLE PRECISION NOT NULL
-                    )"""
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS credential_audit_created_idx ON orquestador.credential_audit_log (created DESC, outcome)"
-                )
+                if not postgres.tablas_existen_pg(
+                    "orquestador.virtual_api_keys",
+                    "orquestador.credential_audit_log",
+                    conn=conn,
+                ):
+                    conn.execute(
+                        """CREATE TABLE IF NOT EXISTS orquestador.virtual_api_keys (
+                            id TEXT PRIMARY KEY,
+                            key_prefix TEXT NOT NULL,
+                            key_hmac_sha256 TEXT NOT NULL UNIQUE,
+                            nombre TEXT NOT NULL,
+                            tenant_id TEXT NOT NULL,
+                            allowed_models JSONB NOT NULL DEFAULT '[]'::jsonb,
+                            rpm_limit INTEGER NOT NULL DEFAULT 60,
+                            tpm_limit INTEGER NOT NULL DEFAULT 250000,
+                            max_daily_usd DOUBLE PRECISION NOT NULL DEFAULT 15.0,
+                            modo_finops TEXT NOT NULL DEFAULT 'simulacion_paralela',
+                            status TEXT NOT NULL DEFAULT 'active',
+                            replaced_by TEXT NOT NULL DEFAULT '',
+                            grace_until DOUBLE PRECISION,
+                            expires_at DOUBLE PRECISION,
+                            last_used_at DOUBLE PRECISION,
+                            created DOUBLE PRECISION NOT NULL
+                        )"""
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS virtual_api_keys_tenant_idx ON orquestador.virtual_api_keys (tenant_id, status)"
+                    )
+                    conn.execute(
+                        """CREATE TABLE IF NOT EXISTS orquestador.credential_audit_log (
+                            id BIGSERIAL PRIMARY KEY,
+                            action TEXT NOT NULL,
+                            outcome TEXT NOT NULL,
+                            actor TEXT NOT NULL DEFAULT '',
+                            tenant_id TEXT NOT NULL DEFAULT '',
+                            key_id TEXT NOT NULL DEFAULT '',
+                            key_prefix TEXT NOT NULL DEFAULT '',
+                            resource TEXT NOT NULL DEFAULT '',
+                            detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+                            created DOUBLE PRECISION NOT NULL
+                        )"""
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS credential_audit_created_idx ON orquestador.credential_audit_log (created DESC, outcome)"
+                    )
         else:
             db.DB.parent.mkdir(parents=True, exist_ok=True)
             with db.conexion() as conn:

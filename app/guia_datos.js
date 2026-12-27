@@ -2534,5 +2534,30 @@ window.OR27_GUIA_MAESTRA = {
         }
       ]
     }
-  ]
+  ],
+
+  playbookArquitecturaAxionPhysicalAI: {
+    version: "ADR-040 · OR27 v6.5",
+    titulo: "Referencia Google Cloud AI Solutions Architect · Google Axion (Armv9) & Shift-Left Physical AI",
+    regionActiva: "us-central1",
+    carrilIntegrado: "axion_arm64",
+    compuertaHardware: "G2-HardwareTwin (SimuladorSoCVirtualOR27 · VSI CAN-FD CRC-15 + Renode/QEMU Arm)",
+    matrizDecisionGCP: [
+      {
+        familia: "Google Axion N4A (Arm Neoverse N3)",
+        usoIdeal: "Microservicios cloud-native, APIs REST, PostgreSQL/Redis y runners batch costo-eficientes.",
+        politicaOR27: "n4a-standard-2 Spot (-91 %, TTL <= 900 s, 0 IAM, destrucción garantizada)."
+      },
+      {
+        familia: "Google Axion C4A (Arm Neoverse V2 · Armv9.0)",
+        usoIdeal: "Compilación nativa C++/Rust/Go, Edge AI SIMD SVE2/NEON y verificación multi-arch linux/arm64.",
+        politicaOR27: "c4a-highcpu-2 Spot (-91 %, TTL <= 900 s, 0 IAM) + auditoría estática AAPCS64."
+      },
+      {
+        familia: "Google Axion C4A metal (96 vCPUs Bare-Metal)",
+        usoIdeal: "Exclusivamente cargas enterprise que no admiten virtualización anidada (SoCs virtuales 2-4 GHz estilo Innexis ANA, hipervisores Type-1 y granjas Android Automotive OS).",
+        politicaOR27: "Bloqueada por política FinOps en OR27 personal; sustituida a costo $0 por G2-HardwareTwin (VSI CAN-FD / Renode / QEMU)."
+      }
+    ]
+  }
 };

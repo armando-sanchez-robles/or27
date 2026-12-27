@@ -7,6 +7,7 @@ import ntpath
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import sqlite3
+import struct
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
@@ -16,12 +17,14 @@ EXTENSIONES_EJECUTABLES_PROHIBIDAS = frozenset({
 })
 
 EXTENSIONES_ARTEFACTO = frozenset({
-    ".pdf", ".xlsx", ".xls", ".csv", ".tsv", ".parquet", ".docx", ".pptx", ".zip",
+    ".pdf", ".epub", ".xlsx", ".xls", ".csv", ".tsv", ".parquet", ".docx", ".pptx", ".zip",
     ".png", ".jpg", ".jpeg", ".webp", ".svg",
     ".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".webm", ".mp4",
+    ".blend", ".glb", ".gltf", ".fbx", ".stl", ".3mf", ".obj", ".usd", ".usda", ".usdc", ".usdz", ".vdb",
     ".sqlite", ".sqlite3", ".db",
-    ".html", ".css", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".sql", ".sh",
+    ".html", ".xhtml", ".opf", ".ncx", ".css", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".sql", ".sh",
     ".json", ".jsonl", ".yaml", ".yml", ".toml", ".xml", ".txt", ".md", ".ini", ".cfg", ".lock",
+    ".srt", ".vtt",
 })
 
 ERRORES_FORMULA_EXCEL = frozenset({"#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!", "#NULL!", "#GETTING_DATA"})
@@ -244,6 +247,176 @@ def _inspeccionar_zip(datos: bytes) -> tuple[dict, list[str]]:
         return {}, [f"Archivo ZIP inválido: {exc}"]
 
 
+def _inspeccionar_epub3(datos: bytes) -> tuple[dict, list[str]]:
+    """Validador estructural determinista de paquetes EPUB 3 (OCF 3.3 + Package Document OPF 3.0 + Navigation)."""
+    errores: list[str] = []
+    metricas: dict = {"archivos": 0, "capitulos_xhtml": 0, "version_opf": ""}
+    try:
+        with zipfile.ZipFile(io.BytesIO(datos)) as zf:
+            infos = zf.infolist()
+            nombres = [i.filename for i in infos]
+            metricas["archivos"] = len(nombres)
+            if not infos or infos[0].filename != "mimetype":
+                errores.append("EPUB 3 inválido: 'mimetype' debe ser exactamente la primera entrada del archivo ZIP.")
+            else:
+                if infos[0].compress_type != zipfile.ZIP_STORED:
+                    errores.append("EPUB 3 inválido: 'mimetype' debe almacenarse sin compresión (ZIP_STORED).")
+                if zf.read("mimetype") != b"application/epub+zip":
+                    errores.append("EPUB 3 inválido: contenido de 'mimetype' distinto de 'application/epub+zip'.")
+            if "META-INF/container.xml" not in nombres:
+                errores.append("EPUB 3 inválido: falta 'META-INF/container.xml'.")
+                return metricas, errores
+            raiz_cont = ET.fromstring(zf.read("META-INF/container.xml"))
+            opf_path = ""
+            for el in raiz_cont.iter():
+                if el.tag.endswith("rootfile") and el.attrib.get("full-path"):
+                    opf_path = el.attrib["full-path"]
+                    break
+            if not opf_path or opf_path not in nombres:
+                errores.append(f"EPUB 3 inválido: rootfile OPF {opf_path!r} no existe en el contenedor.")
+                return metricas, errores
+            raiz_opf = ET.fromstring(zf.read(opf_path))
+            metricas["version_opf"] = str(raiz_opf.attrib.get("version") or "")
+            if not metricas["version_opf"].startswith("3"):
+                errores.append(f"EPUB debe declarar OPF version 3.x (recibido: {metricas['version_opf']!r}).")
+            base_opf = PurePosixPath(opf_path).parent
+            tiene_nav = False
+            xhtmls = 0
+            for item in raiz_opf.iter():
+                if item.tag.endswith("item") and item.attrib.get("href"):
+                    href = item.attrib["href"].split("#")[0]
+                    ruta_int = str((base_opf / href).as_posix()) if str(base_opf) != "." else href
+                    if ruta_int not in nombres:
+                        errores.append(f"Recurso declarado en OPF inexistente en ZIP: {ruta_int}")
+                    props = str(item.attrib.get("properties") or "")
+                    if "nav" in props.split():
+                        tiene_nav = True
+                    if href.endswith((".xhtml", ".html")):
+                        xhtmls += 1
+                        ET.fromstring(zf.read(ruta_int))
+            metricas["capitulos_xhtml"] = xhtmls
+            if not tiene_nav:
+                errores.append("EPUB 3 inválido: falta documento de navegación con properties='nav'.")
+            if xhtmls < 1:
+                errores.append("EPUB 3 inválido: no contiene documentos XHTML de lectura.")
+    except (zipfile.BadZipFile, ET.ParseError, KeyError) as exc:
+        errores.append(f"Contenedor EPUB 3 corrupto o XML mal formado: {exc}")
+    return metricas, errores
+
+
+def _inspeccionar_artefacto_3d(datos: bytes, ext: str) -> tuple[dict, list[str]]:
+    """Validador binario y estructural determinista de formatos 3D/CAD/VFX de Blender 5.2 LTS."""
+    errores: list[str] = []
+    metricas: dict = {"formato_3d": ext.lstrip(".")}
+    tam = len(datos)
+    if ext == ".glb":
+        if tam < 20:
+            return metricas, ["Archivo .glb truncado (< 20 bytes)."]
+        magic, version, total_len = struct.unpack_from("<4sII", datos, 0)
+        if magic != b"glTF":
+            errores.append("Cabecera mágica .glb inválida (se esperaba 'glTF').")
+        if version != 2:
+            errores.append(f"Versión glTF binaria no soportada: {version} (se esperaba 2).")
+        if total_len != tam:
+            errores.append(f"Longitud declarada en cabecera .glb ({total_len}) no coincide con tamaño real ({tam}).")
+        if not errores:
+            c0_len, c0_type = struct.unpack_from("<II", datos, 12)
+            if c0_type != 0x4E4F534A or 20 + c0_len > tam:
+                errores.append("Chunk 0 JSON de .glb ausente o corrupto.")
+            else:
+                try:
+                    gltf = json.loads(datos[20 : 20 + c0_len].decode("utf-8"))
+                    ver_str = str((gltf.get("asset") or {}).get("version") or "")
+                    meshes = gltf.get("meshes") or []
+                    nodes = gltf.get("nodes") or []
+                    mats = gltf.get("materials") or []
+                    metricas.update({"gltf_version": ver_str, "meshes": len(meshes), "nodes": len(nodes), "materials": len(mats)})
+                    if not ver_str.startswith("2."):
+                        errores.append(f"asset.version en .glb debe ser 2.x (recibido: {ver_str!r}).")
+                    if len(meshes) < 1:
+                        errores.append("El archivo .glb no contiene mallas (meshes vacío).")
+                except (UnicodeDecodeError, ValueError) as exc:
+                    errores.append(f"JSON interno de .glb malformado: {exc}")
+    elif ext == ".blend":
+        if tam < 64 or not (datos.startswith(b"BLENDER") or datos.startswith(b"\x28\xb5\x2f\xfd") or datos.startswith(b"\x1f\x8b")):
+            errores.append("Cabecera .blend inválida (se esperaba 'BLENDER' o bloque comprimido Zstd/Gzip).")
+        else:
+            metricas["compresion"] = "none" if datos.startswith(b"BLENDER") else ("zstd" if datos.startswith(b"\x28\xb5") else "gzip")
+    elif ext == ".stl":
+        es_binario_valido = False
+        if tam >= 84:
+            n_tris = struct.unpack_from("<I", datos, 80)[0]
+            if n_tris > 0 and 84 + (n_tris * 50) == tam:
+                es_binario_valido = True
+                metricas.update({"subformato": "binary_stl", "triangulos": int(n_tris)})
+        if not es_binario_valido:
+            try:
+                txt = datos.decode("utf-8")
+                n_facets = txt.count("facet normal")
+                if "solid" in txt[:128].casefold() and n_facets > 0:
+                    metricas.update({"subformato": "ascii_stl", "triangulos": n_facets})
+                else:
+                    errores.append("Archivo .stl inválido (no cumple estructura binaria IEEE ni ASCII 'facet normal').")
+            except UnicodeDecodeError:
+                errores.append("Archivo .stl binario con conteo de triángulos inconsistente.")
+    elif ext == ".3mf":
+        try:
+            with zipfile.ZipFile(io.BytesIO(datos)) as zf:
+                nombres = zf.namelist()
+                if "[Content_Types].xml" not in nombres:
+                    errores.append("Paquete .3mf inválido: falta '[Content_Types].xml'.")
+                modelos = [n for n in nombres if n.lower().endswith(".model")]
+                if not modelos:
+                    errores.append("Paquete .3mf inválido: falta documento 3D/*.model.")
+                else:
+                    raiz_m = ET.fromstring(zf.read(modelos[0]))
+                    n_v = sum(1 for el in raiz_m.iter() if el.tag.endswith("vertex"))
+                    n_t = sum(1 for el in raiz_m.iter() if el.tag.endswith("triangle"))
+                    metricas.update({"unidad": raiz_m.attrib.get("unit", "millimeter"), "vertices": n_v, "triangulos": n_t})
+                    if n_v < 4 or n_t < 4:
+                        errores.append(f"Malla .3mf incompleta (vertices={n_v}, triangulos={n_t}).")
+        except (zipfile.BadZipFile, ET.ParseError) as exc:
+            errores.append(f"Contenedor .3mf corrupto: {exc}")
+    elif ext in (".usdc", ".usd"):
+        if datos.startswith(b"PXR-USDC"):
+            metricas["subformato"] = "crate_binary"
+        elif datos.lstrip().startswith(b"#usda"):
+            metricas["subformato"] = "usda_ascii"
+        else:
+            errores.append(f"Cabecera OpenUSD ({ext}) inválida: se esperaba 'PXR-USDC' o '#usda'.")
+    elif ext == ".usda":
+        if not datos.lstrip().startswith(b"#usda"):
+            errores.append("Archivo .usda debe iniciar con '#usda 1.0'.")
+    elif ext == ".fbx":
+        if not (datos.startswith(b"Kaydara FBX Binary") or b"FBXHeaderExtension" in datos[:512]):
+            errores.append("Cabecera .fbx inválida.")
+    elif ext == ".gltf":
+        try:
+            gltf = json.loads(datos.decode("utf-8"))
+            if not str((gltf.get("asset") or {}).get("version") or "").startswith("2."):
+                errores.append("Archivo .gltf requiere asset.version 2.x.")
+        except (UnicodeDecodeError, ValueError) as exc:
+            errores.append(f"JSON .gltf inválido: {exc}")
+    elif ext == ".obj":
+        try:
+            txt = datos.decode("utf-8")
+            if "v " not in txt or "f " not in txt:
+                errores.append("Archivo .obj sin vértices ('v ') o caras ('f ').")
+        except UnicodeDecodeError:
+            errores.append("Archivo .obj no es UTF-8 válido.")
+    elif ext == ".usdz":
+        try:
+            with zipfile.ZipFile(io.BytesIO(datos)) as zf:
+                if not any(n.lower().endswith((".usd", ".usdc", ".usda")) for n in zf.namelist()):
+                    errores.append("Contenedor .usdz sin escena USD interna.")
+        except zipfile.BadZipFile as exc:
+            errores.append(f"Contenedor .usdz corrupto: {exc}")
+    elif ext == ".vdb":
+        if tam < 32 or not datos.startswith(b" BDV"):
+            errores.append("Cabecera OpenVDB (.vdb) inválida (se esperaba firma ' BDV').")
+    return metricas, errores
+
+
 def _inspeccionar_sqlite(datos: bytes) -> tuple[dict, list[str]]:
     if not datos.startswith(b"SQLite format 3\x00"):
         return {}, ["Cabecera SQLite3 inválida."]
@@ -318,6 +491,12 @@ def inspeccionar_artefacto(
             errores.extend(err)
         elif ext == ".zip":
             metricas, err = _inspeccionar_zip(datos)
+            errores.extend(err)
+        elif ext == ".epub":
+            metricas, err = _inspeccionar_epub3(datos)
+            errores.extend(err)
+        elif ext in (".blend", ".glb", ".gltf", ".fbx", ".stl", ".3mf", ".obj", ".usd", ".usda", ".usdc", ".usdz", ".vdb"):
+            metricas, err = _inspeccionar_artefacto_3d(datos, ext)
             errores.extend(err)
         elif ext in (".sqlite", ".sqlite3", ".db"):
             metricas, err = _inspeccionar_sqlite(datos)

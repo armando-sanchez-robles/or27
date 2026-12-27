@@ -1,9 +1,18 @@
-"""Ejecutor unificado de todas las suites de verificación offline de OR27."""
+"""Ejecutor unificado de todas las suites de verificación de OR27 (paralelo aislado + conteo real de tests y skipped)."""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
+from pathlib import Path
+import re
 import subprocess
 import sys
+import tempfile
 import time
 
-SUITES = (
+SUITES_OFFLINE: tuple[tuple[str, list[str]], ...] = (
     ("inventario/comprobar.py", [sys.executable, "-X", "utf8", "-B", "inventario/comprobar.py"]),
     ("app.verificar", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar"]),
     ("app.verificar_v3", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_v3"]),
@@ -45,31 +54,209 @@ SUITES = (
     ("app.verificar_e2b", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_e2b"]),
     ("app.verificar_coherencia_flujo", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_coherencia_flujo"]),
     ("app.verificar_mcp_servidor", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_mcp_servidor"]),
+    ("app.verificar_empresas_gemelas", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_empresas_gemelas"]),
+    ("app.verificar_iteracion_8", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_iteracion_8"]),
+    ("app.verificar_empresa_corporativa", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_empresa_corporativa"]),
+    ("app.verificar_empresa_foresight", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_empresa_foresight"]),
+    ("app.verificar_lyria", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_lyria"]),
+    ("app.verificar_physical_ai_axion", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_physical_ai_axion"]),
+    ("app.verificar_alineacion_entropica", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_alineacion_entropica"]),
+    ("app.verificar_stanford_pm_empresa2", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_stanford_pm_empresa2"]),
+    ("app.verificar_empresa1_universal_editorial", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_empresa1_universal_editorial"]),
+    ("app.verificar_lidr_ai_engineer_empresa2", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_lidr_ai_engineer_empresa2"]),
+    ("app.verificar_blender_estudio", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_blender_estudio"]),
+    ("app.verificar_memoria_episodica_funes", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_memoria_episodica_funes"]),
     ("evaluacion.verificar_azure", [sys.executable, "-X", "utf8", "-B", "-m", "evaluacion.verificar_azure"]),
 )
 
+# Alias retrocompatible para consumidores externos e introspección
+SUITES = SUITES_OFFLINE
 
-def main() -> int:
-    fallos = []
+SUITES_INTEGRACION: tuple[tuple[str, list[str]], ...] = (
+    ("app.verificar_integracion_viva", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_integracion_viva"]),
+)
+
+_RE_RAN = re.compile(r"Ran\s+(\d+)\s+tests?\s+in\s+[\d.]+s")
+_RE_SKIPPED = re.compile(r"skipped=(\d+)")
+
+
+def _extraer_conteos(stdout: str, stderr: str, rc: int) -> tuple[int, int]:
+    combinado = f"{stderr}\n{stdout}"
+    m_ran = _RE_RAN.findall(combinado)
+    if m_ran:
+        ejecutados = sum(int(x) for x in m_ran)
+    else:
+        ejecutados = 1 if rc == 0 else 0
+    m_skip = _RE_SKIPPED.findall(combinado)
+    omitidos = sum(int(x) for x in m_skip) if m_skip else 0
+    return ejecutados, omitidos
+
+
+def _precalentar_cache_clis(raiz_tmp: Path) -> str:
+    """Sondea los binarios CLI locales una sola vez para evitar N×7 subprocesos `--version` en suites paralelas."""
+    try:
+        from . import proveedores
+
+        mapa: dict[str, list[str]] = {}
+        for r in proveedores.RUTAS.values():
+            mapa[f"{r.cli}@{r.version}"] = list(r.binario)
+        ruta = raiz_tmp / "cli_probe_cache.json"
+        ruta.write_text(json.dumps(mapa, ensure_ascii=False), encoding="utf-8")
+        return str(ruta)
+    except Exception:
+        return ""
+
+
+def _ejecutar_una_suite(
+    idx: int,
+    nombre: str,
+    cmd: list[str],
+    raiz_tmp: Path,
+    timeout_s: int,
+    cli_cache_path: str = "",
+) -> dict:
+    sub_tmp = raiz_tmp / f"s_{idx:03d}"
+    sub_tmp.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env["TEMP"] = str(sub_tmp)
+    env["TMP"] = str(sub_tmp)
+    env["TMPDIR"] = str(sub_tmp)
+    if cli_cache_path:
+        env["OR27_CLI_PROBE_CACHE"] = cli_cache_path
+    inicio = time.monotonic()
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_s,
+            env=env,
+        )
+        rc, out, err = res.returncode, res.stdout, res.stderr
+    except subprocess.TimeoutExpired as exc:
+        rc = 124
+        out = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
+        err = f"TIMEOUT tras {timeout_s}s"
+    dt = time.monotonic() - inicio
+    ejecutados, omitidos = _extraer_conteos(out, err, rc)
+    return {
+        "idx": idx,
+        "nombre": nombre,
+        "rc": rc,
+        "dt": dt,
+        "tests": ejecutados,
+        "skipped": omitidos,
+        "out": out,
+        "err": err,
+    }
+
+
+def _workers_por_defecto() -> int:
+    raw = os.environ.get("OR27_TEST_WORKERS", "4").strip()
+    try:
+        val = int(raw)
+    except ValueError:
+        val = 4
+    return max(1, min(val, 12))
+
+
+def seleccionar_suites(perfil: str, filtro: str = "") -> list[tuple[str, list[str]]]:
+    base: list[tuple[str, list[str]]] = []
+    if perfil in ("offline", "todos"):
+        base.extend(SUITES_OFFLINE)
+    if perfil in ("integracion", "todos"):
+        for nombre, cmd in SUITES_INTEGRACION:
+            mod_rel = nombre.replace(".", "/") + ".py"
+            if Path(mod_rel).exists() or perfil == "integracion":
+                base.append((nombre, cmd))
+    if filtro:
+        needle = filtro.lower()
+        base = [(n, c) for n, c in base if needle in n.lower()]
+    return base
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Ejecutor unificado de suites de verificación OR27.")
+    parser.add_argument(
+        "--perfil",
+        choices=("offline", "integracion", "todos"),
+        default="offline",
+        help="Perfil de verificación a ejecutar (default: offline).",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=_workers_por_defecto(),
+        help="Número de suites en paralelo con directorios temporales aislados.",
+    )
+    parser.add_argument(
+        "--secuencial",
+        action="store_true",
+        help="Fuerza ejecución secuencial (workers=1).",
+    )
+    parser.add_argument(
+        "--filtro",
+        default="",
+        help="Ejecuta únicamente las suites cuyo nombre contenga esta subcadena.",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=360,
+        help="Timeout máximo por suite en segundos (default: 360).",
+    )
+    args = parser.parse_args(argv)
+    workers = 1 if args.secuencial else max(1, min(args.workers, 12))
+    suites = seleccionar_suites(args.perfil, args.filtro)
+    if not suites:
+        print(f"No se encontraron suites para perfil={args.perfil!r} filtro={args.filtro!r}.", flush=True)
+        return 1
+
+    resultados: list[dict] = []
     inicio_total = time.monotonic()
-    for nombre, cmd in SUITES:
-        inicio = time.monotonic()
-        try:
-            res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240)
-            rc, out, err = res.returncode, res.stdout, res.stderr
-        except subprocess.TimeoutExpired as exc:
-            rc = 124
-            out = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
-            err = "TIMEOUT tras 240s"
-        dt = time.monotonic() - inicio
-        estado = "OK" if rc == 0 else "FALLO"
-        print(f"[{estado:5}] {nombre:<34} ({dt:5.2f}s)", flush=True)
-        if rc != 0:
-            fallos.append((nombre, out[-1500:], err[-1500:]))
-    total = time.monotonic() - inicio_total
-    print(f"\nResumen: {len(SUITES) - len(fallos)}/{len(SUITES)} suites en verde ({total:.2f}s).")
-    for nombre, out, err in fallos:
-        print(f"\n--- FALLO: {nombre} ---\n{err}\n{out}")
+    with tempfile.TemporaryDirectory(prefix="or27_runner_") as master_tmp:
+        raiz_tmp = Path(master_tmp)
+        cli_cache = _precalentar_cache_clis(raiz_tmp)
+        if workers == 1:
+            for idx, (nombre, cmd) in enumerate(suites):
+                r = _ejecutar_una_suite(idx, nombre, cmd, raiz_tmp, args.timeout, cli_cache)
+                resultados.append(r)
+                estado = "OK" if r["rc"] == 0 else "FALLO"
+                nota_skip = f", {r['skipped']} skipped" if r["skipped"] else ""
+                print(
+                    f"[{estado:5}] {r['nombre']:<42} ({r['tests']:>3} tests{nota_skip}, {r['dt']:5.2f}s)",
+                    flush=True,
+                )
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futuros = {
+                    pool.submit(_ejecutar_una_suite, idx, nombre, cmd, raiz_tmp, args.timeout, cli_cache): idx
+                    for idx, (nombre, cmd) in enumerate(suites)
+                }
+                for fut in as_completed(futuros):
+                    r = fut.result()
+                    resultados.append(r)
+                    estado = "OK" if r["rc"] == 0 else "FALLO"
+                    nota_skip = f", {r['skipped']} skipped" if r["skipped"] else ""
+                    print(
+                        f"[{estado:5}] {r['nombre']:<42} ({r['tests']:>3} tests{nota_skip}, {r['dt']:5.2f}s)",
+                        flush=True,
+                    )
+
+    resultados.sort(key=lambda x: x["idx"])
+    fallos = [r for r in resultados if r["rc"] != 0]
+    total_tests = sum(r["tests"] for r in resultados)
+    total_skipped = sum(r["skipped"] for r in resultados)
+    total_dt = time.monotonic() - inicio_total
+    print(
+        f"\nResumen ({args.perfil}): {len(suites) - len(fallos)}/{len(suites)} suites en verde | "
+        f"{total_tests} tests ejecutados | {total_skipped} skipped | {total_dt:.2f}s (workers={workers}).",
+        flush=True,
+    )
+    for r in fallos:
+        print(f"\n--- FALLO: {r['nombre']} (rc={r['rc']}) ---\n{r['err'][-1500:]}\n{r['out'][-1500:]}", flush=True)
     return 1 if fallos else 0
 
 

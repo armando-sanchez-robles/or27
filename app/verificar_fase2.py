@@ -69,8 +69,54 @@ class PruebasFase2(unittest.TestCase):
         self.assertIn("vector(768)", sql)
         self.assertIn("CREATE TABLE IF NOT EXISTS orquestador.event_log", sql)
         self.assertIn("CREATE TABLE IF NOT EXISTS orquestador.jobs", sql)
+        self.assertIn("CREATE TABLE IF NOT EXISTS orquestador.biblioteca_departamental", sql)
+        self.assertIn("CREATE TABLE IF NOT EXISTS orquestador.empresas_gemelas", sql)
+        self.assertIn("CREATE TABLE IF NOT EXISTS orquestador.corridas_empresa", sql)
+        self.assertIn("orquestador.biblioteca_departamental, orquestador.empresas_gemelas, orquestador.corridas_empresa", sql)
         self.assertIn("GRANT SELECT, INSERT ON orquestador.event_log", sql)
         self.assertNotIn("DELETE ON orquestador.event_log", sql)
+
+    def test_asegurar_tablas_postgres_respeta_privilegio_minimo_sin_ddl(self):
+        from contextlib import contextmanager
+        from . import empresas_academia, empresas_gemelas, finops, gobierno_claves
+        from .almacen import postgres
+
+        sentencias: list[str] = []
+
+        class _FakeConn:
+            def execute(self, sql_stmt, params=None):
+                sentencias.append(str(sql_stmt).strip())
+
+                class _FakeRes:
+                    def fetchone(self_inner):
+                        return {"ok": True}
+
+                return _FakeRes()
+
+        @contextmanager
+        def _fake_conexion_pg():
+            yield _FakeConn()
+
+        with (
+            patch.object(postgres, "conexion_pg", _fake_conexion_pg),
+            patch.object(finops, "es_postgres", return_value=True),
+            patch.object(gobierno_claves, "es_postgres", return_value=True),
+            patch.object(empresas_academia, "es_postgres", return_value=True),
+            patch.object(empresas_gemelas, "es_postgres", return_value=True),
+        ):
+            finops._TABLA_LISTA.discard("postgres")
+            gobierno_claves._TABLAS_GOB_LISTAS.discard("postgres")
+            empresas_academia._TABLAS_ACADEMIA_LISTAS.discard("postgres")
+            empresas_gemelas._TABLAS_EMPRESAS_LISTAS.discard("postgres")
+            finops.asegurar_tabla_finops()
+            gobierno_claves.asegurar_tablas_gobierno()
+            empresas_gemelas.asegurar_tablas_empresas()
+
+        self.assertEqual(len(sentencias), 4)
+        for s in sentencias:
+            self.assertIn("to_regclass", s)
+            self.assertNotIn("CREATE TABLE", s)
+            self.assertNotIn("CREATE INDEX", s)
 
     def test_bus_eventos_batching_orden_causal_y_replay(self):
         bus = eventos.BusEventos(batch_seconds=5.0, batch_bytes=4096)

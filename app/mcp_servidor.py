@@ -1377,9 +1377,12 @@ def estado_servidor_mcp() -> dict[str, Any]:
     return {
         "disponible": True,
         "nombre": NOMBRE_SERVIDOR_MCP,
-        "version": VERSION_SERVIDOR_MCP,
+        "version": "6.1.0",
         "protocolos": ["2024-11-05", "2025-03-26"],
+        "acp_disponible": True,
+        "acp_protocol_version": 1,
         "transportes": ["stdio_ndjson", "stdio_content_length", "streamable_http_post_/api/mcp"],
+        "transportes_acp": ["stdio_--acp", "http_post_/api/acp"],
         "herramientas": [t["name"] for t in HERRAMIENTAS_MCP_OR27],
         "total_herramientas": len(HERRAMIENTAS_MCP_OR27),
         "recursos": [r["uri"] for r in RECURSOS_MCP_OR27],
@@ -1393,16 +1396,195 @@ def estado_servidor_mcp() -> dict[str, Any]:
     }
 
 
+_SESIONES_ACP_LOCK = __import__("threading").Lock()
+_SESIONES_ACP: dict[str, dict[str, Any]] = {}
+
+
+def _extraer_texto_prompt_acp(params: dict[str, Any]) -> str:
+    bloques = params.get("prompt")
+    if isinstance(bloques, str):
+        return bloques.strip()
+    if isinstance(bloques, list):
+        partes = []
+        for b in bloques:
+            if isinstance(b, dict) and b.get("type") in (None, "text") and b.get("text"):
+                partes.append(str(b["text"]))
+            elif isinstance(b, str):
+                partes.append(b)
+        return "\n".join(partes).strip()
+    if isinstance(params.get("mensaje"), str):
+        return params["mensaje"].strip()
+    return ""
+
+
+def manejar_mensaje_acp_or27(
+    mensaje: dict,
+    *,
+    puente: PuenteControlOR27 | None = None,
+) -> dict | None:
+    """Adaptador oficial `ACP` (Agent Client Protocol JSON-RPC 2.0) sobre el plano de control Zero-Trust de OR27."""
+    import uuid
+
+    if not isinstance(mensaje, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Mensaje ACP JSON-RPC inválido."}}
+
+    metodo = str(mensaje.get("method") or "")
+    msg_id = mensaje.get("id")
+    es_notif = "id" not in mensaje
+    params = mensaje.get("params") if isinstance(mensaje.get("params"), dict) else {}
+    ctrl = puente or PuenteControlOR27()
+
+    if es_notif and metodo.startswith("notifications/"):
+        return None
+
+    try:
+        verificar_no_recursion()
+    except ErrorRecursionOR27 as exc:
+        return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32001, "message": str(exc)}}
+
+    if metodo in ("initialize", "acp/initialize"):
+        ver_req = params.get("protocolVersion", 1)
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "result": {
+                "protocolVersion": ver_req if isinstance(ver_req, (int, str)) else 1,
+                "agentInfo": {"name": NOMBRE_SERVIDOR_MCP, "version": "6.1.0"},
+                "agentCapabilities": {
+                    "loadSession": True,
+                    "promptCapabilities": {"embeddedContext": True, "image": True, "audio": True},
+                    "mcpCapabilities": {"http": True, "stdio": True},
+                },
+            },
+        }
+
+    if metodo == "session/new":
+        sid = "acp-" + uuid.uuid4().hex[:14]
+        with _SESIONES_ACP_LOCK:
+            _SESIONES_ACP[sid] = {
+                "session_id": sid,
+                "task_id": "",
+                "modo": str(params.get("modo") or "auto"),
+                "carril": str(params.get("carril") or "auto"),
+                "perfil_mcp": str(params.get("perfil_mcp") or "P0"),
+                "created": time.time(),
+            }
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"sessionId": sid}}
+
+    if metodo in ("session/load", "session/status"):
+        sid = str(params.get("sessionId") or "")
+        tid_param = str(params.get("taskId") or "")
+        with _SESIONES_ACP_LOCK:
+            ses = dict(_SESIONES_ACP.get(sid) or {})
+        tid = tid_param or str(ses.get("task_id") or "")
+        if not tid:
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {"sessionId": sid, "taskId": "", "status": "idle"}}
+        try:
+            estado_t = ctrl.obtener_estado_tarea(tid, wait_seconds=int(params.get("waitSeconds") or 0))
+            limpio = json.loads(_sanitizar_salida_mcp(json.dumps(estado_t, ensure_ascii=False)))
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {"sessionId": sid or f"acp-{tid}", "taskId": tid, "task": limpio}}
+        except Exception as exc:
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32603, "message": _sanitizar_salida_mcp(str(exc))}}
+
+    if metodo == "session/prompt":
+        sid = str(params.get("sessionId") or "")
+        texto = _extraer_texto_prompt_acp(params)
+        if len(texto) < 3:
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32602, "message": "El prompt ACP requiere al menos 3 caracteres."}}
+        wait_s = max(0, min(120, int(params.get("waitSeconds") or 0)))
+        with _SESIONES_ACP_LOCK:
+            ses = _SESIONES_ACP.setdefault(
+                sid or ("acp-" + uuid.uuid4().hex[:14]),
+                {"session_id": sid, "task_id": "", "modo": "auto", "carril": "auto", "perfil_mcp": "P0", "created": time.time()},
+            )
+            sid = ses["session_id"] or sid
+            tid_existente = str(ses.get("task_id") or "")
+        try:
+            if tid_existente:
+                res_t = ctrl.continuar_tarea(
+                    task_id=tid_existente,
+                    mensaje=texto,
+                    carril=str(params.get("carril") or ses.get("carril") or "auto"),
+                    perfil_mcp=str(params.get("perfil_mcp") or ses.get("perfil_mcp") or "P0"),
+                    wait_seconds=wait_s,
+                )
+            else:
+                res_t = ctrl.crear_tarea(
+                    mensaje=texto,
+                    modo=str(params.get("modo") or ses.get("modo") or "auto"),
+                    carril=str(params.get("carril") or ses.get("carril") or "auto"),
+                    perfil_mcp=str(params.get("perfil_mcp") or ses.get("perfil_mcp") or "P0"),
+                    wait_seconds=wait_s,
+                )
+                nuevo_tid = str(res_t.get("task_id") or res_t.get("id") or "")
+                with _SESIONES_ACP_LOCK:
+                    if sid in _SESIONES_ACP and nuevo_tid:
+                        _SESIONES_ACP[sid]["task_id"] = nuevo_tid
+
+            tid_final = str(res_t.get("task_id") or res_t.get("id") or tid_existente)
+            st = str(res_t.get("status") or "pendiente")
+            stop_reason = (
+                "hitl_approval_required"
+                if st == "esperando_aprobacion"
+                else ("end_turn" if st in _ESTADOS_TERMINALES else "in_progress")
+            )
+            resumen_txt = _sanitizar_salida_mcp(
+                str(res_t.get("review") or res_t.get("stage") or f"Tarea {tid_final} en estado {st}")
+            )
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {
+                    "sessionId": sid,
+                    "taskId": tid_final,
+                    "status": st,
+                    "veredicto": res_t.get("veredicto", ""),
+                    "stopReason": stop_reason,
+                    "content": [{"type": "text", "text": resumen_txt}],
+                },
+            }
+        except Exception as exc:
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32603, "message": _sanitizar_salida_mcp(str(exc))}}
+
+    if metodo == "session/cancel":
+        sid = str(params.get("sessionId") or "")
+        tid = str(params.get("taskId") or "")
+        if not tid and sid:
+            with _SESIONES_ACP_LOCK:
+                tid = str((_SESIONES_ACP.get(sid) or {}).get("task_id") or "")
+        if not tid:
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32602, "message": "No hay tarea activa asociada a la sesión ACP."}}
+        try:
+            res_c = ctrl.controlar_tarea(tid, "cancel")
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {"sessionId": sid, "taskId": tid, "cancelled": True, "detail": res_c}}
+        except Exception as exc:
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32603, "message": _sanitizar_salida_mcp(str(exc))}}
+
+    return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32601, "message": f"Método ACP desconocido: {metodo}"}}
+
+
+def manejar_lote_o_mensaje_acp(payload: Any, *, puente: PuenteControlOR27 | None = None) -> Any:
+    ctrl = puente or PuenteControlOR27()
+    if isinstance(payload, list):
+        if not payload:
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Lote JSON-RPC vacío."}}
+        salidas = [r for m in payload if (r := manejar_mensaje_acp_or27(m, puente=ctrl)) is not None]
+        return salidas or None
+    return manejar_mensaje_acp_or27(payload, puente=ctrl)
+
+
 def servir_mcp_stdio(
     entrada=None,
     salida=None,
     *,
     puente: PuenteControlOR27 | None = None,
+    modo_acp: bool = False,
 ) -> int:
-    """Servidor MCP `stdio` compatible tanto con NDJSON como con encabezados `Content-Length:`."""
+    """Servidor JSON-RPC 2.0 `stdio` (MCP o ACP) compatible con NDJSON y encabezados `Content-Length:`."""
     stream_in = entrada if entrada is not None else sys.stdin.buffer
     stream_out = salida if salida is not None else sys.stdout.buffer
     ctrl = puente or PuenteControlOR27()
+    despachador_fn = manejar_lote_o_mensaje_acp if modo_acp else manejar_lote_o_mensaje_mcp
 
     while True:
         linea_raw = stream_in.readline()
@@ -1440,7 +1622,7 @@ def servir_mcp_stdio(
             stream_out.flush()
             continue
 
-        respuesta = manejar_lote_o_mensaje_mcp(payload, puente=ctrl)
+        respuesta = despachador_fn(payload, puente=ctrl)
         if respuesta is None:
             continue
         resp_bytes = json.dumps(respuesta, ensure_ascii=False).encode("utf-8")
@@ -1463,6 +1645,8 @@ def main(argv: list[str] | None = None) -> int:
     if "--estado" in args:
         sys.stdout.write(json.dumps(estado_servidor_mcp(), ensure_ascii=False, indent=2) + "\n")
         return 0
+    if "--acp" in args:
+        return servir_mcp_stdio(modo_acp=True)
     # Modo predeterminado: servidor MCP stdio
     return servir_mcp_stdio()
 

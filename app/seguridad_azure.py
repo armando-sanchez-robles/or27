@@ -115,6 +115,7 @@ def entorno_modelo(base=None, config_dir=None):
                 "pg", "postgres", "database_url", "or27_db_",
                 "google_application_credentials", "google_cloud_", "google_api_key",
                 "gcloud_", "cloudsdk_", "gemini_api_key", "vertex_", "or27_gcp_", "or27_google_",
+                "or27_gemini_", "or27_lyria_", "lyria_",
                 "kaggle_", "or27_kaggle_", "modal_", "or27_modal_", "neon_", "or27_neon_", "aws_",
                 "upstash_", "qstash_", "or27_upstash_", "deepgram_", "or27_deepgram_",
                 "wolfram_", "or27_wolfram_", "groq_", "or27_groq_",

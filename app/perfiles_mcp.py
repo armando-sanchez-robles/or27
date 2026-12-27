@@ -129,6 +129,28 @@ def seleccionar_buscador_especialista_p1(solicitud: str) -> dict:
             "cli_recomendado": "claude",
             "conectores": ["or27-nvidia-nim", "context7"],
         }
+    if re.search(
+        r"\b(?:blender|\bbpy\b|\bbmesh\b|geometry\s+nodes|mantaflow|archviz|impresi[oó]n\s*3d|"
+        r"watertight|\.blend\b|\.stl\b|\.3mf\b|hunyuan3d|trellis\s+3d|packshot\s+3d)\b",
+        texto,
+    ):
+        return {
+            "intencion": "modelado_y_escenas_blender_3d",
+            "motor_titular": "or27_blender_studio_mcp",
+            "cli_recomendado": "kimi",
+            "conectores": ["or27-blender-studio", "context7"],
+        }
+    if re.search(
+        r"\b(?:memoria\s+epis[oó]dica|sesiones?\s+anteriores?|dead[\s-]*ends?|callej[oó]n(?:es)?\s+sin\s+salida|"
+        r"qu[eé]\s+(?:probamos|intentamos|decidimos)\s+antes|\bfunes\b|trayectoria\s+atif|historial\s+epis[oó]dico)\b",
+        texto,
+    ):
+        return {
+            "intencion": "memoria_episodica_sesiones",
+            "motor_titular": "or27_episodic_memory_mcp",
+            "cli_recomendado": "claude",
+            "conectores": ["or27-episodic-memory", "context7"],
+        }
     if re.search(r"\b(?:doi|paper|arxiv|pubmed|openalex|literatura\s+cientifica|meta-?analisis|ensayo\s+clinico|sdk|documentacion\s+oficial)\b", texto):
         return {
             "intencion": "ciencia_y_sdks",
@@ -232,6 +254,16 @@ def generar_config_perfil_cli(
                 "command": sys.executable,
                 "args": ["-X", "utf8", "-B", "-m", "app.nvidia_nim_integracion", "--mcp-stdio"],
             }
+        if "or27-blender-studio" in conectores:
+            servidores_mcp["or27-blender-studio"] = {
+                "command": sys.executable,
+                "args": ["-X", "utf8", "-B", "-m", "app.blender_estudio", "--mcp-stdio"],
+            }
+        if "or27-episodic-memory" in conectores:
+            servidores_mcp["or27-episodic-memory"] = {
+                "command": sys.executable,
+                "args": ["-X", "utf8", "-B", "-m", "app.memoria_episodica", "--mcp-stdio"],
+            }
 
         if cli_norm in ("claude", "qwen"):
             arch = base / "mcp_p1.json"
@@ -264,6 +296,8 @@ def generar_config_perfil_cli(
                 ("or27-osv-sca", "app.osv_sca"),
                 ("or27-wolfram-oracle", "app.wolfram_integracion"),
                 ("or27-nvidia-nim", "app.nvidia_nim_integracion"),
+                ("or27-blender-studio", "app.blender_estudio"),
+                ("or27-episodic-memory", "app.memoria_episodica"),
             ):
                 if srv_local in servidores_mcp:
                     py_esc = sys.executable.replace("\\", "\\\\")
@@ -304,6 +338,8 @@ def generar_config_perfil_cli(
                 ("or27-osv-sca", "app.osv_sca"),
                 ("or27-wolfram-oracle", "app.wolfram_integracion"),
                 ("or27-nvidia-nim", "app.nvidia_nim_integracion"),
+                ("or27-blender-studio", "app.blender_estudio"),
+                ("or27-episodic-memory", "app.memoria_episodica"),
             ):
                 if srv_local in servidores_mcp:
                     mcp_oc[srv_local] = {

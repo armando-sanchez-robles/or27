@@ -41,7 +41,7 @@ aside {
   color-scheme: dark;
   border-right: 1px solid #091818;
 }
-.brand, .action, .outline, #guideLink, #catalogLink, #finopsLink, header, .trail, .toolbar, #hint, .sectionTop,
+.brand, .action, .outline, #companiesLink, #guideLink, #catalogLink, #finopsLink, #governanceLink, header, .trail, .toolbar, #hint, .sectionTop,
 .response, .actions, summary, .file, .filters, .filters label, .taskMeta, #connection,
 .headerTelemetry, .composerBar, .attachActions, .submitActions { display: flex; align-items: center }
 
@@ -49,7 +49,7 @@ aside {
 .brand > svg { width: 29px; height: 29px; color: var(--mint); margin-right: 10px }
 .brand span { color: var(--mint) }
 
-.action, .outline, #guideLink, #catalogLink, #finopsLink {
+.action, .outline, #companiesLink, #guideLink, #catalogLink, #finopsLink, #governanceLink {
   padding: 9px 15px;
   font-weight: 600;
   font-size: .92rem;
@@ -74,10 +74,12 @@ aside {
 
 #new { background: var(--mint); color: #0d2b23; font-weight: 650; justify-content: flex-start }
 #new:hover { background: #b0f0d5 }
-#guideLink { justify-content: flex-start; margin: 8px 0 3px; color: #dff7ec; background: #16302e; border: 1px solid #28524d }
+#companiesLink { justify-content: flex-start; margin: 8px 0 3px; color: #ebfff7; background: linear-gradient(135deg, #163b35, #122d2c); border: 1px solid #336d63 }
+#guideLink { justify-content: flex-start; margin: 3px 0; color: #dff7ec; background: #16302e; border: 1px solid #28524d }
 #catalogLink { justify-content: flex-start; margin: 3px 0; color: #cfe0da }
-#finopsLink { justify-content: flex-start; margin: 0 0 20px; color: #cfe0da }
-#guideLink:hover, #guideLink[aria-current], #catalogLink:hover, #catalogLink[aria-current], #finopsLink:hover, #finopsLink[aria-current], .recent:hover, .recent[aria-current] { background: #1e3735; color: #fff; border-color: #3d756c }
+#finopsLink { justify-content: flex-start; margin: 3px 0; color: #cfe0da }
+#governanceLink { justify-content: flex-start; margin: 3px 0 18px; color: #cfe0da }
+#companiesLink:hover, #companiesLink[aria-current], #guideLink:hover, #guideLink[aria-current], #catalogLink:hover, #catalogLink[aria-current], #finopsLink:hover, #finopsLink[aria-current], #governanceLink:hover, #governanceLink[aria-current], .recent:hover, .recent[aria-current] { background: #1e3735; color: #fff; border-color: #468a7e }
 .eyebrow { color: #9ab5ae; font-size: .7rem; text-transform: uppercase; letter-spacing: .12em; padding: 0 12px 10px; font-weight: 650 }
 #tasks { overflow: auto; min-height: 0; flex: 1; margin: 0 -4px; padding: 3px 4px; scrollbar-width: thin }
 #tasks p { padding: 9px 12px; color: #aec3bc; font-size: .87rem }
@@ -463,7 +465,7 @@ details[open] > summary::after { transform: rotate(225deg); margin-bottom: -3px 
 .guideHeroCalloutText span { font-size: .83rem; color: var(--dim) }
 #openGuideCalloutLink svg { width: 14px; height: 14px }
 
-.shell:has(#guide:not([hidden])) { max-width: 1120px }
+.shell:has(#guide:not([hidden])), .shell:has(#companies:not([hidden])), .shell:has(#governance:not([hidden])) { max-width: 1140px }
 .guideHeroHeader { margin-bottom: 16px }
 .guideLead { color: var(--dim); margin-top: 10px; font-size: .95rem; line-height: 1.58; max-width: 980px }
 .guideLead code { background: #e7f0ec; padding: 2px 6px; border-radius: 5px; font-size: .86em; color: #0d4b3c }
@@ -744,8 +746,318 @@ details[open] > summary::after { transform: rotate(225deg); margin-bottom: -3px 
   padding-top: 6px;
   flex-wrap: wrap;
 }
+.heroCalloutActions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: none }
+
+/* ==========================================================================
+   Gemelos Organizacionales y Estudios Digitales Vivos (#empresas · ADR-034)
+   ========================================================================== */
+#companies { display: flex; flex-direction: column; gap: 16px }
+.companiesHeroTop { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap }
+.companyClonerDrawer { padding: 14px 18px }
+.companyClonerForm { margin-top: 12px; display: flex; flex-direction: column; gap: 10px }
+.companyClonerGrid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 12px }
+.companyClonerForm label span { display: block; font-size: .8rem; font-weight: 620; color: var(--dim); margin-bottom: 4px }
+.companyClonerForm input[type="text"],
+.companyClonerForm select,
+.companyClonerForm textarea {
+  width: 100%; background: #fff; border: 1px solid #c6d6cf; border-radius: 9px;
+  padding: 8px 11px; font-size: .88rem;
+}
+.companyClonerForm textarea { min-height: 58px }
+.companyClonerActions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap }
+
+.companyCardsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 12px;
+}
+.companyCard {
+  background: #fff;
+  border: 1.5px solid #cde0d8;
+  border-radius: 15px;
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+  text-align: left;
+}
+.companyCard:hover { border-color: #4aa389 }
+.companyCard.active {
+  border-color: var(--green);
+  background: linear-gradient(180deg, #f3fbf7 0%, #ffffff 60%);
+  box-shadow: 0 0 0 3px #0a70591c, var(--shadow);
+}
+.companyCardTop { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap }
+.companyCard h3 { font-size: 1rem; line-height: 1.32; color: var(--ink) }
+.companyCard p { font-size: .82rem; color: var(--dim); line-height: 1.48 }
+.companyCardStats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 4px }
+
+.companyMissionPanel { display: flex; flex-direction: column; gap: 12px }
+.companyMissionHeader { align-items: flex-start; gap: 12px; flex-wrap: wrap }
+.companyRunsToolbar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap }
+.companyRunsToolbar select {
+  background: #f6faf8; border: 1px solid #c6d6cf; border-radius: 8px;
+  padding: 5px 9px; font-size: .81rem; max-width: 250px;
+}
+.companyPresetChips { display: flex; flex-wrap: wrap; gap: 7px }
+.companyPresetBtn {
+  background: #eff7f3; border: 1px solid #c8dfd4; color: #0b5845;
+  border-radius: 999px; padding: 5px 11px; font-size: .78rem; font-weight: 600;
+}
+.companyPresetBtn:hover { background: #dff1e9; border-color: #8cc5b0 }
+
+.companyRunForm { display: flex; flex-direction: column; gap: 10px }
+.companyRunForm textarea {
+  background: #fbfdfc; border: 1.5px solid #c5d7cf; border-radius: 12px;
+  padding: 10px 12px; min-height: 76px; font-size: .94rem;
+}
+.companyRunForm textarea:focus { border-color: var(--green) }
+.companyRunControls { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap }
+.companyScaleBox { display: flex; flex-direction: column; gap: 4px; flex: 1 1 280px }
+.companyScaleBox span { font-size: .77rem; font-weight: 630; color: var(--dim) }
+.companyScaleBox select {
+  background: #fff; border: 1px solid #c4d5ce; border-radius: 9px;
+  padding: 7px 10px; font-size: .85rem;
+}
+.companyCeoToggle {
+  background: #fff9eb; border: 1px solid #ebd197; color: #6e450b;
+  padding: 7px 11px; border-radius: 9px; font-size: .82rem;
+}
+
+.ceoChairCard {
+  background: linear-gradient(180deg, #fffaf0 0%, #ffffff 100%);
+  border: 1.5px solid #e6be6a;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.ceoOptionsList { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px }
+.ceoOptionCard {
+  background: #fff; border: 1.5px solid #e4d5b7; border-radius: 11px;
+  padding: 11px 12px; display: flex; flex-direction: column; gap: 5px; cursor: pointer;
+}
+.ceoOptionCard.selected { border-color: #0a7059; background: #f2fbf7; box-shadow: 0 0 0 2px #0a705922 }
+.ceoOptionCard strong { font-size: .88rem }
+.ceoOptionCard p { font-size: .79rem; color: var(--dim) }
+.ceoActionsBar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.ceoActionsBar input {
+  flex: 1 1 260px; background: #fff; border: 1px solid #cbbda2; border-radius: 8px;
+  padding: 7px 10px; font-size: .85rem;
+}
+
+.promoteHubCard {
+  background: linear-gradient(135deg, #eefaf4 0%, #f5f9ff 100%);
+  border: 1.5px solid #7fc7ad;
+  display: flex; flex-direction: column; gap: 11px;
+}
+.promoteHubControls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.promoteHubControls select,
+.promoteHubControls input {
+  background: #fff; border: 1px solid #bcd6cb; border-radius: 8px;
+  padding: 6px 10px; font-size: .83rem;
+}
+.promoteHubControls input { flex: 1 1 220px }
+
+.companyCampusPanel { display: flex; flex-direction: column; gap: 12px }
+.companyCampusHeader { flex-wrap: wrap; gap: 10px }
+.companyCampusBadges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+
+.campus2dStage {
+  background: #0b1b1c;
+  border-radius: 14px;
+  border: 1px solid #1e3d38;
+  padding: 10px;
+  overflow-x: auto;
+}
+.campus2dStage svg {
+  width: 100%;
+  min-width: 740px;
+  height: auto;
+  display: block;
+  fill: none;
+  stroke: none;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+.campus2dStage svg text,
+.campus2dStage svg tspan {
+  stroke: none;
+}
+.campus2dDeptNode { cursor: pointer }
+.campus2dDeptNode:hover .deptBoxBg { stroke: #a8ffe0; stroke-width: 2.6 }
+
+.campus3dWrap {
+  background: #0a1718;
+  border-radius: 14px;
+  border: 1px solid #1e3d38;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.campus3dToolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap }
+.campus3dToolbar .meta { color: #a7c7be; font-size: .78rem }
+#campus3dCanvas {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 940 / 430;
+  border-radius: 10px;
+  background: radial-gradient(circle at 50% 35%, #153130 0%, #091415 80%);
+  cursor: grab;
+  display: block;
+}
+#campus3dCanvas:active { cursor: grabbing }
+
+.companyLiveFeed {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 128px;
+  overflow: auto;
+  background: #f5f9f7;
+  border: 1px solid #dce8e3;
+  border-radius: 10px;
+  padding: 8px 11px;
+  font-size: .79rem;
+}
+.liveFeedRow { display: flex; align-items: baseline; gap: 8px }
+.liveFeedVer {
+  font: 700 .72rem ui-monospace, Consolas, monospace;
+  color: #085d48; background: #dff2ea; padding: 1px 6px; border-radius: 5px; flex: none;
+}
+
+.companyBottomGrid {
+  display: grid;
+  grid-template-columns: 1.08fr 0.92fr;
+  gap: 14px;
+  align-items: start;
+}
+.deptInspectorCard, .usdTimelineCard { display: flex; flex-direction: column; gap: 12px }
+.deptInspectorTop { align-items: flex-start; gap: 8px }
+.deptInspectorBadges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px }
+.deptSubSection { border-top: 1px solid #e4eee9; padding-top: 10px; display: flex; flex-direction: column; gap: 8px }
+.deptSubSection h4 { margin: 0; font-size: .86rem; color: #19453b; font-weight: 650 }
+
+.deptRolesList { display: flex; flex-direction: column; gap: 6px }
+.deptRoleItem {
+  background: #f7fbf9; border: 1px solid #ddebe4; border-radius: 9px;
+  padding: 7px 10px; font-size: .81rem;
+}
+.deptRoleItem strong { display: block; color: var(--ink); font-size: .83rem }
+.deptRoleItem span { color: var(--dim) }
+
+.deptCritiqueBox {
+  background: #fff7e8; border: 1px solid #edd09a; border-radius: 10px;
+  padding: 9px 11px; font-size: .8rem; color: #69410a;
+}
+.deptCritiqueBox ul { padding-left: 18px; margin-top: 4px }
+
+.deptPlaybookBox {
+  background: #f4f8f6; border: 1px solid #dce8e2; border-radius: 10px;
+  padding: 9px 11px; font-size: .8rem; display: flex; flex-direction: column; gap: 5px;
+}
+.deptPlaybookLaw { color: #143b32; line-height: 1.45 }
+
+.deptBookshelfList { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow: auto }
+.bookshelfItem {
+  background: #fff; border: 1px solid #d7e5df; border-radius: 9px;
+  padding: 7px 10px; font-size: .79rem; display: flex; flex-direction: column; gap: 2px;
+}
+.bookshelfItemTop { display: flex; align-items: center; justify-content: space-between; gap: 6px }
+.bookshelfItem strong { color: #10322b; font-size: .82rem }
+.bookshelfMeta { color: var(--dim); font-size: .74rem }
+
+.deptHarvestBar { display: flex; gap: 6px; flex-wrap: wrap }
+.deptHarvestBar input {
+  flex: 1 1 180px; background: #fff; border: 1px solid #c6d6cf; border-radius: 8px;
+  padding: 6px 9px; font-size: .8rem;
+}
+.deptUploadBar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+
+.usdScrubberBox {
+  display: flex; align-items: center; gap: 10px;
+  background: #f4f9f6; border: 1px solid #dbe8e2; border-radius: 10px; padding: 8px 11px;
+}
+#usdVersionRange { flex: 1; accent-color: var(--green) }
+.usdTimelineList { display: flex; flex-direction: column; gap: 7px; max-height: 280px; overflow: auto }
+.usdTimelineItem {
+  background: #fff; border: 1px solid #dce8e2; border-radius: 9px;
+  padding: 8px 10px; font-size: .8rem; display: flex; flex-direction: column; gap: 4px;
+}
+.usdTimelineItem.highlighted { border-color: var(--green); background: #f1faf6 }
+.usdTimelineTop { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap }
+
+.companyDeliverablesList { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow: auto }
+.companyDeliverableLink {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  background: #f7fbf9; border: 1px solid #d7e6df; border-radius: 8px;
+  padding: 6px 10px; font-size: .8rem; font-weight: 560; color: #0b5744;
+}
+.companyDeliverableLink:hover { background: #e8f5ef; border-color: #96cbb8 }
+.companyDeliverableLink.primaryDeliverable {
+  background: #e6f7ef; border: 1.5px solid #0a7059; color: #064435;
+  padding: 9px 12px; font-weight: 700; box-shadow: 0 2px 8px #0a705914;
+}
+.companyDeliverableLink.primaryDeliverable:hover { background: #d6f2e5 }
+
+.primaryProductCard {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  background: linear-gradient(135deg, #ecf9f3 0%, #f7fcf9 100%);
+  border: 1.5px solid #0a7059; border-radius: 12px; padding: 14px 16px; margin-bottom: 10px;
+  box-shadow: 0 4px 14px #0a705912;
+}
+.primaryProductInfo { display: flex; flex-direction: column; gap: 3px; min-width: 220px; flex: 1 }
+.primaryProductKicker {
+  font-size: .74rem; font-weight: 750; text-transform: uppercase; letter-spacing: .05em; color: #0a7059;
+}
+.primaryProductTitle { font-size: 1.02rem; color: #0b2622 }
+.primaryProductActions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.auxFilesDetails {
+  border: 1px solid var(--line); border-radius: 10px; background: #fafcfb; padding: 8px 12px; margin-top: 4px;
+}
+.auxFilesDetails > summary { font-size: .84rem; font-weight: 600; color: var(--dim); padding: 4px 0 }
+.auxFilesBody { margin-top: 8px }
+.companyOpenWorkspaceBtn { justify-content: center; margin-top: 4px }
+.deptManagerCard {
+  display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; margin-bottom: 8px;
+  border-radius: 10px; background: linear-gradient(135deg, #e8f7f2 0%, #f4fbf8 100%);
+  border: 1.5px solid #8ad4bc; font-size: .85rem;
+}
+.deptManagerCard strong { color: #094637 }
+.deptManagerCard span { color: #2b5a50; font-size: .8rem }
+.deptToolboxChips { display: flex; flex-wrap: wrap; gap: 6px }
+.deptDailiesBox {
+  background: #f3f8fb; border: 1px solid #c3d9e8; border-radius: 10px; padding: 10px 12px; font-size: .82rem;
+}
+.deptDailiesBox ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px }
+.seriesEpisodeCard {
+  margin-top: 10px; padding: 12px 14px; border-radius: 12px; border: 1.5px solid #8abbe0;
+  background: #f0f7fc; display: grid; gap: 6px;
+}
+.seriesEpisodeControls { display: flex; gap: 8px; flex-wrap: wrap }
+.seriesEpisodeControls input { flex: 1 1 220px; padding: 7px 10px; border-radius: 8px; border: 1px solid #bdd3e4 }
+
+/* Vista Gobierno (#gobierno · Virtual Keys, Merkle SHA-256, SLOs, GEPA, MCP+ACP) */
+.govKeyForm {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr .75fr .95fr .85fr 1.15fr auto;
+  gap: 9px;
+  align-items: end;
+  margin-top: 12px;
+}
+.govKeyForm label { display: flex; flex-direction: column; gap: 4px; font-size: .79rem; color: var(--dim); font-weight: 600 }
+.govKeyForm input, .govKeyForm select {
+  border: 1px solid #cbd7d0; border-radius: 8px; padding: 7px 9px; background: #fff; font-size: .85rem; color: var(--ink); font-weight: 500;
+}
+.govIssuedBanner { display: flex; flex-direction: column; gap: 7px; margin-top: 12px }
+.govIssuedRow { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap }
+.govIssuedRow code { font: 700 .83rem ui-monospace, Consolas, monospace; background: #fff; padding: 5px 9px; border-radius: 7px; border: 1px solid #b5dccb }
+.govDualGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px }
+.govActionRow { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap }
+.govActionRow select { flex: 1 1 220px; padding: 7px 10px; font-size: .84rem }
+.govKeyActions { display: flex; gap: 6px; justify-content: flex-end }
 
 @media (max-width: 900px) {
+  .govKeyForm, .govDualGrid { grid-template-columns: 1fr }
   .finopsControlsGrid { grid-template-columns: 1fr }
   aside { position: fixed; inset: 0 auto 0 0; z-index: 5; width: min(300px,88vw); display: none }
   aside.open { display: flex }
@@ -757,7 +1069,7 @@ details[open] > summary::after { transform: rotate(225deg); margin-bottom: -3px 
   .pipelineStepper { grid-template-columns: repeat(3, minmax(0, 1fr)) }
   .guideFilterBar { grid-template-columns: 1fr 1fr }
   .guideSearchBox { grid-column: 1 / -1 }
-  .guideTaskGrid { grid-template-columns: 1fr }
+  .guideTaskGrid, .companyBottomGrid, .companyClonerGrid { grid-template-columns: 1fr }
 }
 @media (max-width: 640px) {
   .trail, #cloudBadge { display: none !important }

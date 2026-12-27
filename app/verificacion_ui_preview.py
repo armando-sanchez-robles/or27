@@ -4,6 +4,8 @@ Incluye filtro anti-SSRF estricto confinado al túnel local `http://127.0.0.1:87
 inspección HTTP/DOM/WebGL y gancho opcional para navegador real Playwright / dictamen visual multimodal.
 """
 from html.parser import HTMLParser
+import hashlib
+from pathlib import Path
 import re
 import urllib.error
 import urllib.parse
@@ -106,15 +108,157 @@ def inspeccionar_html_dom_y_webgl(html: str, *, exigir_webgl_3d: bool = False) -
     }
 
 
+def _hex_a_rgb(color_hex: str) -> tuple[int, int, int] | None:
+    limpio = (color_hex or "").strip().lstrip("#")
+    if len(limpio) == 3 and all(c in "0123456789abcdefABCDEF" for c in limpio):
+        limpio = "".join(c * 2 for c in limpio)
+    if len(limpio) != 6 or not all(c in "0123456789abcdefABCDEF" for c in limpio):
+        return None
+    return int(limpio[0:2], 16), int(limpio[2:4], 16), int(limpio[4:6], 16)
+
+
+def ratio_contraste_wcag(hex1: str, hex2: str) -> float | None:
+    """Calcula el ratio de contraste WCAG 2.1 ((L1 + 0.05) / (L2 + 0.05)) entre dos colores hexadecimales."""
+    rgb1, rgb2 = _hex_a_rgb(hex1), _hex_a_rgb(hex2)
+    if rgb1 is None or rgb2 is None:
+        return None
+
+    def _lum(rgb: tuple[int, int, int]) -> float:
+        canales = []
+        for c in rgb:
+            v = c / 255.0
+            canales.append(v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4)
+        return 0.2126 * canales[0] + 0.7152 * canales[1] + 0.0722 * canales[2]
+
+    l1, l2 = _lum(rgb1), _lum(rgb2)
+    mayor, menor = (l1, l2) if l1 >= l2 else (l2, l1)
+    return round((mayor + 0.05) / (menor + 0.05), 2)
+
+
+def auditar_contraste_y_svg_legible(html: str, css_extra: str = "") -> dict:
+    """Detecta herencia global peligrosa de `stroke` en SVG `<text>` y pares texto/fondo con contraste ilegible."""
+    fuente = f"{html or ''}\n{css_extra or ''}"
+    errores_contraste: list[str] = []
+    advertencias: list[str] = []
+
+    # 1) Regla CSS global `svg { ... stroke: currentColor ... }` cuando hay <svg> con <text> sin reset stroke: none
+    tiene_svg_text = bool(re.search(r"<svg\b[\s\S]*?<text\b", html or "", re.I))
+    regla_svg_global_stroke = bool(re.search(r"(?:^|[}\s>])svg\s*\{[^}]*\bstroke\s*:\s*(?!none\b)[^;}]+", fuente, re.I))
+    if tiene_svg_text and regla_svg_global_stroke:
+        tiene_reset_text = bool(
+            re.search(r"svg\s+text[^{]*\{[^}]*\bstroke\s*:\s*none", fuente, re.I)
+            or re.search(r"<svg\b[^>]*\bstroke\s*=\s*['\"]none['\"]", html or "", re.I)
+            or re.search(r"<text\b[^>]*\bstroke\s*=\s*['\"]none['\"]", html or "", re.I)
+        )
+        if not tiene_reset_text:
+            errores_contraste.append(
+                "Regla CSS global `svg { stroke: ... }` hereda trazo sobre `<text>` SVG sin `stroke: none`, degradando legibilidad."
+            )
+
+    # 2) Contraste directo en bloques style inline con color y background(-color) hexadecimales
+    for m in re.finditer(r"style\s*=\s*['\"]([^'\"]+)['\"]", html or "", re.I):
+        bloque = m.group(1)
+        m_fg = re.search(r"(?:^|;)\s*color\s*:\s*(#[0-9a-fA-F]{3,6})\b", bloque, re.I)
+        m_bg = re.search(r"background(?:-color)?\s*:\s*(#[0-9a-fA-F]{3,6})\b", bloque, re.I)
+        if m_fg and m_bg:
+            ratio = ratio_contraste_wcag(m_fg.group(1), m_bg.group(1))
+            if ratio is not None and ratio < 2.5:
+                errores_contraste.append(
+                    f"Contraste WCAG insuficiente ({ratio}:1 < 2.5:1) entre color {m_fg.group(1)} y fondo {m_bg.group(1)}."
+                )
+            elif ratio is not None and ratio < 4.5:
+                advertencias.append(f"Contraste moderado ({ratio}:1 < 4.5:1) entre {m_fg.group(1)} y {m_bg.group(1)}.")
+
+    return {
+        "aprobado": len(errores_contraste) == 0,
+        "tiene_svg_con_texto": tiene_svg_text,
+        "errores_contraste": errores_contraste,
+        "advertencias_contraste": advertencias,
+    }
+
+
+def ejecutar_navegador_headless_g2_ui(
+    url_segura: str,
+    *,
+    exigir_webgl_3d: bool = False,
+    allow_ephemeral_loopback_port: bool = False,
+    timeout_ms: int = 12000,
+) -> dict:
+    """Abre `/preview/{id}/` en Chromium headless (Playwright) con bloqueo anti-SSRF en cada subpetición de red."""
+    validar_url_preview_segura(url_segura, allow_ephemeral_loopback_port=allow_ephemeral_loopback_port)
+    from playwright.sync_api import sync_playwright
+
+    console_errors: list[str] = []
+    ssrf_bloqueadas: list[str] = []
+    status_http = 0
+    html_render = ""
+    png_bytes = b""
+    webgl_ok = True
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            context = browser.new_context(viewport={"width": 1280, "height": 760}, device_scale_factor=1)
+            page = context.new_page()
+
+            def _interceptar_ruta(route):
+                req_url = route.request.url
+                if req_url.startswith(("data:", "blob:")):
+                    route.continue_()
+                    return
+                try:
+                    validar_url_preview_segura(
+                        req_url, allow_ephemeral_loopback_port=allow_ephemeral_loopback_port
+                    )
+                    route.continue_()
+                except ErrorSeguridadPreviewUI:
+                    ssrf_bloqueadas.append(req_url[:180])
+                    route.abort("blockedbyclient")
+
+            page.route("**/*", _interceptar_ruta)
+            page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+            page.on("pageerror", lambda err: console_errors.append(f"UncaughtPageError: {err}"))
+
+            resp = page.goto(url_segura, wait_until="domcontentloaded", timeout=timeout_ms)
+            status_http = int(resp.status) if resp is not None else 200
+            page.wait_for_timeout(250)
+            html_render = page.content()
+            if exigir_webgl_3d:
+                webgl_ok = bool(
+                    page.evaluate(
+                        """() => {
+                            if (window.__OR27_3D_READY__ === true) return true;
+                            const cv = document.querySelector('canvas');
+                            return Boolean(cv && cv.width > 0 && cv.height > 0);
+                        }"""
+                    )
+                )
+            png_bytes = page.screenshot(type="png", full_page=False)
+        finally:
+            browser.close()
+
+    return {
+        "motor": "playwright-chromium-headless",
+        "status_http": status_http,
+        "html": html_render,
+        "console_errors": console_errors,
+        "ssrf_subrequests_bloqueadas": ssrf_bloqueadas,
+        "webgl_vivo": webgl_ok,
+        "screenshot_png": png_bytes,
+    }
+
+
 def verificar_preview_ui(
     url_preview: str,
     *,
     exigir_webgl_3d: bool = False,
     allow_ephemeral_loopback_port: bool = False,
+    usar_navegador_headless: bool = False,
+    guardar_captura_en: str | Path | None = None,
     browser_runner=None,
     vision_judge=None,
 ) -> dict:
-    """Ejecuta la compuerta G2-UI contra el túnel `/preview/{id}/` garantizando anti-SSRF, 0 HTTP 5xx y 0 console.error."""
+    """Ejecuta la compuerta G2-UI contra el túnel `/preview/{id}/` garantizando anti-SSRF, contraste, 0 HTTP 5xx y 0 console.error."""
     url_segura = validar_url_preview_segura(url_preview, allow_ephemeral_loopback_port=allow_ephemeral_loopback_port)
     errores: list[str] = []
     console_errors: list[str] = []
@@ -122,14 +266,29 @@ def verificar_preview_ui(
     html_cuerpo = ""
     screenshot_bytes = b""
     motor = "or27-dom-http-inspector"
+    degradado_a_http = False
 
-    if browser_runner is not None:
-        res_b = browser_runner(url_segura, exigir_webgl_3d=exigir_webgl_3d)
+    runner_efectivo = browser_runner
+    if runner_efectivo is None and usar_navegador_headless:
+        try:
+            res_auto = ejecutar_navegador_headless_g2_ui(
+                url_segura,
+                exigir_webgl_3d=exigir_webgl_3d,
+                allow_ephemeral_loopback_port=allow_ephemeral_loopback_port,
+            )
+            runner_efectivo = lambda _u, exigir_webgl_3d=False: res_auto
+        except Exception:
+            degradado_a_http = True
+
+    if runner_efectivo is not None:
+        res_b = runner_efectivo(url_segura, exigir_webgl_3d=exigir_webgl_3d)
         motor = str(res_b.get("motor") or "playwright-headless")
         status_http = int(res_b.get("status_http") or 200)
         html_cuerpo = str(res_b.get("html") or "")
         console_errors = [str(e) for e in (res_b.get("console_errors") or ())]
         screenshot_bytes = bytes(res_b.get("screenshot_png") or b"")
+        if exigir_webgl_3d and res_b.get("webgl_vivo") is False:
+            errores.append("El lienzo <canvas> 3D en navegador headless reportó dimensiones 0x0 o contexto inactivo.")
     else:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         req = urllib.request.Request(url_segura, method="GET", headers={"Accept": "text/html,application/json"})
@@ -161,6 +320,20 @@ def verificar_preview_ui(
     dom_info = inspeccionar_html_dom_y_webgl(html_cuerpo, exigir_webgl_3d=exigir_webgl_3d)
     errores.extend(dom_info["errores_dom"])
 
+    contraste_info = auditar_contraste_y_svg_legible(html_cuerpo)
+    errores.extend(contraste_info["errores_contraste"])
+
+    captura_meta = None
+    if screenshot_bytes and guardar_captura_en is not None and screenshot_bytes[:8] == b"\x89PNG\r\n\x1a\n":
+        destino_png = Path(guardar_captura_en)
+        destino_png.parent.mkdir(parents=True, exist_ok=True)
+        destino_png.write_bytes(screenshot_bytes)
+        captura_meta = {
+            "ruta": str(destino_png),
+            "bytes": len(screenshot_bytes),
+            "sha256": hashlib.sha256(screenshot_bytes).hexdigest(),
+        }
+
     dictamen_visual = None
     if vision_judge is not None and screenshot_bytes and not errores:
         dictamen_visual = vision_judge(screenshot_bytes)
@@ -170,10 +343,13 @@ def verificar_preview_ui(
     return {
         "aprobado": len(errores) == 0,
         "motor": motor,
+        "degradado_a_http": degradado_a_http,
         "url": url_segura,
         "status_http": status_http,
         "console_errors": console_errors,
         "dom": dom_info,
+        "contraste": contraste_info,
+        "captura_png": captura_meta,
         "dictamen_visual": dictamen_visual,
         "errores": errores,
     }

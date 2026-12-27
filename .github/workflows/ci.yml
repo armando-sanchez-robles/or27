@@ -11,8 +11,12 @@ permissions:
 
 jobs:
   verify-windows-and-linux:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - name: Checkout código
         uses: actions/checkout@v4
@@ -27,14 +31,24 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Instalar FFmpeg e insumos de verificación offline
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg sqlite3
-          python -m pip install --upgrade pip
-          python -m pip install fastapi uvicorn pydantic httpx python-multipart pillow openpyxl numpy ruff sqlite-vec pypdf reportlab python-docx python-pptx google-auth
+      - name: Instalar FFmpeg y SQLite (Ubuntu)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg sqlite3
 
-      - name: Validar sintaxis UI (ui.js)
-        run: node --check app/ui.js
+      - name: Instalar FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
+
+      - name: Instalar dependencias de verificación offline
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install fastapi uvicorn pydantic httpx python-multipart pillow openpyxl numpy ruff sqlite-vec pypdf reportlab python-docx python-pptx pymupdf trimesh google-auth google-genai
+
+      - name: Validar sintaxis UI (ui.js, empresas_ui.js, guia_datos.js)
+        run: |
+          node --check app/ui.js
+          node --check app/empresas_ui.js
+          node --check app/guia_datos.js
 
       - name: Ejecutar Eval Gate automático LLMOps (prompts, precios FOCUS y golden fixtures)
         run: python -X utf8 -B -m evaluacion.eval_gate
@@ -43,4 +57,6 @@ jobs:
         run: python -X utf8 -B -m evaluacion.confiabilidad_mast
 
       - name: Ejecutar batería completa de suites offline de OR27
+        env:
+          OR27_TEST_WORKERS: "4"
         run: python -X utf8 -B -m app.ejecutar_pruebas
