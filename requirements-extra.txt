@@ -10,3 +10,4 @@ e2b>=2.0,<3
 e2b-desktop>=2.0,<3
 modal>=1.0,<2
 RestrictedPython>=8.0,<9
+wasmtime>=25.0,<40

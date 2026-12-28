@@ -1,6 +1,6 @@
 [project]
 name = "or27"
-version = "7.0.0"
+version = "7.1.0"
 description = "Plataforma autónoma de ejecución general multi-familia con verificación determinista G0-G1-G2 y ejecución aislada Zero-Trust en Google Cloud."
 requires-python = ">=3.13"
 
@@ -20,6 +20,7 @@ sandboxes = [
     "modal>=1.0,<2",
     "playwright>=1.48,<2",
     "RestrictedPython>=8.0,<9",
+    "wasmtime>=25.0,<40",
 ]
 
 [tool.or27]

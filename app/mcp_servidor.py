@@ -148,7 +148,7 @@ def _cargar_guia_maestra_local() -> dict:
                 "tareas": tareas_cat,
             }
         )
-    return {"version": "OR27 v6.0", "total_categorias": len(categorias), "categorias": categorias}
+    return {"version": _or27_pkg.VERSION_DISPLAY, "total_categorias": len(categorias), "categorias": categorias}
 
 
 def _validar_url_api_local_o_autorizada(base_url: str) -> str:
@@ -808,8 +808,8 @@ HERRAMIENTAS_MCP_OR27: list[dict[str, Any]] = [
     {
         "name": "or27_capabilities_and_health",
         "description": (
-            "Descubre las capacidades activas de OR27 v6.0: las 10 familias de modelos frontera, los 8 carriles aislados "
-            "(Cloud Run, Vertex, Modal GPU <3s, E2B Firecracker <150ms, Kaggle 2xT4/TPU v5e-8, Colab), los 17 conectores "
+            f"Descubre las capacidades activas de {_or27_pkg.VERSION_DISPLAY} ({_or27_pkg.__version__}): las 10 familias de modelos frontera, los 8 carriles aislados "
+            "(Cloud Run, Axion Arm64, Vertex, Modal GPU <3s, E2B Firecracker <150ms, Kaggle 2xT4/TPU v5e-8, Colab), los 17 conectores "
             "Zero-Trust, SLOs OpenTelemetry y resumen FinOps FOCUS 1.1."
         ),
         "inputSchema": {"type": "object", "properties": {}},
@@ -1020,7 +1020,7 @@ HERRAMIENTAS_MCP_OR27: list[dict[str, Any]] = [
 RECURSOS_MCP_OR27: list[dict[str, str]] = [
     {
         "uri": "or27://sistema/capacidades",
-        "name": "Capacidades vivas y salud de OR27 v6.0",
+        "name": f"Capacidades vivas y salud de {_or27_pkg.VERSION_DISPLAY}",
         "description": "Estado en tiempo real de las 10 familias frontera, 8 carriles aislados, 17 conectores y SLOs.",
         "mimeType": "application/json",
     },
@@ -1571,7 +1571,7 @@ def manejar_mensaje_acp_or27(
             "id": msg_id,
             "result": {
                 "protocolVersion": ver_req if isinstance(ver_req, (int, str)) else 1,
-                "agentInfo": {"name": NOMBRE_SERVIDOR_MCP, "version": "6.1.0"},
+                "agentInfo": {"name": NOMBRE_SERVIDOR_MCP, "version": VERSION_SERVIDOR_MCP},
                 "agentCapabilities": {
                     "loadSession": True,
                     "promptCapabilities": {"embeddedContext": True, "image": True, "audio": True},

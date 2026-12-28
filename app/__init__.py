@@ -1,9 +1,9 @@
 """Paquete principal de OR27 — Fuente única de verdad de versión y carriles canónicos (ADR-047 · U-7.5)."""
 from __future__ import annotations
 
-__version__ = "7.0.0"
+__version__ = "7.1.0"
 VERSION_SERVIDOR = __version__
-VERSION_DISPLAY = "OR27 v7.0"
+VERSION_DISPLAY = "OR27 v7.1"
 
 CARRILES_CANONICOS: tuple[str, ...] = (
     "auto",

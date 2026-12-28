@@ -11,6 +11,7 @@ import re
 import secrets
 import socket
 import threading
+import time
 from typing import Literal
 import unicodedata
 import urllib.parse
@@ -525,20 +526,26 @@ async def local(request: Request, call_next):
             or bool(hdr_ar_hmac)
             or (env_ar_hmac and seguridad_azure.verificar_token_anti_recursion_hmac(env_ar_hmac))
         ):
-            return JSONResponse(
-                {"detail": "Bloqueo anti-recursión HMAC Zero-Trust de OR27: los subagentes internos no pueden ejecutar mutaciones en /api/*."},
-                status_code=403,
+            msg_ar = "Bloqueo anti-recursión HMAC Zero-Trust de OR27: los subagentes internos no pueden ejecutar mutaciones en /api/*."
+            cuerpo_ar = (
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": msg_ar}, "detail": msg_ar}
+                if ruta_req in ("/api/mcp", "/api/acp")
+                else {"detail": msg_ar}
             )
+            return JSONResponse(cuerpo_ar, status_code=403)
         if (
             proveedores.subagentes_en_vuelo() > 0
             and request.state.virtual_key is None
             and not request.state.admin_token_ok
             and not (_es_contexto_navegador(request) and _token_valido(request.headers.get(CSRF_HEADER)))
         ):
-            return JSONResponse(
-                {"detail": "Bloqueo anti-recursión Zero-Trust de OR27: mutación loopback sin sesión ni credencial externa rechazada mientras hay un subagente CLI en ejecución."},
-                status_code=403,
+            msg_ar2 = "Bloqueo anti-recursión Zero-Trust de OR27: mutación loopback sin sesión ni credencial externa rechazada mientras hay un subagente CLI en ejecución."
+            cuerpo_ar2 = (
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": msg_ar2}, "detail": msg_ar2}
+                if ruta_req in ("/api/mcp", "/api/acp")
+                else {"detail": msg_ar2}
             )
+            return JSONResponse(cuerpo_ar2, status_code=403)
     if es_stream and "token" in request.query_params:
         return JSONResponse(
             {"detail": "El parámetro ?token= en URL está deshabilitado por seguridad; usa cookie HttpOnly o cabecera X-OR27-Token."},

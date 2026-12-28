@@ -693,8 +693,12 @@ class Arnes(unittest.TestCase):
             "resumen": ("Análisis estático de calendario.py, persistencia.py y politicas.py: normalizar usa replace "
                         "y debe convertir a UTC conservando el instante; los intervalos contiguos usan <= y se_solapan."),
             "componentes": ["calendario.py"],
-            "hallazgos": [{"archivo": "reservas/calendario.py", "problema": "Normalización", "impacto": "Instante",
-                           "evidencia": "replace", "prioridad": "alta"}],
+            "hallazgos": [
+                {"archivo": "reservas/calendario.py", "problema": "Normalización usa replace en vez de convertir a UTC conservando el instante",
+                 "impacto": "Instante desplazado", "evidencia": "dt.replace(tzinfo=...)", "prioridad": "alta"},
+                {"archivo": "reservas/calendario.py", "problema": "Intervalos contiguos usan <= en se_solapan",
+                 "impacto": "Falso solapamiento en frontera semiabierta", "evidencia": "fin >= otro.inicio", "prioridad": "alta"},
+            ],
             "pruebas": ["24 horas y 2 horas en límite exacto; cancelación repetida idempotente; "
                         "JSON antiguo sin estado; casos pendientes de ejecutarse"],
             "limites": ["Evidencia estatica"],

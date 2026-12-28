@@ -1058,6 +1058,68 @@ class PruebasIteracion15Adversaria(unittest.TestCase):
         self.assertIn("exit 1", txt_det)
         shutil.rmtree(falso_od, ignore_errors=True)
 
+    def test_13_invariante_congelamiento_empresas_y_version_unica_v710(self) -> None:
+        """Garantía Bloque 6 (I15-6.1/6.2): versión única 7.1.0 sincronizada en código/MCP/ACP/UI/docs, archivo histórico de planes y 0 cambios en #empresas."""
+        import shutil
+        import tomllib
+        import app as or27_pkg
+        from app import mcp_servidor
+
+        self.assertEqual(or27_pkg.__version__, "7.1.0")
+        self.assertEqual(or27_pkg.VERSION_DISPLAY, "OR27 v7.1")
+
+        datos_toml = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertEqual(datos_toml["project"]["version"], or27_pkg.__version__)
+        self.assertIn("app.verificar_iteracion_15_adversaria", datos_toml["tool"]["or27"]["suites_offline"])
+
+        # Cero cadenas legadas "OR27 v6.0" o "6.1.0" en mcp_servidor.py
+        fuente_mcp = (ROOT / "app" / "mcp_servidor.py").read_text(encoding="utf-8")
+        self.assertNotIn('"OR27 v6.0"', fuente_mcp)
+        self.assertNotIn('"6.1.0"', fuente_mcp)
+        est_mcp = mcp_servidor.estado_servidor_mcp()
+        self.assertEqual(est_mcp["version"], or27_pkg.__version__)
+        init_acp = mcp_servidor.manejar_mensaje_acp_or27({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        self.assertEqual(init_acp["result"]["agentInfo"]["version"], or27_pkg.__version__)
+
+        # Coherencia en UI, README, MEMORIA y archivo histórico de planes
+        html_txt = (ROOT / "app" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("Google Cloud · v7.1", html_txt)
+        readme_txt = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("v7.1.0", readme_txt)
+        self.assertIn("ADR-048", readme_txt)
+        memoria_txt = (ROOT / "MEMORIA_DISENO_OR27.md").read_text(encoding="utf-8")
+        self.assertIn("ADR-048", memoria_txt)
+        self.assertIn("OR27 v7.1.0", memoria_txt)
+        self.assertTrue((ROOT / "PLAN_ITERACION_15.md").is_file())
+        self.assertTrue((ROOT / "docs" / "planes_historicos" / "PLAN_ITERACION_14.md").is_file())
+        self.assertFalse((ROOT / "PLAN_ITERACION_14.md").exists())
+
+        # Invariante absoluto del usuario: 0 modificaciones en archivos de #empresas durante toda la Iteración 15
+        git_bin = shutil.which("git")
+        if git_bin and (ROOT / ".git").exists():
+            proc_git = subprocess.run(
+                [git_bin, "diff", "71c7d49", "--name-only"],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                check=False,
+            )
+            if proc_git.returncode == 0:
+                archivos_tocados = [ln.strip().replace("\\", "/") for ln in proc_git.stdout.splitlines() if ln.strip()]
+                violaciones_emp = [
+                    f
+                    for f in archivos_tocados
+                    if f.startswith("app/empresas_") or f == "app/api/empresas.py"
+                ]
+                self.assertEqual(
+                    violaciones_emp,
+                    [],
+                    f"Invariante violado: se detectaron modificaciones prohibidas en #empresas: {violaciones_emp}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
