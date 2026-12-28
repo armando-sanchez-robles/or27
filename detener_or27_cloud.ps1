@@ -1,19 +1,41 @@
 ﻿param(
     [int]$MaxPreviewAgeSeconds = 3600,
-    [switch]$SkipPreviews
+    [switch]$SkipPreviews,
+    [switch]$PushSqliteGcs
 )
 
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
 
 $env:PYTHONUTF8 = "1"
+$errores = @()
 
 if (-not $SkipPreviews) {
-    Write-Host "Recolectando servicios Cloud Run Preview expirados (or27-prev-* > $MaxPreviewAgeSeconds s)..." -ForegroundColor Cyan
-    python -X utf8 -B -m app.gcp_provision gc-previews --max-edad-s $MaxPreviewAgeSeconds | Out-Host
+    Write-Host "Recolectando servicios Cloud Run Preview expirados + ramas Neon/claves Redis (or27-prev-* > $MaxPreviewAgeSeconds s)..." -ForegroundColor Cyan
+    python -X utf8 -B -m app.gcp_provision gc-previews --max-edad-s $MaxPreviewAgeSeconds
+    if ($LASTEXITCODE -ne 0) {
+        $errores += "gc-previews falló con código $LASTEXITCODE"
+    }
 }
 
-Write-Host "Apagando instancia Cloud SQL or27-pg-central (activationPolicy=NEVER · $0 costo en reposo)..." -ForegroundColor Yellow
-python -X utf8 -B -m app.gcp_provision sql-stop | Out-Host
+if ($PushSqliteGcs -or $env:OR27_SQLITE_GCS_SYNC -eq "1") {
+    Write-Host "Respaldando instantánea consistente de SQLite hacia Google Cloud Storage (gs://.../sqlite-sync/)..." -ForegroundColor Cyan
+    python -X utf8 -B -m app.almacen.sqlite_gcs_sync push
+    if ($LASTEXITCODE -ne 0) {
+        $errores += "sqlite_gcs_sync push falló con código $LASTEXITCODE"
+    }
+}
 
-Write-Host "Infraestructura Cloud de OR27 detenida limpiamente." -ForegroundColor Green
+Write-Host "Apagando cómputo Cloud SQL or27-pg-central (activationPolicy=NEVER: $0/h cómputo; SSD/backups residual ~1.70-3.00 USD/mes cubierto por créditos GCP)..." -ForegroundColor Yellow
+python -X utf8 -B -m app.gcp_provision sql-stop
+if ($LASTEXITCODE -ne 0) {
+    $errores += "sql-stop falló con código $LASTEXITCODE"
+}
+
+if ($errores.Count -gt 0) {
+    Write-Host ("ATENCIÓN: La detención Cloud finalizó con errores: " + ($errores -join "; ")) -ForegroundColor Red
+    exit 1
+}
+
+Write-Host "Infraestructura Cloud de OR27 detenida y verificada limpiamente." -ForegroundColor Green
+exit 0

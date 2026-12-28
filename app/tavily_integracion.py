@@ -29,7 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import compuertas, finops, perfiles_mcp, seguridad_llm
+from . import compuertas, conectores_comun, finops, perfiles_mcp, seguridad_llm
 from .seguridad_azure import desproteger, proteger, restringir_acl
 
 TAVILY_API_BASE = "https://api.tavily.com"
@@ -57,13 +57,7 @@ class ErrorCuotaTavilyPreventiva(PermissionError):
 
 
 def ruta_secreto_tavily() -> Path:
-    override = (os.getenv("OR27_TAVILY_SECRET_PATH") or "").strip()
-    if override:
-        return Path(override)
-    if os.name == "nt" and os.getenv("LOCALAPPDATA"):
-        return Path(os.environ["LOCALAPPDATA"]) / "OR27" / "seguridad" / "tavily-token.dpapi"
-    base_posix = Path(os.getenv("XDG_CONFIG_HOME") or (Path.home() / ".config"))
-    return base_posix / "or27" / "seguridad" / "tavily-token.sec"
+    return conectores_comun.ruta_secreto_conector("tavily-token", env_override="OR27_TAVILY_SECRET_PATH")
 
 
 def ruta_mcp_config_antigravity() -> Path:
@@ -81,36 +75,23 @@ def validar_credencial_tavily(api_key: str) -> str:
 
 def validar_url_tavily_segura(url: str) -> str:
     """Garantiza anti-SSRF estricto hacia `https://api.tavily.com/...` y `https://mcp.tavily.com/mcp/`."""
-    texto = (url or "").strip()
-    parsed = urllib.parse.urlsplit(texto)
-    host = (parsed.hostname or "").casefold()
-    if parsed.scheme != "https" or parsed.port not in (None, 443):
-        raise ErrorSeguridadTavily(f"URL bloqueada fuera de HTTPS Tavily: {_sanitizar_error_tavily(url)}")
-    if parsed.username or parsed.password or parsed.fragment or ".." in parsed.path:
-        raise ErrorSeguridadTavily("Credenciales en URL, fragmentos o path traversal prohibidos en cliente Tavily.")
-    if host == "api.tavily.com" and parsed.path in ("/search", "/extract", "/usage", TAVILY_REDEEM_PATH):
-        return texto
-    if host == "mcp.tavily.com" and parsed.path in ("/mcp", "/mcp/"):
-        return texto
-    raise ErrorSeguridadTavily(f"Host o ruta no autorizada en lista blanca Tavily: {host}{parsed.path}")
+    return conectores_comun.validar_url_https_lista_blanca(
+        url,
+        hosts_rutas_permitidas={
+            "api.tavily.com": ("/search", "/extract", "/usage", TAVILY_REDEEM_PATH),
+            "mcp.tavily.com": ("/mcp", "/mcp/"),
+        },
+        exc_cls=ErrorSeguridadTavily,
+    )
 
 
 def validar_url_publica_extraccion(url_objetivo: str) -> str:
     """Evita usar Tavily Extract como proxy SSRF hacia hosts internos, loopback o metadata cloud."""
-    texto = (url_objetivo or "").strip()
-    parsed = urllib.parse.urlsplit(texto)
-    host = (parsed.hostname or "").strip().casefold()
-    if parsed.scheme not in ("https", "http") or not host or parsed.username or parsed.password:
-        raise ErrorSeguridadTavily("URL de extracción inválida o con credenciales embebidas.")
-    if host in ("localhost", "metadata.google.internal", "metadata") or host.endswith((".local", ".internal", ".localhost")):
-        raise ErrorSeguridadTavily(f"Host interno/local bloqueado en Tavily Extract: {host!r}")
-    try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
-            raise ErrorSeguridadTavily(f"IP privada o reservada bloqueada en Tavily Extract: {host!r}")
-    except ValueError:
-        pass
-    return texto
+    return conectores_comun.validar_url_publica_anti_ssrf(
+        url_objetivo,
+        permitir_http=True,
+        exc_cls=ErrorSeguridadTavily,
+    )
 
 
 def huella_credencial_tavily(api_key: str) -> str:

@@ -61,7 +61,7 @@ _LOCK_CONTADORES = threading.Lock()
 _CONTADOR_QSTASH_DIA: dict[str, int] = {}
 _CONTADOR_REDIS_MES: dict[str, int] = {}
 _UPSTASH_REINICIO_TEST_TS: float = 0.0
-_DB_PRODUCCION_DEFECTO = db.ROOT / "datos" / "orquestador.sqlite"
+_DB_PRODUCCION_DEFECTO = db.DB
 
 
 class ErrorUpstashOR27(RuntimeError):

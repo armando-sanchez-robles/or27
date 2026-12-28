@@ -1,4 +1,6 @@
-FROM python:3.13-slim-bookworm
+# Imagen base reproducible (fijar @sha256:... vía --build-arg PYTHON_BASE_IMAGE en despliegues Cloud Build · E5)
+ARG PYTHON_BASE_IMAGE=python:3.13-slim-bookworm
+FROM ${PYTHON_BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \

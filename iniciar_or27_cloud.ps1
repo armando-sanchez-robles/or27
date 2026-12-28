@@ -1,20 +1,45 @@
 ﻿param(
-    [switch]$Reload
+    [switch]$Reload,
+    [ValidateSet("postgres", "sqlite")]
+    [string]$Backend = "postgres",
+    [switch]$SqliteGcsSync
 )
 
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
 
 $env:PYTHONUTF8 = "1"
-$env:OR27_DB_BACKEND = "postgres"
+$env:OR27_DB_BACKEND = $Backend
 $env:OR27_MOTOR_PRUEBAS = "gcp"
 
-Write-Host "Verificando estado rápido de Cloud SQL y esquema PostgreSQL (or27-lab-2026)..." -ForegroundColor Cyan
-python -X utf8 -B -m app.gcp_provision sql-ready | Out-Host
+if ($Backend -eq "postgres") {
+    Write-Host "Verificando estado rápido de Cloud SQL y esquema PostgreSQL (or27-lab-2026)..." -ForegroundColor Cyan
+    python -X utf8 -B -m app.gcp_provision sql-ready
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Fallo al verificar o preparar Cloud SQL (código $LASTEXITCODE). Se aborta el arranque de Uvicorn."
+        exit $LASTEXITCODE
+    }
+} else {
+    if ($SqliteGcsSync -or $env:OR27_SQLITE_GCS_SYNC -eq "1") {
+        $env:OR27_SQLITE_GCS_SYNC = "1"
+        Write-Host "Sincronizando estado inicial SQLite desde Google Cloud Storage (gs://.../sqlite-sync/)..." -ForegroundColor Cyan
+        python -X utf8 -B -m app.almacen.sqlite_gcs_sync pull
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Fallo al sincronizar SQLite desde Google Cloud Storage (código $LASTEXITCODE). Se aborta el arranque."
+            exit $LASTEXITCODE
+        }
+    }
+    python -X utf8 -B -m app.almacen.sqlite_gcs_sync status
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Fallo verificando estado de almacenamiento SQLite local (código $LASTEXITCODE)."
+        exit $LASTEXITCODE
+    }
+}
 
-Write-Host "Iniciando OR27 Cloud Autonomous Platform en http://127.0.0.1:8765 ..." -ForegroundColor Green
+Write-Host "Iniciando OR27 Cloud Autonomous Platform en http://127.0.0.1:8765 (backend=$Backend) ..." -ForegroundColor Green
 if ($Reload) {
     python -X utf8 -B -m uvicorn app.server:app --host 127.0.0.1 --port 8765 --reload --reload-dir app --reload-dir inventario --reload-exclude "tareas/*" --reload-exclude "datos/*" --reload-exclude "resultados/*"
 } else {
     python -X utf8 -B -m uvicorn app.server:app --host 127.0.0.1 --port 8765
 }
+exit $LASTEXITCODE

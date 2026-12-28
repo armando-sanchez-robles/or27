@@ -26,7 +26,7 @@ MODELO_MISTRAL_OCR = "mistral-ocr-latest"
 _OCR_LOCK = threading.Lock()
 _PAGINAS_MES_MEMORIA: dict[str, int] = {}
 _OCR_REINICIO_TEST_TS: float = 0.0
-_DB_PRODUCCION_DEFECTO = db.ROOT / "datos" / "orquestador.sqlite"
+_DB_PRODUCCION_DEFECTO = db.DB
 
 
 class ErrorMistralOCR(RuntimeError):

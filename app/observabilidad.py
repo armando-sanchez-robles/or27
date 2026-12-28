@@ -12,7 +12,7 @@ import urllib.request
 from urllib.parse import urlparse
 
 from . import __version__ as VERSION_OR27, estado as db, eventos, finops, gcp_ejecucion, resiliencia
-from .almacen import backend_activo
+from .almacen import backend_activo, sqlite_gcs_sync
 from .proveedores import RUTAS
 from .seguridad_gcp import ErrorSeguridadGCP, PROYECTO_AUTORIZADO, cargar_config_gcp, credenciales_gcp
 
@@ -527,5 +527,6 @@ def panel_salud(limite_tareas: int = 200) -> dict:
             "circuit_breakers": resiliencia.CIRCUITOS.estado_todos(),
             "rate_limiting": resiliencia.LIMITADOR_CUOTAS.resumen(),
         },
+        "almacenamiento_sqlite": sqlite_gcs_sync.estado_sqlite_gcs_sync(db.ROOT, db.DB),
         "slos": evaluar_slos_y_error_budget(tareas_muestra=tareas, duraciones_s=duraciones),
     }

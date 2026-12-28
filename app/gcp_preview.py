@@ -329,13 +329,20 @@ def desplegar_preview(
     parent = f"projects/{cfg.project_id}/locations/{cfg.region}"
     service_full = f"{parent}/services/{service_name}"
 
+    labels_svc = {
+        "or27-role": "preview-sandbox",
+        "or27-turno": str(int(turno or 1)),
+        "or27-task-slug": re.sub(r"[^a-z0-9_-]+", "-", (task_id or "task").casefold()).strip("-")[:63] or "task",
+    }
+    if meta_neon_branch and meta_neon_branch.get("branch_id"):
+        bid_lbl = re.sub(r"[^a-z0-9_-]+", "-", str(meta_neon_branch["branch_id"]).casefold()).strip("-")[:63]
+        if bid_lbl:
+            labels_svc["or27-neon-branch"] = bid_lbl
+
     cuerpo_servicio = {
         "description": f"OR27 Preview Sandbox privado (tarea {task_id})",
         "ingress": "INGRESS_TRAFFIC_ALL",
-        "labels": {
-            "or27-role": "preview-sandbox",
-            "or27-turno": str(int(turno or 1)),
-        },
+        "labels": labels_svc,
         "template": {
             "serviceAccount": cfg.runner_sa,
             "timeout": "300s",
@@ -759,7 +766,7 @@ def _parsear_iso_timestamp(ts_str: str) -> float:
 
 
 def recolectar_previews_expirados(max_edad_segundos: int = 7200, *, dry_run: bool = False) -> dict:
-    """Recolector automático de servicios Cloud Run `or27-prev-*` inactivos y sus blobs/ramas efímeras (U-7.7)."""
+    """Recolector paginado de servicios Cloud Run `or27-prev-*` inactivos, blobs GCS, ramas Neon y claves Upstash (`E4`)."""
     ok_cfg, cfg, detalle = gcp_ejecucion.gcp_runner_disponible()
     if not ok_cfg or cfg is None:
         return {
@@ -768,20 +775,37 @@ def recolectar_previews_expirados(max_edad_segundos: int = 7200, *, dry_run: boo
             "inspeccionados": 0,
             "eliminados": [],
             "conservados": [],
+            "ramas_neon_eliminadas": [],
+            "claves_upstash_eliminadas": 0,
         }
 
     plazo = max(60, int(max_edad_segundos or 7200))
     ahora = time.time()
     parent = f"projects/{cfg.project_id}/locations/{cfg.region}"
     sesion = gcp_ejecucion._sesion_autorizada()
-    resp = sesion.get(f"https://run.googleapis.com/v2/{parent}/services", timeout=30)
-    if resp.status_code >= 400:
-        raise ErrorPreviewGCP(f"No se pudieron listar servicios Cloud Run ({resp.status_code}): {resp.text[:240]}")
+    servicios: list[dict] = []
+    page_token = ""
+    paginas = 0
+    while paginas < 25:
+        url_list = f"https://run.googleapis.com/v2/{parent}/services"
+        if page_token:
+            url_list += "?" + urllib.parse.urlencode({"pageToken": page_token})
+        resp = sesion.get(url_list, timeout=30)
+        if resp.status_code >= 400:
+            raise ErrorPreviewGCP(f"No se pudieron listar servicios Cloud Run ({resp.status_code}): {resp.text[:240]}")
+        payload_list = resp.json() or {}
+        servicios.extend(payload_list.get("services") or [])
+        paginas += 1
+        next_tok = str(payload_list.get("nextPageToken") or "").strip()
+        if not next_tok or next_tok == page_token:
+            break
+        page_token = next_tok
 
-    servicios = resp.json().get("services") or []
     eliminados: list[str] = []
     conservados: list[str] = []
     errores: list[str] = []
+    ramas_neon_eliminadas: list[str] = []
+    claves_upstash_eliminadas = 0
 
     for svc in servicios:
         full_name = str(svc.get("name") or "")
@@ -797,6 +821,24 @@ def recolectar_previews_expirados(max_edad_segundos: int = 7200, *, dry_run: boo
         if dry_run:
             eliminados.append(short_name)
             continue
+
+        m_tid = re.search(r"\(tarea\s+([A-Za-z0-9_.-]{3,90})\)", str(svc.get("description") or ""))
+        tid_asoc = (
+            m_tid.group(1)
+            if m_tid
+            else str(labels.get("or27-task-slug") or short_name.removeprefix("or27-prev-") or "")
+        )
+        neon_bid = str(labels.get("or27-neon-branch") or "").strip()
+        if tid_asoc and not neon_bid:
+            try:
+                from . import estado as _db
+
+                t_loc = _db.obtener(tid_asoc)
+                prev_loc = ((t_loc.get("flujo") or {}).get("preview")) or {}
+                neon_bid = str((prev_loc.get("neon_branch") or {}).get("branch_id") or "").strip()
+            except Exception:
+                pass
+
         try:
             resp_del = sesion.delete(f"https://run.googleapis.com/v2/{full_name}", timeout=30)
             if resp_del.status_code < 400 or resp_del.status_code == 404:
@@ -805,6 +847,24 @@ def recolectar_previews_expirados(max_edad_segundos: int = 7200, *, dry_run: boo
                     [f"previews/{short_name}/app.zip", f"previews/{short_name}/db.sqlite3"],
                 )
                 eliminados.append(short_name)
+                if neon_bid:
+                    try:
+                        from . import neon_integracion
+
+                        if neon_integracion.neon_disponible():
+                            neon_integracion.eliminar_rama_efimera_app(neon_bid)
+                            ramas_neon_eliminadas.append(neon_bid)
+                    except Exception:
+                        pass
+                if tid_asoc:
+                    try:
+                        from . import upstash_integracion
+
+                        if upstash_integracion.upstash_disponible():
+                            rep_up = upstash_integracion.limpiar_namespace_redis_tarea(tid_asoc)
+                            claves_upstash_eliminadas += int(rep_up.get("claves_eliminadas") or 0)
+                    except Exception:
+                        pass
             else:
                 errores.append(f"{short_name}: HTTP {resp_del.status_code}")
         except Exception as exc:
@@ -814,8 +874,11 @@ def recolectar_previews_expirados(max_edad_segundos: int = 7200, *, dry_run: boo
         "disponible": True,
         "dry_run": bool(dry_run),
         "max_edad_segundos": plazo,
+        "paginas_cloud_run": paginas,
         "inspeccionados": len(eliminados) + len(conservados) + len(errores),
         "eliminados": eliminados,
         "conservados": conservados,
+        "ramas_neon_eliminadas": ramas_neon_eliminadas,
+        "claves_upstash_eliminadas": claves_upstash_eliminadas,
         "errores": errores,
     }

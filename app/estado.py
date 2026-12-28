@@ -10,10 +10,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .almacen import es_postgres
+from .almacen.sqlite_gcs_sync import resolver_directorio_datos_sqlite
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = Path(os.getenv("OR27_WORKDIR", ROOT)).resolve()
-DB = BASE / "datos/orquestador.sqlite"
+DATA_DIR = resolver_directorio_datos_sqlite(BASE)
+DB = DATA_DIR / "orquestador.sqlite"
 TASKS = BASE / "tareas"
 
 
@@ -581,3 +583,12 @@ def actualizar_decisiones(proyecto, turno, criterios, origen_tid):
         for i, criterio in enumerate(criterios):
             conn.execute("INSERT OR REPLACE INTO decisions(proyecto,clave,turno,valor,origen,sustituida_en) VALUES(?,?,?,?,?,NULL)",
                          (proyecto, f"criterio:{i}", turno, criterio, origen_tid))
+
+
+if __name__ == "__main__":
+    import sys
+    from .almacen import sqlite_gcs_sync
+
+    if "--migrar-fuera-onedrive" in sys.argv[1:]:
+        raise SystemExit(sqlite_gcs_sync.main(["migrar-fuera-onedrive"]))
+    raise SystemExit(sqlite_gcs_sync.main(sys.argv[1:]))

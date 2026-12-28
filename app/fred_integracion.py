@@ -30,7 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import compuertas, finops, perfiles_mcp, seguridad_llm
+from . import compuertas, conectores_comun, finops, perfiles_mcp, seguridad_llm
 from .seguridad_azure import desproteger, proteger, restringir_acl
 
 FRED_API_BASE = "https://api.stlouisfed.org"
@@ -94,39 +94,18 @@ class ErrorCuotaFredPreventiva(PermissionError):
     """Guarda mensual preventiva alcanzada (45,000 / 50,000 llamadas/mes) en FRED API."""
 
 
-class _LimitadorRpmFred:
+class _LimitadorRpmFred(conectores_comun.LimitadorVentanaDeslizanteRpm):
     """Garantiza cumplimiento holgado del límite de tasa de FRED (`<= 90 req/min` frente a `120 req/min`)."""
 
     def __init__(self, max_por_minuto: int = FRED_MAX_RPM_CORTESIA):
-        self._max = max(5, int(max_por_minuto))
-        self._lock = threading.Lock()
-        self._marcas: deque[float] = deque()
-
-    def esperar_turno(self) -> None:
-        while True:
-            espera = 0.0
-            with self._lock:
-                ahora = time.monotonic()
-                while self._marcas and (ahora - self._marcas[0]) >= 60.0:
-                    self._marcas.popleft()
-                if len(self._marcas) < self._max:
-                    self._marcas.append(ahora)
-                    return
-                espera = max(0.05, 60.0 - (ahora - self._marcas[0]))
-            time.sleep(min(espera, 0.5))
+        super().__init__(max(5, int(max_por_minuto)))
 
 
 _LIMITADOR_FRED = _LimitadorRpmFred(FRED_MAX_RPM_CORTESIA)
 
 
 def ruta_secreto_fred() -> Path:
-    override = (os.getenv("OR27_FRED_SECRET_PATH") or "").strip()
-    if override:
-        return Path(override)
-    if os.name == "nt" and os.getenv("LOCALAPPDATA"):
-        return Path(os.environ["LOCALAPPDATA"]) / "OR27" / "seguridad" / "fred-token.dpapi"
-    base_posix = Path(os.getenv("XDG_CONFIG_HOME") or (Path.home() / ".config"))
-    return base_posix / "or27" / "seguridad" / "fred-token.sec"
+    return conectores_comun.ruta_secreto_conector("fred-token", env_override="OR27_FRED_SECRET_PATH")
 
 
 def validar_credencial_fred(api_key: str) -> str:
@@ -154,16 +133,11 @@ def _sanitizar_texto_fred(texto: str, api_key: str = "") -> str:
 
 def validar_url_fred_segura(url: str) -> str:
     """Garantiza anti-SSRF estricto hacia `https://api.stlouisfed.org/fred/...` en puerto 443."""
-    texto = (url or "").strip()
-    parsed = urllib.parse.urlsplit(texto)
-    host = (parsed.hostname or "").casefold()
-    if parsed.scheme != "https" or parsed.port not in (None, 443):
-        raise ErrorSeguridadFred(f"URL bloqueada fuera de HTTPS FRED: {_sanitizar_texto_fred(url)!r}")
-    if parsed.username or parsed.password or parsed.fragment or ".." in parsed.path:
-        raise ErrorSeguridadFred("Credenciales en URL, fragmentos o path traversal prohibidos en cliente FRED.")
-    if host == "api.stlouisfed.org" and parsed.path in RUTAS_FRED_PERMITIDAS:
-        return texto
-    raise ErrorSeguridadFred(f"Host o ruta no autorizada en lista blanca FRED: {host}{parsed.path}")
+    return conectores_comun.validar_url_https_lista_blanca(
+        url,
+        hosts_rutas_permitidas={"api.stlouisfed.org": RUTAS_FRED_PERMITIDAS},
+        exc_cls=ErrorSeguridadFred,
+    )
 
 
 def _proteger_blob_fred(raw: bytes) -> tuple[bytes, str]:

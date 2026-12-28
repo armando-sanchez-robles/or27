@@ -871,6 +871,193 @@ class PruebasIteracion15Adversaria(unittest.TestCase):
         )
         self.assertEqual(proc_js.returncode, 0, proc_js.stdout + "\n" + proc_js.stderr)
 
+    def test_12_sqlite_gcs_sync_integridad_cas_onedrive_y_gc_previews_paginado(self) -> None:
+        """Ataque Bloque 5 (I15-5.1/5.2): hot-backup WAL -> GCS con CAS if_generation_match=412, rechazo fail-closed de SHA-256/SQLite corrupto, alerta OneDrive .env.local y GC paginado Cloud Run + Neon + Upstash."""
+        import shutil
+        from app import gcp_ejecucion, gcp_preview, neon_integracion, seguridad_gcp, upstash_integracion
+        from app.almacen import sqlite_gcs_sync
+
+        # 1) Base SQLite activa en WAL -> respaldo a GCS simulado en memoria con CAS optimista
+        db_origen = self.tmp_path / "wal_activa.sqlite"
+        conn_w = sqlite3.connect(str(db_origen))
+        conn_w.execute("PRAGMA journal_mode=WAL")
+        conn_w.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, valor TEXT)")
+        conn_w.execute("INSERT INTO items (valor) VALUES ('persistido_en_google_cloud')")
+        conn_w.commit()
+
+        almacen_gcs: dict[str, dict] = {}
+
+        class _FakeBlob:
+            def __init__(self, name: str):
+                self.name = name
+                self.metadata = {}
+                self.generation = 1
+
+            def exists(self) -> bool:
+                return self.name in almacen_gcs
+
+            def reload(self) -> None:
+                if self.name in almacen_gcs:
+                    self.metadata = dict(almacen_gcs[self.name]["metadata"])
+                    self.generation = almacen_gcs[self.name]["generation"]
+
+            def upload_from_filename(self, filename: str, *, content_type: str = "", if_generation_match: int | None = None) -> None:
+                actual = almacen_gcs.get(self.name)
+                gen_actual = actual["generation"] if actual else 0
+                if if_generation_match is not None and int(if_generation_match) != gen_actual:
+                    err_412 = RuntimeError("412 Precondition Failed")
+                    err_412.code = 412  # type: ignore[attr-defined]
+                    raise err_412
+                nueva_gen = gen_actual + 1
+                self.generation = nueva_gen
+                almacen_gcs[self.name] = {
+                    "bytes": Path(filename).read_bytes(),
+                    "metadata": dict(self.metadata or {}),
+                    "generation": nueva_gen,
+                    "content_type": content_type,
+                }
+
+            def download_to_filename(self, filename: str) -> None:
+                Path(filename).write_bytes(almacen_gcs[self.name]["bytes"])
+
+        class _FakeBucket:
+            def blob(self, name: str) -> _FakeBlob:
+                return _FakeBlob(name)
+
+        class _FakeGCSClient:
+            def bucket(self, _name: str) -> _FakeBucket:
+                return _FakeBucket()
+
+        fake_cli = _FakeGCSClient()
+        try:
+            # Subida inicial con expected_generation=0 (objeto nuevo) debe triunfar -> generation=1
+            up1 = sqlite_gcs_sync.respaldar_sqlite_a_gcs(
+                db_origen,
+                expected_generation=0,
+                cliente_gcs=fake_cli,
+                bucket_name="or27-test-bucket",
+            )
+            self.assertTrue(up1["ok"])
+            self.assertEqual(up1["generation"], 1)
+
+            # Ataque CAS: otro escritor desactualizado intenta sobrescribir con expected_generation=0 -> bloqueado (412)
+            with self.assertRaises(sqlite_gcs_sync.ConflictoSincronizacionGCS):
+                sqlite_gcs_sync.respaldar_sqlite_a_gcs(
+                    db_origen,
+                    expected_generation=0,
+                    cliente_gcs=fake_cli,
+                    bucket_name="or27-test-bucket",
+                )
+        finally:
+            conn_w.close()
+
+        # Restauración limpia en destino nuevo verifica SHA-256 + PRAGMA quick_check y preserva datos
+        db_restaurada = self.tmp_path / "restaurada" / "wal_activa.sqlite"
+        down1 = sqlite_gcs_sync.sincronizar_sqlite_desde_gcs(
+            db_restaurada,
+            cliente_gcs=fake_cli,
+            bucket_name="or27-test-bucket",
+        )
+        self.assertTrue(down1["descargado"])
+        with sqlite3.connect(str(db_restaurada)) as c_check:
+            fila = c_check.execute("SELECT valor FROM items").fetchone()
+        self.assertEqual(fila[0], "persistido_en_google_cloud")
+
+        # Ataque de corrupción en tránsito GCS: alterar 1 byte en el blob sin actualizar SHA-256 -> rechazo fail-closed sin tocar db_restaurada
+        blob_key = "sqlite-sync/wal_activa.sqlite"
+        almacen_gcs[blob_key]["bytes"] = b"CORRUPTO_NO_SQLITE" + almacen_gcs[blob_key]["bytes"][18:]
+        with self.assertRaises(sqlite_gcs_sync.ErrorIntegridadSQLiteGCS):
+            sqlite_gcs_sync.sincronizar_sqlite_desde_gcs(
+                db_restaurada,
+                cliente_gcs=fake_cli,
+                bucket_name="or27-test-bucket",
+            )
+        # La base local previa permanece 100% intacta tras el rechazo fail-closed
+        with sqlite3.connect(str(db_restaurada)) as c_intacta:
+            self.assertEqual(c_intacta.execute("SELECT valor FROM items").fetchone()[0], "persistido_en_google_cloud")
+
+        # 2) Detección de riesgos OneDrive (.env.local y .sqlite-wal dentro de árbol OneDrive)
+        falso_od = self.tmp_path / "OneDrive" / "ProyectoOR27"
+        (falso_od / "datos").mkdir(parents=True)
+        (falso_od / ".env.local").write_text("DUMMY=1\n", encoding="utf-8")
+        (falso_od / "datos" / "orquestador.sqlite-wal").write_bytes(b"wal")
+        rep_od = sqlite_gcs_sync.inspeccionar_riesgos_onedrive(falso_od, falso_od / "datos" / "orquestador.sqlite")
+        self.assertTrue(rep_od["workspace_en_onedrive"])
+        self.assertTrue(rep_od["sqlite_activo_en_onedrive"])
+        self.assertIn(".env.local", rep_od["archivos_secretos_en_onedrive"])
+        self.assertFalse(rep_od["seguro"])
+
+        # 3) GC paginado de Cloud Run Previews (2 páginas) limpiando también ramas Neon y namespaces Upstash Redis
+        cfg_dummy = seguridad_gcp.ConfiguracionGCP(
+            project_id="or27-lab-2026",
+            project_number="123456",
+            region="us-central1",
+            bucket="or27-artefactos-123456",
+            sql_instance="or27-pg-central",
+            sql_connection_name="or27-lab-2026:us-central1:or27-pg-central",
+            database="or27",
+            control_sa="ctrl@or27-lab-2026.iam.gserviceaccount.com",
+            runner_sa="run@or27-lab-2026.iam.gserviceaccount.com",
+            iam_db_user="ctrl@or27-lab-2026.iam",
+            runner_image="us-central1-docker.pkg.dev/or27-lab-2026/or27-runners/polyglot:latest",
+            cloud_run_job="or27-polyglot-runner",
+        )
+        fake_sesion = MagicMock()
+        r_p1 = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "services": [
+                    {
+                        "name": "projects/or27-lab-2026/locations/us-central1/services/or27-prev-t1",
+                        "description": "OR27 Preview Sandbox privado (tarea task-old-1)",
+                        "updateTime": "2025-01-01T00:00:00Z",
+                        "labels": {"or27-role": "preview-sandbox", "or27-neon-branch": "br-old-1"},
+                    }
+                ],
+                "nextPageToken": "tok-pagina-2",
+            },
+        )
+        r_p2 = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "services": [
+                    {
+                        "name": "projects/or27-lab-2026/locations/us-central1/services/or27-prev-t2",
+                        "description": "OR27 Preview Sandbox privado (tarea task-old-2)",
+                        "updateTime": "2025-01-01T00:00:00Z",
+                        "labels": {"or27-role": "preview-sandbox", "or27-neon-branch": "br-old-2"},
+                    }
+                ]
+            },
+        )
+        fake_sesion.get.side_effect = [r_p1, r_p2]
+        fake_sesion.delete.return_value = MagicMock(status_code=200)
+
+        with (
+            patch.object(gcp_ejecucion, "gcp_runner_disponible", return_value=(True, cfg_dummy, "ok")),
+            patch.object(gcp_ejecucion, "_sesion_autorizada", return_value=fake_sesion),
+            patch.object(gcp_ejecucion, "_borrar_blobs_staging"),
+            patch.object(neon_integracion, "neon_disponible", return_value=True),
+            patch.object(neon_integracion, "eliminar_rama_efimera_app") as m_del_neon,
+            patch.object(upstash_integracion, "upstash_disponible", return_value=True),
+            patch.object(upstash_integracion, "limpiar_namespace_redis_tarea", return_value={"claves_eliminadas": 3}) as m_del_up,
+        ):
+            rep_gc = gcp_preview.recolectar_previews_expirados(max_edad_segundos=3600)
+        self.assertEqual(rep_gc["paginas_cloud_run"], 2)
+        self.assertEqual(rep_gc["eliminados"], ["or27-prev-t1", "or27-prev-t2"])
+        self.assertEqual(rep_gc["ramas_neon_eliminadas"], ["br-old-1", "br-old-2"])
+        self.assertEqual(rep_gc["claves_upstash_eliminadas"], 6)
+        self.assertEqual(m_del_neon.call_count, 2)
+        self.assertEqual(m_del_up.call_count, 2)
+
+        # 4) Verificar que detener_or27_cloud.ps1 e iniciar_or27_cloud.ps1 contienen verificación estricta de $LASTEXITCODE
+        txt_ini = (ROOT / "iniciar_or27_cloud.ps1").read_text(encoding="utf-8")
+        txt_det = (ROOT / "detener_or27_cloud.ps1").read_text(encoding="utf-8")
+        self.assertIn("$LASTEXITCODE -ne 0", txt_ini)
+        self.assertIn("$LASTEXITCODE -ne 0", txt_det)
+        self.assertIn("exit 1", txt_det)
+        shutil.rmtree(falso_od, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

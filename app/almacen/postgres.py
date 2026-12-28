@@ -19,8 +19,11 @@ _POOL = None
 
 
 def ruta_spool() -> Path:
+    from .sqlite_gcs_sync import resolver_directorio_datos_sqlite
+
     base = Path(os.getenv("OR27_WORKDIR") or Path(__file__).resolve().parent.parent.parent)
-    ruta = base / "datos" / "spool-eventos.jsonl"
+    datos_dir = resolver_directorio_datos_sqlite(base, permitir_migracion_auto=False)
+    ruta = datos_dir / "spool-eventos.jsonl"
     ruta.parent.mkdir(parents=True, exist_ok=True)
     return ruta
 
