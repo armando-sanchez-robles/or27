@@ -91,6 +91,7 @@ def _guardar_meta_kv(clave: str, valor: str) -> None:
             )
         return
     with memoria.conexion() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS meta (clave TEXT PRIMARY KEY, valor TEXT)")
         conn.execute("INSERT OR REPLACE INTO meta (clave, valor) VALUES (?, ?)", (clave, valor))
 
 
@@ -102,6 +103,7 @@ def _leer_meta_kv(clave: str) -> str | None:
             fila = conn.execute("SELECT valor FROM memoria.meta WHERE clave = %s", (clave,)).fetchone()
             return str(fila["valor"]) if fila else None
     with memoria.conexion() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS meta (clave TEXT PRIMARY KEY, valor TEXT)")
         fila = conn.execute("SELECT valor FROM meta WHERE clave = ?", (clave,)).fetchone()
         return str(fila["valor"]) if fila else None
 
@@ -117,6 +119,7 @@ def _listar_meta_prefijo(prefijo: str) -> list[tuple[str, str]]:
             ).fetchall()
             return [(str(f["clave"]), str(f["valor"])) for f in filas]
     with memoria.conexion() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS meta (clave TEXT PRIMARY KEY, valor TEXT)")
         filas = conn.execute(
             "SELECT clave, valor FROM meta WHERE clave LIKE ? ORDER BY clave ASC",
             (prefijo + "%",),

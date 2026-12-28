@@ -257,8 +257,13 @@ def columnas_faltantes_pg(*, conn) -> list[str]:
     return faltantes
 
 
-def aplicar_migraciones_postgres(conn) -> dict[str, Any]:
+def aplicar_migraciones_postgres(conn=None) -> dict[str, Any]:
     """Aplica únicamente las migraciones pendientes en PostgreSQL bajo `pg_advisory_xact_lock` y las registra en `schema_migrations` (B9)."""
+    if conn is None:
+        from . import postgres
+
+        with postgres.conexion_pg() as c_auto:
+            return aplicar_migraciones_postgres(c_auto)
     conn.execute("SELECT pg_advisory_xact_lock(270015)")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS orquestador.schema_migrations (
@@ -286,8 +291,11 @@ def aplicar_migraciones_postgres(conn) -> dict[str, Any]:
         )
         if getattr(cur, "rowcount", 1) == 1:
             aplicadas.append(version)
+    registradas = sorted(existentes | set(aplicadas))
     return {
         "total_definidas": len(MIGRACIONES_POSTGRES),
         "aplicadas_nuevas": aplicadas,
+        "aplicadas_ahora": aplicadas,
+        "versiones_registradas": registradas,
         "version_actual": MIGRACIONES_POSTGRES[-1][0] if MIGRACIONES_POSTGRES else "",
     }

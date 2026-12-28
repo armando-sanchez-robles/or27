@@ -280,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
     inicio_total = time.monotonic()
     plazo_global = max(30, int(args.timeout_global))
     with tempfile.TemporaryDirectory(prefix="or27_runner_") as master_tmp:
-        raiz_tmp = Path(master_tmp)
+        raiz_tmp = Path(master_tmp).resolve()
         cli_cache = _precalentar_cache_clis(raiz_tmp)
         if workers == 1:
             for idx, (nombre, cmd) in enumerate(suites):

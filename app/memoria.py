@@ -155,6 +155,11 @@ def conexion():
     conn.execute("PRAGMA cache_size=-2000")
     conn.execute("PRAGMA mmap_size=0")
     try:
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks'"
+        ).fetchone():
+            with conn:
+                _asegurar_esquema_conn(conn)
         with conn:
             yield conn
     finally:
@@ -172,29 +177,33 @@ def cargar_vec(conn):
         return False
 
 
+def _asegurar_esquema_conn(conn):
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("""CREATE TABLE IF NOT EXISTS chunks (
+        id INTEGER PRIMARY KEY, proyecto TEXT NOT NULL, tarea TEXT NOT NULL, turno INTEGER NOT NULL,
+        ambito TEXT NOT NULL, ruta TEXT NOT NULL, simbolo TEXT NOT NULL, tipo TEXT NOT NULL,
+        linea_inicio INTEGER NOT NULL, linea_fin INTEGER NOT NULL, sha256 TEXT NOT NULL,
+        snapshot TEXT NOT NULL, vigente INTEGER NOT NULL DEFAULT 1, modelo TEXT NOT NULL DEFAULT '',
+        texto TEXT NOT NULL)""")
+    conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS fragmento_estable
+                    ON chunks(proyecto,ambito,ruta,linea_inicio,sha256)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS fragmentos_vigentes ON chunks(proyecto,ambito,vigente)")
+    conn.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+                    ruta, simbolo, texto, tokenize='unicode61 remove_diacritics 2')""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS consultas (
+        sha256 TEXT PRIMARY KEY, modelo TEXT NOT NULL, vector BLOB NOT NULL)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS meta (clave TEXT PRIMARY KEY, valor TEXT NOT NULL)""")
+    if cargar_vec(conn):
+        conn.execute(f"""CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(
+                        embedding float[{DIMENSIONES}] distance_metric=cosine,
+                        proyecto TEXT partition key)""")
+
+
 def iniciar():
     if es_postgres():
         return
     with conexion() as conn:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("""CREATE TABLE IF NOT EXISTS chunks (
-            id INTEGER PRIMARY KEY, proyecto TEXT NOT NULL, tarea TEXT NOT NULL, turno INTEGER NOT NULL,
-            ambito TEXT NOT NULL, ruta TEXT NOT NULL, simbolo TEXT NOT NULL, tipo TEXT NOT NULL,
-            linea_inicio INTEGER NOT NULL, linea_fin INTEGER NOT NULL, sha256 TEXT NOT NULL,
-            snapshot TEXT NOT NULL, vigente INTEGER NOT NULL DEFAULT 1, modelo TEXT NOT NULL DEFAULT '',
-            texto TEXT NOT NULL)""")
-        conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS fragmento_estable
-                        ON chunks(proyecto,ambito,ruta,linea_inicio,sha256)""")
-        conn.execute("CREATE INDEX IF NOT EXISTS fragmentos_vigentes ON chunks(proyecto,ambito,vigente)")
-        conn.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
-                        ruta, simbolo, texto, tokenize='unicode61 remove_diacritics 2')""")
-        conn.execute("""CREATE TABLE IF NOT EXISTS consultas (
-            sha256 TEXT PRIMARY KEY, modelo TEXT NOT NULL, vector BLOB NOT NULL)""")
-        conn.execute("""CREATE TABLE IF NOT EXISTS meta (clave TEXT PRIMARY KEY, valor TEXT NOT NULL)""")
-        if cargar_vec(conn):
-            conn.execute(f"""CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(
-                            embedding float[{DIMENSIONES}] distance_metric=cosine,
-                            proyecto TEXT partition key)""")
+        _asegurar_esquema_conn(conn)
 
 
 def dividir(texto, inicio=1):

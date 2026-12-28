@@ -341,7 +341,7 @@ La primera parte incluye también los campos resumen, componentes, hallazgos, pr
         digest = hashlib.sha256(ruta.read_bytes()).hexdigest()
         flow.setdefault("partes_informe", []).append({
             "turno": turnos.turno(t), "ronda": flow["ronda"], "indice": indice, "modelo": modelo, "evento": evento,
-            "archivo": str(ruta.relative_to(raiz).as_posix()), "sha256": digest,
+            "archivo": str(ruta.resolve().relative_to(raiz.resolve()).as_posix()), "sha256": digest,
         })
         step["modelo"] = modelo
         db.actualizar(t)

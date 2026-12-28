@@ -226,8 +226,8 @@ class BusEventos:
                         )
                         fila = conn.execute(
                             """INSERT INTO orquestador.event_log
-                               (seq, task_id, turno, event_type, trace_id, parent_event_id, actor, payload, prev_hash, entry_hash, created)
-                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+                               (seq, task_id, turno, event_type, trace_id, parent_event_id, actor, payload, prev_hash, entry_hash, orden_tarea, created)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s)
                                RETURNING seq""",
                             (
                                 seq,
@@ -240,6 +240,7 @@ class BusEventos:
                                 payload_canon,
                                 prev_hash,
                                 entry_hash,
+                                orden_ev,
                                 created,
                             ),
                         ).fetchone()

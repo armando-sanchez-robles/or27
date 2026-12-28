@@ -22,9 +22,13 @@ class VerificarPostgres16RealCI(unittest.TestCase):
     def test_01_migraciones_idempotentes_y_esquema_0007_completo(self) -> None:
         from app.almacen import migraciones, postgres
 
+        est_boot = postgres.asegurar_esquema_postgres_completo(auto_migrar=True)
+        self.assertTrue(est_boot["completo"], est_boot)
+
         res1 = migraciones.aplicar_migraciones_postgres()
-        self.assertGreaterEqual(len(res1["versiones_registradas"]), 7)
+        self.assertGreaterEqual(len(res1["versiones_registradas"]), 8)
         self.assertIn("0007_corridas_empresa_modo_degradado", res1["versiones_registradas"])
+        self.assertIn("0008_event_log_orden_tarea", res1["versiones_registradas"])
 
         # Segunda corrida debe omitir 100% de migraciones ya aplicadas sin re-ejecutar DDL
         res2 = migraciones.aplicar_migraciones_postgres()
@@ -45,7 +49,9 @@ class VerificarPostgres16RealCI(unittest.TestCase):
 
     def test_02_crud_cola_skip_locked_event_log_hmac_v3_y_reserva_cuota_pg(self) -> None:
         from app import cola, cumplimiento, estado as db, eventos, finops
+        from app.almacen import postgres
 
+        postgres.asegurar_esquema_postgres_completo(auto_migrar=True)
         db.iniciar()
         tid = db.crear("Tarea verificada sobre PostgreSQL 16 + pgvector real en CI")
         t = db.obtener(tid)
@@ -58,13 +64,14 @@ class VerificarPostgres16RealCI(unittest.TestCase):
         self.assertEqual(db.obtener(tid)["flujo"].get("marca_pg"), "intacta")
 
         # Cola durable con FOR UPDATE SKIP LOCKED
-        jid = cola.encolar_trabajo(tid, turno=1, idempotency_key=f"pg-ci-{tid}:t1")
+        job_enq = cola.encolar_trabajo(tid, turno=1, idempotency_key=f"pg-ci-{tid}:t1")
+        jid = job_enq["id"]
         reclamado = cola.reclamar_siguiente("worker-pg-ci")
         self.assertIsNotNone(reclamado)
         self.assertEqual(reclamado["id"], jid)
-        self.assertTrue(cola.renovar_lease(jid, "worker-pg-ci"))
-        self.assertFalse(cola.renovar_lease(jid, "worker-intruso"))
-        cola.completar_trabajo(jid, "done")
+        self.assertTrue(cola.latido(jid, "worker-pg-ci")["activo"])
+        self.assertFalse(cola.latido(jid, "worker-intruso")["activo"])
+        cola.completar_trabajo(jid, "worker-pg-ci")
 
         # Concurrencia de event_log bajo pg_advisory_xact_lock + verificación forense hmac-v3
         def _emitir(i: int) -> int:
@@ -86,7 +93,6 @@ class VerificarPostgres16RealCI(unittest.TestCase):
                 tope_preventivo=4.0,
                 unidades=1.0,
                 metrica="operaciones_count",
-                ventana="mes",
             )
             return bool(r["permitido"])
 

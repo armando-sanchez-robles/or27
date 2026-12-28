@@ -689,7 +689,27 @@ class VerificarIteracion14OR27(unittest.TestCase):
 
         # 2) U-5.1 y U-5.2: En modo online (OR27_EMPRESAS_MODO_OFFLINE=0), si fallan los motores IA reales y cae a plantillas,
         # devuelve modo_degradado=True y status='incierta' (veredicto INCIERTO, jamás APROBADO).
-        with patch.dict(os.environ, {"OR27_EMPRESAS_MODO_OFFLINE": "0"}, clear=False):
+        rutas_sim_emp = {
+            "agy:gemini-4-carbon": cli.Ruta(
+                "agy", "1.6.1", "gemini-4-carbon", "gemini", "gemini-4-carbon",
+                {"plan": 1, "texto": 1, "codigo": 1, "complejo": 1, "revision": 2}, ("sim",)
+            ),
+            "claude:sonnet": cli.Ruta(
+                "claude", "2.1.332", "sonnet", "claude", "claude-sonnet-5-6",
+                {"plan": 2, "texto": 2, "codigo": 2, "complejo": 2, "revision": 1}, ("sim",)
+            ),
+            "codex:gpt-6.2-sol": cli.Ruta(
+                "codex", "0.177.4", "gpt-6.2-sol", "openai", "gpt-6.2-sol",
+                {"plan": 3, "texto": 3, "codigo": 1, "complejo": 3, "revision": 3}, ("sim",)
+            ),
+            "kimi:k3.1-pro": cli.Ruta(
+                "kimi", "2.10.0", "k3.1-pro", "kimi", "kimi-k3.1-pro",
+                {"plan": 4, "texto": 4, "codigo": 3, "complejo": 4, "revision": 4}, ("sim",)
+            ),
+        }
+        with patch.dict(os.environ, {"OR27_EMPRESAS_MODO_OFFLINE": "0"}, clear=False), patch.dict(
+            cli.RUTAS, rutas_sim_emp, clear=True
+        ):
             with patch.object(cli, "invocar", side_effect=cli.Fallo("cuota", "Sin cuota simulada")):
                 c_deg = empresas_gemelas.iniciar_corrida_empresa(
                     empresa_id="estudio-imagineering-hub",
@@ -919,8 +939,20 @@ class VerificarIteracion14OR27(unittest.TestCase):
                 "sinopsis_contraportada": "Ixchel descubre cómo observar Venus y las pléyades.",
             }, ruta.canonico, None
 
-        with patch.dict(os.environ, {"OR27_EMPRESAS_MODO_OFFLINE": "0"}, clear=False), patch.object(
-            cli, "invocar", side_effect=_fake_libro_online
+        rutas_sim_libro = {
+            "claude:sonnet": cli.Ruta(
+                "claude", "2.1.332", "sonnet", "claude", "claude-sonnet-5-6",
+                {"plan": 1, "texto": 1, "codigo": 1, "complejo": 1, "revision": 1}, ("sim",)
+            ),
+            "agy:gemini-4-carbon": cli.Ruta(
+                "agy", "1.6.1", "gemini-4-carbon", "gemini", "gemini-4-carbon",
+                {"plan": 2, "texto": 2, "codigo": 2, "complejo": 2, "revision": 2}, ("sim",)
+            ),
+        }
+        with (
+            patch.dict(os.environ, {"OR27_EMPRESAS_MODO_OFFLINE": "0"}, clear=False),
+            patch.dict(cli.RUTAS, rutas_sim_libro, clear=True),
+            patch.object(cli, "invocar", side_effect=_fake_libro_online),
         ):
             ms_online, mod_on = empresas_libro_editorial._redactar_manuscrito_llm(
                 task_id=tid_ed,
@@ -1044,13 +1076,19 @@ class VerificarIteracion14OR27(unittest.TestCase):
         self.assertEqual(len(set(reclamados_ids)), 16, "Detectado doble reclamo concurrente en cola durable")
 
         # 3) Barrido HTTP de mutaciones sin credenciales de navegador ni Virtual API Key -> 0 endpoints POST/PUT/DELETE devuelven 2xx
+        candidatas_rutas = [
+            r for r in server.app.routes
+            if str(getattr(r, "path", "")).startswith("/api/") and getattr(r, "methods", None)
+        ]
+        if not candidatas_rutas:
+            candidatas_rutas = [
+                r for dom in server.ROUTERS_DOMINIO
+                for r in getattr(dom, "routes", ())
+                if str(getattr(r, "path", "")).startswith("/api/") and getattr(r, "methods", None)
+            ]
         with patch.dict(os.environ, {"OR27_REQUIRE_AUTH": "1"}, clear=False):
             with TestClient(server.app) as client:
-                for route in server.app.routes:
-                    if not isinstance(route, APIRoute):
-                        continue
-                    if not route.path.startswith("/api/"):
-                        continue
+                for route in candidatas_rutas:
                     ruta_resuelta = route.path.replace("{tid}", "t-noauth").replace("{corrida_id}", "org-noauth").replace(
                         "{empresa_id}", "estudio-imagineering-hub"
                     ).replace("{departamento_id}", "blue_sky_imagineering").replace("{gate_id}", "g1").replace(
@@ -1112,15 +1150,32 @@ class VerificarIteracion14OR27(unittest.TestCase):
         self.assertGreaterEqual(len(server.ROUTERS_DOMINIO), 6)
         lineas_server = len((RAIZ / "app" / "server.py").read_text(encoding="utf-8").splitlines())
         self.assertLess(lineas_server, 1850, f"app/server.py debe mantenerse modularizado (<1850 líneas, actual={lineas_server})")
-        rutas_api = [r for r in server.app.routes if isinstance(r, APIRoute) and r.path.startswith("/api/")]
+        rutas_api = [
+            r for r in server.app.routes
+            if str(getattr(r, "path", "")).startswith("/api/") and getattr(r, "methods", None)
+        ]
+        if not rutas_api:
+            rutas_api = [
+                r for dom in server.ROUTERS_DOMINIO
+                for r in getattr(dom, "routes", ())
+                if str(getattr(r, "path", "")).startswith("/api/") and getattr(r, "methods", None)
+            ]
         self.assertGreaterEqual(len(rutas_api), 80)
-        for r_api in rutas_api:
-            deps_calls = {d.call for d in r_api.dependant.dependencies}
+        for dom in server.ROUTERS_DOMINIO:
+            deps_router = {d.dependency for d in getattr(dom, "dependencies", ())}
             self.assertIn(
                 verificar_acceso_router,
-                deps_calls,
-                f"Ruta {r_api.path} carece de Depends(verificar_acceso_router) por construcción",
+                deps_router,
+                f"Router {dom} carece de Depends(verificar_acceso_router) por construcción",
             )
+        for r_api in rutas_api:
+            if hasattr(r_api, "dependant") and hasattr(r_api.dependant, "dependencies"):
+                deps_calls = {d.call for d in r_api.dependant.dependencies}
+                self.assertIn(
+                    verificar_acceso_router,
+                    deps_calls,
+                    f"Ruta {r_api.path} carece de Depends(verificar_acceso_router) por construcción",
+                )
 
         self.assertEqual(empresas_taller_comun.hex_a_rgb("#1a2b3c"), (26, 43, 60))
         self.assertEqual(empresas_taller_comun.formatear_timestamp_srt(65.25), "00:01:05,250")

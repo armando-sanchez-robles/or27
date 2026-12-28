@@ -268,7 +268,7 @@ def columnas_faltantes_esquema_pg(*, conn=None) -> list[str]:
 
     if conn is not None:
         return migraciones.columnas_faltantes_pg(conn=conn)
-    if not os.getenv("OR27_PG_DSN") and not os.getenv("OR27_CLOUDSQL_CONNECTION_NAME"):
+    if not os.getenv("OR27_DB_DSN") and not os.getenv("OR27_PG_DSN") and not os.getenv("OR27_CLOUDSQL_CONNECTION_NAME"):
         return []
     try:
         with conexion_pg() as c:
@@ -306,8 +306,20 @@ def asegurar_esquema_postgres_completo(*, auto_migrar: bool = True, conn=None) -
             "columnas_faltantes": cols_faltantes,
         }
     res_admin = {}
+    dsn_directo = (os.getenv("OR27_DB_DSN") or os.getenv("OR27_PG_DSN") or "").strip()
     if conn is not None and not faltantes and cols_faltantes:
         migraciones.aplicar_migraciones_postgres(conn)
+    elif dsn_directo:
+        import psycopg
+
+        boot_conn = psycopg.connect(dsn_directo, autocommit=True)
+        try:
+            boot_conn.execute(SCHEMA_SQL.read_text(encoding="utf-8"))
+        finally:
+            boot_conn.close()
+        with conexion_pg() as c_mig:
+            migraciones.aplicar_migraciones_postgres(c_mig)
+        res_admin = {"instance": "dsn_directo", "database": "postgres"}
     else:
         res_admin = aplicar_esquema_admin_gcp()
         try:
@@ -435,8 +447,8 @@ def drenar_spool() -> int:
                         )
                         cur.execute(
                             """INSERT INTO orquestador.event_log
-                               (seq, task_id, turno, event_type, trace_id, parent_event_id, actor, payload, prev_hash, entry_hash, created)
-                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)""",
+                               (seq, task_id, turno, event_type, trace_id, parent_event_id, actor, payload, prev_hash, entry_hash, orden_tarea, created)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s)""",
                             (
                                 next_seq_ev,
                                 tid_ev,
@@ -448,6 +460,7 @@ def drenar_spool() -> int:
                                 payload_canon,
                                 prev_h,
                                 entry_h,
+                                orden_ev,
                                 created_ev,
                             ),
                         )
