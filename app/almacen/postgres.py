@@ -341,22 +341,27 @@ def asegurar_esquema_postgres_completo(*, auto_migrar: bool = True, conn=None) -
     }
 
 
-def guardar_en_spool(evento: dict) -> None:
-    linea = json.dumps(evento, ensure_ascii=False, separators=(",", ":")) + "\n"
-    with _SPOOL_LOCK:
-        with ruta_spool().open("a", encoding="utf-8") as handle:
-            handle.write(linea)
-            handle.flush()
+# Spool de eventos (I16-3.5). Tres clases de archivo junto a `spool-eventos.jsonl`:
+#   spool-eventos.jsonl                  -> donde se anota; solo se toca con el candado entre procesos tomado.
+#   spool-eventos.drenando-<pid>-<ns>.jsonl -> lote reclamado por un drenado (renombrado atómico del anterior).
+#   spool-eventos.aparte-<pid>-<id>.jsonl   -> evento anotado sin poder tomar el candado a tiempo; nunca se pierde.
+# El drenado es idempotente por identidad de evento (tarea, tipo, instante y payload canónico), comprobada en la misma
+# transacción que inserta: repetir un lote tras un corte entre el COMMIT y el borrado del archivo no duplica nada.
+_DRENADO_LOCK = threading.Lock()
+_ESPERA_CANDADO_APPEND_S = 1.0
+_EDAD_LOTE_AJENO_S = 120.0
+_INTERVALO_REVISION_RESTOS_S = 30.0
+_RESTOS = {"hay": True, "revisado": 0.0}
 
 
-def _lock_spool_interproceso(lock_path):
+def _lock_spool_interproceso(lock_path, espera_s: float = 5.0):
     from contextlib import contextmanager
 
     @contextmanager
     def _ctx():
         fd = None
         inicio = time.monotonic()
-        while time.monotonic() - inicio < 5.0:
+        while True:
             try:
                 lock_path.parent.mkdir(parents=True, exist_ok=True)
                 fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -369,7 +374,11 @@ def _lock_spool_interproceso(lock_path):
                         continue
                 except OSError:
                     pass
-                time.sleep(0.02)
+            except PermissionError:
+                pass  # Windows: el otro proceso está borrando el candado en este instante
+            if time.monotonic() - inicio >= espera_s:
+                break
+            time.sleep(0.02)
         try:
             yield fd is not None
         finally:
@@ -386,22 +395,95 @@ def _lock_spool_interproceso(lock_path):
     return _ctx()
 
 
-def drenar_spool() -> int:
+def _linea_spool(evento: dict) -> str:
+    return json.dumps(evento, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
+def _anotar_en_spool(texto: str) -> None:
+    """Añade líneas al spool con el candado entre procesos; si no lo obtiene a tiempo, las deja en un archivo aparte."""
+    import uuid
+
     archivo = ruta_spool()
-    if not archivo.is_file() or archivo.stat().st_size == 0:
-        return 0
-    with _SPOOL_LOCK, _lock_spool_interproceso(archivo.with_suffix(".lock")) as obtuvo_lock:
-        if not obtuvo_lock or not archivo.is_file():
-            return 0
-        lineas = [l for l in archivo.read_text(encoding="utf-8").splitlines() if l.strip()]
-        if not lineas:
-            archivo.unlink(missing_ok=True)
-            return 0
-        pendientes = [json.loads(l) for l in lineas]
-        retenidos_huerfanos: list[dict] = []
-        drenados = 0
-        ahora_ts = time.time()
+    with _SPOOL_LOCK:
+        with _lock_spool_interproceso(archivo.with_suffix(".lock"), _ESPERA_CANDADO_APPEND_S) as obtuvo_lock:
+            if obtuvo_lock:
+                with archivo.open("a", encoding="utf-8") as handle:
+                    handle.write(texto)
+                    handle.flush()
+                return
+        aparte = archivo.with_name(f"{archivo.stem}.aparte-{os.getpid()}-{uuid.uuid4().hex}.jsonl")
+        tmp = aparte.with_suffix(".tmp")
+        tmp.write_text(texto, encoding="utf-8")
+        os.replace(tmp, aparte)
+        _RESTOS["hay"] = True
+
+
+def guardar_en_spool(evento: dict) -> None:
+    _anotar_en_spool(_linea_spool(evento))
+
+
+def _reclamar_lotes_spool(archivo) -> list:
+    """Renombra el spool a un lote propio (bajo candado) y suma lotes pendientes de drenados anteriores."""
+    propio = None
+    if archivo.is_file():
+        with _SPOOL_LOCK, _lock_spool_interproceso(archivo.with_suffix(".lock")) as obtuvo_lock:
+            if obtuvo_lock and archivo.is_file():
+                try:
+                    if archivo.stat().st_size == 0:
+                        archivo.unlink(missing_ok=True)
+                    else:
+                        destino = archivo.with_name(f"{archivo.stem}.drenando-{os.getpid()}-{time.time_ns()}.jsonl")
+                        os.replace(archivo, destino)
+                        propio = destino
+                except OSError:
+                    propio = None  # otro proceso lo tiene abierto: se reintenta en el siguiente drenado
+    ahora_mono = time.monotonic()
+    revisar = propio is not None or _RESTOS["hay"] or ahora_mono - _RESTOS["revisado"] >= _INTERVALO_REVISION_RESTOS_S
+    if not revisar:
+        return []
+    _RESTOS["revisado"] = ahora_mono
+    _RESTOS["hay"] = False
+    marca_propia = f".drenando-{os.getpid()}-"
+    ahora = time.time()
+    previos = []
+    for lote in archivo.parent.glob(f"{archivo.stem}.drenando-*.jsonl"):
+        if lote == propio:
+            continue
         try:
+            mtime = lote.stat().st_mtime
+        except OSError:
+            continue
+        # Un lote de otro proceso puede estar drenándose ahora mismo: solo se adopta si lleva tiempo abandonado.
+        if marca_propia in lote.name or ahora - mtime > _EDAD_LOTE_AJENO_S:
+            previos.append((mtime, lote))
+    lotes = [l for _m, l in sorted(previos, key=lambda x: (x[0], x[1].name))]
+    if propio is not None:
+        lotes.append(propio)
+    lotes.extend(sorted(archivo.parent.glob(f"{archivo.stem}.aparte-*.jsonl")))
+    return lotes
+
+
+def _drenar_lote_spool(lote) -> int | None:
+    """Inserta en `event_log` los eventos de un lote. Devuelve los insertados, o `None` si la base no respondió."""
+    try:
+        lineas = [l for l in lote.read_text(encoding="utf-8").splitlines() if l.strip()]
+    except FileNotFoundError:
+        return 0
+    pendientes: list[dict] = []
+    ilegibles: list[str] = []
+    for linea in lineas:
+        try:
+            ev_leido = json.loads(linea)
+            if not isinstance(ev_leido, dict) or "task_id" not in ev_leido or "event_type" not in ev_leido:
+                raise ValueError("evento incompleto")
+            pendientes.append(ev_leido)
+        except ValueError:
+            ilegibles.append(linea)
+    retenidos_huerfanos: list[dict] = []
+    drenados = 0
+    ahora_ts = time.time()
+    try:
+        if pendientes:
             from .. import cumplimiento, eventos as ev_mod
 
             with conexion_pg() as conn:
@@ -415,6 +497,17 @@ def drenar_spool() -> int:
                                 retenidos_huerfanos.append(ev)
                             continue
                         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (tid_ev,))
+                        created_ev = round(float(ev.get("created") or time.time()), 6)
+                        payload_limpio = ev_mod._sanitizar_valor_evento_dlp(ev.get("payload", {}))
+                        payload_canon = cumplimiento.payload_canonico_json(payload_limpio)
+                        cur.execute(
+                            """SELECT 1 AS ok FROM orquestador.event_log
+                               WHERE task_id = %s AND event_type = %s AND created = %s AND payload = %s::jsonb
+                               LIMIT 1""",
+                            (tid_ev, str(ev["event_type"]), created_ev, payload_canon),
+                        )
+                        if cur.fetchone() is not None:
+                            continue  # ya confirmado por un drenado anterior de este mismo lote
                         cur.execute("SELECT nextval(pg_get_serial_sequence('orquestador.event_log', 'seq')) AS next_seq")
                         next_seq_ev = int((cur.fetchone() or {}).get("next_seq") or 0)
                         cur.execute(
@@ -431,9 +524,6 @@ def drenar_spool() -> int:
                         prev_h = str(st_row.get("tip") or "") or cumplimiento.HASH_GENESIS
                         turno_ev = int(ev.get("turno", 1))
                         actor_ev = str(ev.get("actor", ""))
-                        created_ev = round(float(ev.get("created") or time.time()), 6)
-                        payload_limpio = ev_mod._sanitizar_valor_evento_dlp(ev.get("payload", {}))
-                        payload_canon = cumplimiento.payload_canonico_json(payload_limpio)
                         entry_h = cumplimiento.calcular_hash_evento_auditoria(
                             task_id=tid_ev,
                             turno=turno_ev,
@@ -469,19 +559,43 @@ def drenar_spool() -> int:
                                 tid_ev, last_seq=next_seq_ev, count=orden_ev, tip_hash=entry_h
                             )
                         drenados += 1
-            if retenidos_huerfanos:
-                tmp_sp = archivo.with_suffix(".tmp")
-                tmp_sp.write_text(
-                    "".join(json.dumps(x, ensure_ascii=False, separators=(",", ":")) + "\n" for x in retenidos_huerfanos),
-                    encoding="utf-8",
-                )
-                os.replace(tmp_sp, archivo)
-            else:
-                archivo.unlink(missing_ok=True)
-            return drenados
-        except Exception as exc:
-            logging.warning("Spool pendiente de drenar a Cloud SQL: %s", exc)
-            return 0
+    except Exception as exc:
+        logging.warning("Spool pendiente de drenar a Cloud SQL: %s", exc)
+        return None
+    # La transacción ya está confirmada. Si el proceso muere antes de borrar el lote, el siguiente drenado lo repite
+    # y la comprobación de identidad descarta lo ya insertado.
+    try:
+        if retenidos_huerfanos:
+            _anotar_en_spool("".join(_linea_spool(x) for x in retenidos_huerfanos))
+        if ilegibles:
+            logging.warning("Spool: %d línea(s) ilegible(s) apartadas en cuarentena.", len(ilegibles))
+            with lote.with_name(lote.name.split(".", 1)[0] + ".ilegible.txt").open("a", encoding="utf-8") as handle:
+                handle.write("\n".join(ilegibles) + "\n")
+        lote.unlink(missing_ok=True)
+    except OSError as exc:
+        logging.warning("Spool: no se pudo cerrar el lote %s: %s", lote.name, exc)
+    return drenados
+
+
+def drenar_spool() -> int:
+    archivo = ruta_spool()
+    if not _DRENADO_LOCK.acquire(blocking=False):
+        return 0
+    try:
+        lotes = _reclamar_lotes_spool(archivo)
+        total = 0
+        fallo = False
+        for lote in lotes:
+            insertados = _drenar_lote_spool(lote)
+            if insertados is None:
+                fallo = True
+                break
+            total += insertados
+        if lotes:
+            _RESTOS["hay"] = fallo or any(archivo.parent.glob(f"{archivo.stem}.*-*.jsonl"))
+        return total
+    finally:
+        _DRENADO_LOCK.release()
 
 
 def aplicar_esquema_admin_gcp() -> dict:

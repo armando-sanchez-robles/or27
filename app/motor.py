@@ -529,7 +529,11 @@ Detalle de la prueba propia fallida: """ + str(fallo_interno or "Sin fallo de pr
             )
             gate_id_cons = f"consenso-t{turno(t)}-r{ronda}"
             res_gate_prev = (flow.get("gates_resueltos") or {}).get(gate_id_cons) or {}
-            if consenso["escalar_a_humano"] and res_gate_prev.get("decision") not in ("aprobar", "rechazar"):
+            if not consenso["escalar_a_humano"]:
+                # I16-3.3: sin desacuerdo no hay nada que desempatar; una
+                # resolución previa del gate no puede imponerse al consenso.
+                juicio["veredicto"] = consenso["veredicto_consenso"]
+            elif res_gate_prev.get("decision") not in ("aprobar", "rechazar"):
                 juicio["veredicto"] = "INCIERTO"
                 resumen_votos = ", ".join(f"{v['modelo']} ({v['familia']})={v['veredicto']}" for v in votos)
                 juicio["evidencia"] += f"\nDesacuerdo entre familias independientes (H={consenso['entropia_h']} bits): {resumen_votos}."
@@ -552,6 +556,7 @@ Detalle de la prueba propia fallida: """ + str(fallo_interno or "Sin fallo de pr
                     "motivo": resumen_votos,
                     "ronda": ronda,
                     "turno": turno(t),
+                    "requested_at": time.time(),
                 }
                 eventos.BUS.emitir(
                     t["id"],
@@ -573,14 +578,82 @@ Detalle de la prueba propia fallida: """ + str(fallo_interno or "Sin fallo de pr
                         ev_item["evidencia"] = "Desempate humano HITL aprobado."
             elif res_gate_prev.get("decision") == "rechazar":
                 juicio["veredicto"] = "RECHAZADO"
-            elif not consenso["escalar_a_humano"]:
-                juicio["veredicto"] = consenso["veredicto_consenso"]
     if juicio["veredicto"] == "APROBADO" and independiente and independiente.get("ok") is False:
         if verificacion.reparar(t, selector, independiente, juicio, revisor=revisor):
             independiente = verificacion.ejecutar(t, proyecto_actual(t))
             if independiente and independiente.get("ok") is True:
                 juicio["evidencia"] += ("\nLa suite independiente se corrigió sin eliminar pruebas contractuales "
                                         "y su nueva ejecución terminó en verde.")
+    aplicar_vetos_deterministas(
+        juicio, independiente, propias, ronda=ronda, es_py_req=es_py_req, es_node_req=es_node_req,
+        es_node_mixto=es_texto and verificacion.requerido_node_adicional(t["plan"]),
+    )
+    guardar_juicio(t, juicio, revisor)
+
+
+def _markdown_dictamen(juicio) -> str:
+    md = f"# Veredicto: {juicio['veredicto']}\n\n{juicio['evidencia']}\n"
+    for evaluacion in juicio.get("evaluaciones", []):
+        md += (f"\n- {evaluacion['id']} · {evaluacion['estado']} · {evaluacion['requisito']}: "
+               f"{evaluacion['evidencia']}\n")
+    if (juicio.get("cambios") or "").strip():
+        md += "\n## Cambios o comprobaciones\n\n" + juicio["cambios"] + "\n"
+    return md
+
+
+def reescribir_ultimo_dictamen(t):
+    """Vuelve a escribir revision.md y el veredicto de la tarea desde el último dictamen del turno."""
+    actuales = dictamenes_actuales(t)
+    if not actuales:
+        return
+    ult = actuales[-1]
+    md = _markdown_dictamen(ult)
+    root = db.TASKS / t["id"] / "revisiones"
+    db.guardar(root / f"turno-{turno(t)}-revision-{t['flujo']['ronda']}.md", md)
+    db.guardar(root / "revision.md", md)
+    if ult["veredicto"] == "APROBADO":
+        t["flujo"].pop("incertidumbre", None)
+    t["review"] = md
+    t["veredicto"] = ult["veredicto"]
+
+
+def aplicar_decision_humana_consenso(t, decision, comentario=""):
+    """Registra en el último dictamen el desempate humano de un desacuerdo multi-familia (I16-3.3).
+
+    Modifica `t` en memoria y los archivos de revisión; quien llama persiste con
+    `db.actualizar`. Devuelve False si el dictamen no estaba pendiente de
+    desempate (no hay evaluación U-ENTROPIA-H en INCIERTO).
+    """
+    actuales = dictamenes_actuales(t)
+    ult = actuales[-1] if actuales else None
+    entropia = [
+        e for e in ((ult or {}).get("evaluaciones") or ())
+        if isinstance(e, dict) and e.get("id") == "U-ENTROPIA-H"
+    ]
+    if ult is None or not entropia or ult.get("veredicto") != "INCIERTO":
+        return False
+    aprobado = decision == "aprobar"
+    nota = f"Desempate humano HITL {'aprobado' if aprobado else 'rechazado'} ({comentario or 'sin comentario'})."
+    ult["veredicto"] = "APROBADO" if aprobado else "RECHAZADO"
+    ult["cambios"] = "" if aprobado else (comentario or "El operador humano rechazó la entrega en el desempate.")
+    ult["evidencia"] = (ult.get("evidencia") or "") + "\n" + nota
+    for e in entropia:
+        e["estado"] = "CUMPLE" if aprobado else "FALLA"
+        e["evidencia"] = nota
+    if not aprobado:
+        t["flujo"].pop("incertidumbre", None)
+    reescribir_ultimo_dictamen(t)
+    return True
+
+
+def aplicar_vetos_deterministas(juicio, independiente, propias, *, ronda, es_py_req, es_node_req, es_node_mixto=False):
+    """Vetos que ningún revisor ni aprobación humana puede anular (I16-3.3).
+
+    Actúan sobre un veredicto APROBADO y lo degradan si la evidencia ejecutable
+    no lo respalda: suite independiente que no terminó en verde, pruebas Node
+    del productor en rojo o artefactos inválidos. Se llaman después del
+    consenso y otra vez después de un desempate humano.
+    """
     if (juicio["veredicto"] == "APROBADO" and (es_py_req or es_node_req)
             and (not independiente or independiente.get("ok") is not True)):
         rojo = independiente and independiente.get("ok") is False
@@ -595,8 +668,11 @@ Detalle de la prueba propia fallida: """ + str(fallo_interno or "Sin fallo de pr
             "id": "U-INDEPENDIENTE", "requisito": "Verificación independiente válida y superada",
             "estado": "FALLA" if veredicto == "RECHAZADO" else "INCIERTO",
             "evidencia": detalle or "No se obtuvo una ejecución independiente concluyente."})
-    if juicio["veredicto"] == "APROBADO" and es_node_req and propias and any(r.get("ok") is False for r in propias):
-        detalle_pn = next(((r.get("salida") or r.get("error", ""))[-4000:] for r in propias if r.get("ok") is False), "")
+    # En proyectos mixtos Python + Node solo cuentan aquí las pruebas Node del
+    # productor; las de Python ya las contrasta el revisor con la suite independiente.
+    propias_node = [r for r in (propias or ()) if str(r.get("patron") or "").startswith("*.test.")] if es_node_mixto and not es_node_req else propias
+    if juicio["veredicto"] == "APROBADO" and (es_node_req or es_node_mixto) and propias_node and any(r.get("ok") is False for r in propias_node):
+        detalle_pn = next(((r.get("salida") or r.get("error", ""))[-4000:] for r in propias_node if r.get("ok") is False), "")
         juicio["veredicto"] = "RECHAZADO"
         juicio["evidencia"] += "\nLas pruebas Node.js/TypeScript del productor fallaron en contenedor aislado."
         juicio["cambios"] = "Corrige los fallos de las pruebas Node.js/TypeScript:\n" + detalle_pn
@@ -623,7 +699,7 @@ Detalle de la prueba propia fallida: """ + str(fallo_interno or "Sin fallo de pr
             "estado": "FALLA",
             "evidencia": resumen_art,
         })
-    guardar_juicio(t, juicio, revisor)
+    return juicio
 
 
 def guardar_juicio(t, juicio, revisor):
@@ -940,22 +1016,30 @@ def ejecutar(tid):
                     # B3: Si reanudamos tras desempate humano HITL sobre gate de consenso, aplicar el veredicto decidido por el humano
                     gid_actual = f"consenso-t{turno(t)}-r{flow['ronda']}"
                     res_h = (flow.get("gates_resueltos") or {}).get(gid_actual) or {}
-                    ult_d = dictamenes_actuales(t)[-1] if dictamenes_actuales(t) else None
-                    if res_h.get("decision") == "aprobar" and ult_d is not None and t.get("veredicto") == "INCIERTO":
-                        tiene_entropia = any(
-                            isinstance(ev_i, dict) and ev_i.get("id") == "U-ENTROPIA-H"
-                            for ev_i in (ult_d.get("evaluaciones") or ())
+                    if (
+                        res_h.get("decision") == "aprobar"
+                        and t.get("veredicto") == "INCIERTO"
+                        and aplicar_decision_humana_consenso(t, "aprobar", res_h.get("comentario") or "")
+                    ):
+                        # I16-3.3: la aprobación humana desempata revisores; no
+                        # anula una comprobación ejecutable. Los vetos se vuelven
+                        # a evaluar con evidencia recién ejecutada.
+                        es_texto_h = flow.get("modo", "texto") == "texto"
+                        es_py_h = es_texto_h and verificacion.requerido(t["plan"])
+                        es_node_h = es_texto_h and verificacion.requerido_node(t["plan"])
+                        propias_h = probar_proyecto(t, completo)
+                        independiente = verificacion.ejecutar(t, completo)
+                        aplicar_vetos_deterministas(
+                            dictamenes_actuales(t)[-1],
+                            independiente,
+                            propias_h,
+                            ronda=flow["ronda"],
+                            es_py_req=es_py_h,
+                            es_node_req=es_node_h,
+                            es_node_mixto=es_texto_h and verificacion.requerido_node_adicional(t["plan"]),
                         )
-                        if tiene_entropia:
-                            ult_d["veredicto"] = "APROBADO"
-                            ult_d["cambios"] = ""
-                            for ev_i in ult_d.get("evaluaciones") or ():
-                                if isinstance(ev_i, dict) and ev_i.get("id") == "U-ENTROPIA-H":
-                                    ev_i["estado"] = "CUMPLE"
-                                    ev_i["evidencia"] = f"Desempate humano HITL aprobado ({res_h.get('comentario') or 'sin comentario'})."
-                            flow.pop("incertidumbre", None)
-                            md_ap = f"# Veredicto: APROBADO\n\n{ult_d['evidencia']}\n\nDesempate humano HITL aprobado.\n"
-                            db.actualizar(t, review=md_ap, veredicto="APROBADO")
+                        reescribir_ultimo_dictamen(t)
+                        db.actualizar(t, review=t["review"], veredicto=t["veredicto"])
 
                 # U-2.7: Si consenso_frontera u otra compuerta abrió un gate HITL pendiente, pausar en esperando_aprobacion
                 if flow.get("gates_pendientes"):
@@ -1031,6 +1115,7 @@ def ejecutar(tid):
                         {"signal": estado_conv["motivo_paro"], "archivo": f"ronda {flow['ronda']}"},
                         turno=turno(t),
                     )
+                cola.exigir_lease_vigente(tid)
                 leer_version(t, publicar=True)
                 materializar(t)
                 cierre = autonomia.verificar_cierre_final(t)
@@ -1054,7 +1139,38 @@ def ejecutar(tid):
                 db.actualizar(t, status=status, stage=stage, snapshot=True)
                 return
     except db.ConflictoEstado:
-        logging.info("Se descarta un resultado obsoleto de la tarea %s", tid)
+        # I16-3.1: un conflicto nunca termina en silencio. Si otro worker es el
+        # dueño (lease perdido o job posterior) el resultado se descarta; si la
+        # tarea se quedó activa sin nadie que la mueva, se cierra como
+        # interrumpida para que pueda reanudarse.
+        try:
+            cola.exigir_lease_vigente(tid)
+            sigue_siendo_dueno = True
+        except db.ConflictoEstado:
+            sigue_siendo_dueno = False
+        if not sigue_siendo_dueno or cola.tiene_trabajo_posterior_activo(tid, cola.obtener_job_activo()):
+            logging.info("Se descarta un resultado obsoleto de la tarea %s", tid)
+            return
+        for _ in range(3):
+            t_conf = db.obtener(tid)
+            if t_conf["status"] not in ("pendiente", "ejecutando"):
+                logging.info("Se descarta un resultado obsoleto de la tarea %s (ya está %s)", tid, t_conf["status"])
+                return
+            for paso in t_conf["plan"]:
+                if paso.get("estado") == "ejecutando":
+                    paso["estado"] = "interrumpido"
+            try:
+                db.actualizar(
+                    t_conf,
+                    status="interrumpida",
+                    stage="Interrumpida por un cambio concurrente",
+                    error="Otra operación modificó la tarea durante la ejecución. Reanúdala para continuar desde el último punto guardado.",
+                    snapshot=True,
+                )
+                logging.warning("Tarea %s interrumpida por conflicto de estado sin otro dueño", tid)
+                return
+            except db.ConflictoEstado:
+                continue
         return
     except cola.TrabajoCancelado as exc:
         if not cola.tiene_trabajo_posterior_activo(tid, cola.obtener_job_activo()):
@@ -1082,6 +1198,28 @@ def ejecutar(tid):
             str(exc),
             codigos_causa=getattr(exc, "codigos_causa", ()),
         )
+        # I16-3.1: si el usuario canceló mientras la llamada fallaba, manda la
+        # cancelación: no se reprograma ni se pisa `interrumpida` con `pendiente`.
+        cancelada = False
+        try:
+            cancelada = bool(cola.obtener_job_activo()) and cola.cancelacion_solicitada(tid)
+        except db.ConflictoEstado:
+            logging.info("Se descarta un fallo obsoleto de la tarea %s", tid)
+            return
+        if cancelada or db.obtener(tid)["status"] == "interrumpida":
+            t_canc = db.obtener(tid)
+            for paso in t_canc["plan"]:
+                if paso.get("estado") == "ejecutando":
+                    paso["estado"] = "interrumpido"
+            if t_canc["status"] in ("pendiente", "ejecutando"):
+                db.actualizar(
+                    t_canc,
+                    status="interrumpida",
+                    stage="Cancelada por el usuario",
+                    error="Ejecución cancelada por solicitud del usuario.",
+                    snapshot=True,
+                )
+            raise cola.TrabajoCancelado("Ejecución cancelada por solicitud del usuario.") from exc
         if es_transitorio and cola.intentos_restantes_job_activo() > 0:
             t_retry = db.obtener(tid)
             for paso in t_retry["plan"]:

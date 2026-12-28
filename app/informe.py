@@ -13,13 +13,23 @@ def informe_partes(step):
 
 
 def _clave_modulo_componente(item) -> str:
+    """Identidad de un componente: su ruta relativa completa normalizada (I16-3.5).
+
+    `pkg/util.py` y `otro/util.py` son componentes distintos; `.\\Pkg\\util.py` y `pkg/util.py` son el mismo.
+    """
     if not isinstance(item, dict):
         return ""
     for campo in ("modulo", "archivo", "ruta", "nombre"):
         val = item.get(campo)
         if isinstance(val, str) and val.strip():
-            return val.strip().replace("\\", "/").rsplit("/", 1)[-1].casefold()
+            partes = [p for p in val.strip().replace("\\", "/").split("/") if p and p != "."]
+            return "/".join(partes).casefold()
     return ""
+
+
+def _componente_eliminado(item) -> bool:
+    """Marca explícita de retirada: `{"modulo": "viejo.py", "estado": "eliminado"}` (I16-3.5)."""
+    return isinstance(item, dict) and str(item.get("estado") or "").strip().casefold() == "eliminado"
 
 
 def fusionar_valor(anterior, nuevo, seccion=""):
@@ -36,6 +46,9 @@ def fusionar_valor(anterior, nuevo, seccion=""):
     if isinstance(anterior, dict) and isinstance(nuevo, dict):
         salida = dict(anterior)
         for clave, valor in nuevo.items():
+            if seccion == "componentes" and _componente_eliminado(valor):
+                salida.pop(clave, None)
+                continue
             salida[clave] = fusionar_valor(salida.get(clave), valor, clave)
         return salida
     if isinstance(anterior, list) and isinstance(nuevo, list):
@@ -140,6 +153,8 @@ def fusionar_valor(anterior, nuevo, seccion=""):
         salida = list(anterior)
         if seccion == "componentes":
             # #32.2: En `componentes`, identificar siempre por módulo/archivo primero para no perder módulos previos (ej. persistencia.py en A4 T2)
+            # I16-3.5: la identidad es la ruta relativa completa, y `estado: "eliminado"` retira el componente.
+            salida = [c for c in salida if not _componente_eliminado(c)]
             por_modulo = {}
             for i_c, act_c in enumerate(salida):
                 km = _clave_modulo_componente(act_c)
@@ -147,6 +162,17 @@ def fusionar_valor(anterior, nuevo, seccion=""):
                     por_modulo[km] = i_c
             for item in nuevo:
                 km_n = _clave_modulo_componente(item)
+                if _componente_eliminado(item):
+                    i_baja = por_modulo.pop(km_n, None) if km_n else None
+                    if i_baja is None and isinstance(item.get("id"), (str, int)):
+                        i_baja = next((i for i, act in enumerate(salida)
+                                       if isinstance(act, dict) and act.get("id") == item["id"]), None)
+                    if i_baja is not None:
+                        km_baja = _clave_modulo_componente(salida[i_baja])
+                        if por_modulo.get(km_baja) == i_baja:
+                            por_modulo.pop(km_baja, None)
+                        salida[i_baja] = None
+                    continue
                 if km_n and km_n in por_modulo:
                     i_dest = por_modulo[km_n]
                     prev_c = salida[i_dest]
@@ -161,7 +187,7 @@ def fusionar_valor(anterior, nuevo, seccion=""):
                     if km_n:
                         por_modulo[km_n] = len(salida)
                     salida.append(item)
-            return salida
+            return [c for c in salida if c is not None]
         identificadores = {item["id"]: i for i, item in enumerate(salida)
                            if isinstance(item, dict) and isinstance(item.get("id"), (str, int))}
         identidades = {"componentes": ("nombre", "ruta", "modulo", "archivo")}
@@ -319,7 +345,7 @@ Devuelve exactamente la ruta {nombre} en archivos; es un nombre interno, no una 
 Este fragmento debe contener únicamente las secciones nuevas o modificadas correspondientes a los criterios indicados.
 No repitas secciones de otros fragmentos. No incluyas cercos Markdown.
 El informe anterior se conserva como base y los fragmentos se combinarán por claves e identificadores id.
-En componentes usa modulo como identidad estable. Al actualizar una secuencia con orden, devuélvela completa y depurada.
+En componentes usa modulo como identidad estable, con su ruta relativa completa (pkg/util.py y otro/util.py son componentes distintos). Para retirar un componente obsoleto envíalo con su modulo y "estado": "eliminado". Al actualizar una secuencia con orden, devuélvela completa y depurada.
 Si incluyes una lista de texto existente, devuélvela completa con sus elementos vigentes y nuevos, sin duplicados ni referencias obsoletas; no envíes solo el incremento. Si sustituyes o renumeras casos, actualiza todas las referencias cruzadas y elimina las listas que declares retiradas.
 No añadas variantes parafraseadas del mismo caso o límite, identificadores de trabajos o eventos internos, ni metadatos de fragmentación.
 Conserva coherencia con las partes anteriores y no omitas los campos exigidos por tu parte.

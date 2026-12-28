@@ -497,7 +497,7 @@ class PuenteControlOR27:
             motor.ejecutar(tid)
         else:
             t_act = db.obtener(tid)
-            cola.encolar_trabajo(tid, turno=db.turno_actual(t_act), idempotency_key=f"{tid}:t1:g0")
+            cola.encolar_trabajo(tid, turno=db.turno_actual(t_act), idempotency_key=f"{tid}:t1:g0", exclusivo=True)
         return self.obtener_estado_tarea(tid, wait_seconds=0)
 
     def obtener_estado_tarea(self, task_id: str, *, wait_seconds: int = 0) -> dict:
@@ -558,8 +558,8 @@ class PuenteControlOR27:
         server._aplicar_cuota_rpm_tpm(vk, payload["mensaje"])
         t = server.tarea(task_id)
         self._exigir_tenant_tarea(t, vk)
-        if t["status"] in ("pendiente", "ejecutando"):
-            raise ErrorServidorMCPOR27("La tarea aún tiene un turno en ejecución.")
+        if t["status"] in ("pendiente", "ejecutando", "esperando_aprobacion") or cola.tiene_trabajo_activo(task_id):
+            raise ErrorServidorMCPOR27("La tarea aún tiene un turno en ejecución o una aprobación pendiente.")
         msg_limpio = server.validar_solicitud(payload["mensaje"], payload["preferencia"])
         g0_t = compuertas.evaluar_g0(msg_limpio)
         if payload["perfil_mcp"] == "P1" and g0_t["contiene_sensibles"]:
@@ -584,7 +584,12 @@ class PuenteControlOR27:
             t_act = db.obtener(task_id)
             turno = db.turno_actual(t_act)
             gen = int(t_act.get("generation", 0) or 0)
-            cola.encolar_trabajo(task_id, turno=turno, idempotency_key=f"{task_id}:t{turno}:g{gen}")
+            try:
+                cola.encolar_trabajo(
+                    task_id, turno=turno, idempotency_key=f"{task_id}:t{turno}:g{gen}", exclusivo=True
+                )
+            except cola.TrabajoYaActivo:
+                raise ErrorServidorMCPOR27("La tarea ya tiene una ejecución en curso o en cola.") from None
         return self.obtener_estado_tarea(task_id, wait_seconds=0)
 
     def leer_artefacto(self, task_id: str, ruta: str, *, include_base64: bool = False) -> dict:

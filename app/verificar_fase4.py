@@ -254,7 +254,16 @@ class VerificarFase4(unittest.TestCase):
             "version": 1,
             "sha256": sha,
         }
+        t["flujo"].setdefault("gates_pendientes", {})["egress-api"] = {"gate_id": "egress-api", "titulo": "Salida a API"}
         db.actualizar(t, status="completada", stage="Entrega aprobada", veredicto="APROBADO")
+
+        # Un gate que nadie emitió no se puede resolver (I16-3.3)
+        r_inexistente = self.client.post(
+            f"/api/tareas/{tid}/gates/nunca-emitido",
+            json={"decision": "aprobar"},
+            headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": tok},
+        )
+        self.assertEqual(r_inexistente.status_code, 409)
 
         # Resolución de gate de aprobación humana
         r_gate = self.client.post(

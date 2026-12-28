@@ -128,6 +128,12 @@
   "estimacion_tokens": {
     "bytes_utf8_por_token": 3.8
   },
+  "gobierno_hitl": {
+    "gate_timeout_horas": 168,
+    "nota": "Plazo máximo que una tarea puede quedar en esperando_aprobacion. Vencido, el gate se cierra como expirado y la tarea pasa a incierta; no se aprueba ni se rechaza sola. 0 desactiva el vencimiento.",
+    "fecha": "2026-12-28",
+    "fuente": "Decisión operativa OR27 (ADR-052)"
+  },
   "ancla_auditoria_gcs": {
     "descripcion": "Punto de control externo de la cadena de auditoria (I16-1.2, ADR-050). Opt-in por configuracion operativa.",
     "bucket_prefijo": "or27-auditoria",

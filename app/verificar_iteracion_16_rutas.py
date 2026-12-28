@@ -744,5 +744,542 @@ class FusionSqliteCloudSql(unittest.TestCase):
         self.assertFalse(res["aplicado"])
 
 
+def _paso_texto(nombre="guia.txt"):
+    return {"titulo": "Redactar", "instruccion": "Entregar " + nombre, "tipo": "texto", "rutas": [nombre]}
+
+
+def _plan_texto():
+    return {"limite": "", "criterios": ["Guía completa"], "pasos": [_paso_texto()]}
+
+
+def _dictamen(veredicto):
+    estado = {"APROBADO": "CUMPLE", "RECHAZADO": "FALLA"}.get(veredicto, "INCIERTO")
+    return {
+        "veredicto": veredicto,
+        "evidencia": "ev",
+        "cambios": "" if veredicto == "APROBADO" else "Completar.",
+        "evaluaciones": [{"id": "R1", "requisito": "Guía completa", "estado": estado, "evidencia": "ev"}],
+    }
+
+
+class FlujosDeControl(_BaseCadena):
+    """I16-3.1 a I16-3.3 · Secuencias de la revalidación por HTTP, con el despachador real de dos workers.
+
+    Solo se sustituye la llamada al modelo (`proveedores.invocar`); la cola, el
+    motor, los leases y los endpoints son los de producción y `encolar` no se parchea.
+    """
+
+    def setUp(self):
+        super().setUp()
+        import threading
+        import time
+
+        from fastapi.testclient import TestClient
+
+        from app import cola, contratos, finops, gobierno_claves, proveedores, server
+
+        self.threading, self.time = threading, time
+        self.cola, self.cli, self.server, self.contratos = cola, proveedores, server, contratos
+        finops.asegurar_tabla_finops()
+        gobierno_claves.asegurar_tablas_gobierno()
+        rutas = mock.patch.dict(
+            proveedores.RUTAS,
+            {r.clave: proveedores.Ruta(**{**vars(r), "binario": ("simulado",)}) for r in proveedores.RUTAS.values()},
+        )
+        rutas.start()
+        self.addCleanup(rutas.stop)
+        self._cm = TestClient(server.app, base_url="http://127.0.0.1:8765")
+        self.client = self._cm.__enter__()
+        self.addCleanup(lambda: self._cm.__exit__(None, None, None))
+        self.H = dict(_NAVEGADOR)
+        self.H["X-OR27-Token"] = self.client.get("/api/sesion", headers=_NAVEGADOR).json()["csrf_token"]
+
+    # --- utilidades
+    def _modelo(self, funcion):
+        parche = mock.patch.object(self.cli, "invocar", side_effect=funcion)
+        parche.start()
+        self.addCleanup(parche.stop)
+        return parche
+
+    def _crear(self, **extra):
+        r = self.client.post(
+            "/api/tareas", json={"mensaje": "Crea un archivo de texto con patrones.", **extra}, headers=self.H
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()["id"]
+
+    def _post(self, ruta, cuerpo=None):
+        return self.client.post(ruta, json=cuerpo or {}, headers=self.H)
+
+    def _estado(self, tid):
+        return self.client.get("/api/tareas/" + tid).json()
+
+    def _esperar(self, condicion, segundos=30.0, mensaje="condición no alcanzada"):
+        fin = self.time.monotonic() + segundos
+        while self.time.monotonic() < fin:
+            valor = condicion()
+            if valor:
+                return valor
+            self.time.sleep(0.05)
+        self.fail(mensaje)
+
+    def _esperar_fuera(self, tid, estados=("pendiente", "ejecutando"), segundos=30.0):
+        return self._esperar(
+            lambda: (lambda t: t if t["status"] not in estados else None)(self._estado(tid)),
+            segundos,
+            f"la tarea sigue en {estados}",
+        )
+
+    def _jobs(self, tid):
+        with self.db.conexion() as conn:
+            return [dict(f) for f in conn.execute(
+                "SELECT status, attempt, cancel_requested, worker_id FROM jobs WHERE task_id = ? ORDER BY created", (tid,)
+            ).fetchall()]
+
+    def _sin_trabajo(self, tid):
+        return self._esperar(lambda: not self.cola.tiene_trabajo_activo(tid), 30.0, "el job no terminó")
+
+    def _respuesta_normal(self, r, schema, texto="texto"):
+        if schema == self.contratos.PLAN:
+            return _plan_texto(), r.canonico, None
+        if schema == self.contratos.REVISION_REQUISITOS:
+            return _dictamen("APROBADO"), r.canonico, None
+        return {"archivos": [{"ruta": "guia.txt", "contenido": texto}]}, r.canonico, None
+
+    # --- I16-3.1
+    def test_n1_mensajes_tras_cancelar_no_lanza_un_segundo_worker(self):
+        """El ataque: cancelar y enviar /mensajes mientras el primer worker sigue dentro del modelo."""
+        candado = self.threading.Lock()
+        activos, maximo, hilos = [0], [0], []
+        entrar, soltar = self.threading.Event(), self.threading.Event()
+
+        def modelo(r, prompt, schema):
+            if schema in (self.contratos.PLAN, self.contratos.REVISION_REQUISITOS):
+                return self._respuesta_normal(r, schema)
+            with candado:
+                activos[0] += 1
+                maximo[0] = max(maximo[0], activos[0])
+                hilos.append(self.threading.current_thread().name)
+                primero = len(hilos) == 1
+            if primero:
+                entrar.set()
+                soltar.wait(20)
+            with candado:
+                activos[0] -= 1
+            return self._respuesta_normal(r, schema)
+
+        self._modelo(modelo)
+        tid = self._crear()
+        self.assertTrue(entrar.wait(20))
+        self.assertEqual(self._post(f"/api/tareas/{tid}/cancelar").status_code, 200)
+        self.assertEqual(self._post(f"/api/tareas/{tid}/reanudar").status_code, 409)
+        r = self._post(f"/api/tareas/{tid}/mensajes", {"mensaje": "Ahora agrega un apartado de ejemplos."})
+        self.assertEqual(r.status_code, 409, r.text)
+        self.time.sleep(1.0)
+        self.assertEqual(maximo[0], 1, hilos)
+        self.assertEqual(len(self._jobs(tid)), 1)
+        self.assertEqual(self._estado(tid)["flujo"].get("turno", 1), 1)
+        soltar.set()
+        self._sin_trabajo(tid)
+        self.assertEqual(self._estado(tid)["status"], "interrumpida")
+        # Con el worker ya fuera, la misma petición se admite y la tarea termina.
+        r = self._post(f"/api/tareas/{tid}/mensajes", {"mensaje": "Ahora agrega un apartado de ejemplos."})
+        self.assertEqual(r.status_code, 200, r.text)
+        final = self._esperar_fuera(tid)
+        self.assertEqual(final["status"], "completada", final.get("error"))
+        self.assertEqual(maximo[0], 1)
+
+    def test_n2_gate_inexistente_con_la_tarea_en_vuelo_no_la_deja_huerfana(self):
+        entrar, soltar = self.threading.Event(), self.threading.Event()
+
+        def modelo(r, prompt, schema):
+            if schema not in (self.contratos.PLAN, self.contratos.REVISION_REQUISITOS):
+                entrar.set()
+                soltar.wait(20)
+            return self._respuesta_normal(r, schema)
+
+        self._modelo(modelo)
+        tid = self._crear()
+        self.assertTrue(entrar.wait(20))
+        r = self._post(f"/api/tareas/{tid}/gates/cualquier-cosa-inexistente", {"decision": "aprobar"})
+        self.assertEqual(r.status_code, 409, r.text)
+        soltar.set()
+        final = self._esperar_fuera(tid)
+        self.assertEqual(final["status"], "completada", final.get("error"))
+        self.assertNotIn("cualquier-cosa-inexistente", final["flujo"].get("gates_resueltos") or {})
+        # Tampoco se puede dejar aprobado por adelantado un gate que nadie emitió.
+        r = self._post(f"/api/tareas/{tid}/gates/consenso-t2-r1", {"decision": "aprobar"})
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(self._estado(tid)["flujo"].get("gates_resueltos") or {}, {})
+
+    def test_n2_un_conflicto_de_escritura_no_deja_la_tarea_ejecutando(self):
+        """Si algo escribe la tarea mientras el worker produce, el worker no puede terminar en silencio."""
+        entrar, soltar = self.threading.Event(), self.threading.Event()
+
+        def modelo(r, prompt, schema):
+            if schema not in (self.contratos.PLAN, self.contratos.REVISION_REQUISITOS):
+                entrar.set()
+                soltar.wait(20)
+            return self._respuesta_normal(r, schema)
+
+        self._modelo(modelo)
+        tid = self._crear()
+        self.assertTrue(entrar.wait(20))
+        t = self.db.obtener(tid)
+        t["flujo"]["nota_externa"] = "escritura concurrente"
+        self.db.actualizar(t)
+        soltar.set()
+        self._sin_trabajo(tid)
+        final = self._esperar_fuera(tid)
+        self.assertIn(final["status"], ("interrumpida", "completada"), final)
+        if final["status"] == "interrumpida":
+            self.assertTrue(final["reanudable"])
+            self.assertEqual(self._post(f"/api/tareas/{tid}/reanudar").status_code, 200)
+            self.assertEqual(self._esperar_fuera(tid)["status"], "completada")
+
+    def test_n3_cancelar_durante_un_fallo_transitorio_no_deja_pendiente_sin_job(self):
+        entrar, soltar = self.threading.Event(), self.threading.Event()
+        fallar = [True]
+
+        def modelo(r, prompt, schema):
+            if fallar[0]:
+                entrar.set()
+                soltar.wait(20)
+                raise self.cli.Fallo("tiempo", "Límite")
+            return self._respuesta_normal(r, schema)
+
+        self._modelo(modelo)
+        tid = self._crear()
+        self.assertTrue(entrar.wait(20))
+        self.assertEqual(self._post(f"/api/tareas/{tid}/cancelar").status_code, 200)
+        soltar.set()
+        self._sin_trabajo(tid)
+        self.time.sleep(0.3)
+        estado = self._estado(tid)
+        self.assertEqual(estado["status"], "interrumpida", (estado["stage"], self._jobs(tid)))
+        self.assertEqual([j["status"] for j in self._jobs(tid)], ["cancelled"])
+        fallar[0] = False
+        self.assertEqual(self._post(f"/api/tareas/{tid}/reanudar").status_code, 200)
+        self.assertEqual(self._esperar_fuera(tid)["status"], "completada")
+
+    def test_n3_trabajo_que_agota_reintentos_cierra_la_tarea(self):
+        """Lease vencido con intentos agotados: la tarea no puede quedarse `ejecutando` para siempre."""
+        tid = self.db.crear("Tarea con worker muerto")
+        t = self.db.obtener(tid)
+        self.db.actualizar(t, status="ejecutando", stage="Produciendo")
+        job = self.cola.encolar_trabajo(tid, max_attempts=1, exclusivo=True)
+        with self.db.conexion() as conn:
+            conn.execute(
+                "UPDATE jobs SET status='leased', worker_id='muerto', attempt=1, lease_until=? WHERE id=?",
+                (self.time.time() - 5, job["id"]),
+            )
+        self._esperar(lambda: self.db.obtener(tid)["status"] == "interrumpida", 15.0, "la tarea siguió ejecutando")
+        self.assertEqual(self._jobs(tid)[0]["status"], "dead_letter")
+        self.assertTrue(self._estado(tid)["reanudable"])
+
+    def test_admision_exclusiva_es_atomica_entre_hilos(self):
+        tid = self.db.crear("Admisión simultánea")
+        barrera = self.threading.Barrier(8)
+        resultados = []
+
+        def intento(i):
+            barrera.wait(10)
+            try:
+                self.cola.encolar_trabajo(tid, idempotency_key=f"{tid}:k{i}", exclusivo=True, kind="prueba_admision")
+                resultados.append("admitido")
+            except self.cola.TrabajoYaActivo:
+                resultados.append("rechazado")
+            except Exception as exc:  # p. ej. bloqueo de SQLite: no cuenta como admisión
+                resultados.append(type(exc).__name__)
+
+        hilos = [self.threading.Thread(target=intento, args=(i,)) for i in range(8)]
+        for h in hilos:
+            h.start()
+        for h in hilos:
+            h.join(20)
+        self.assertEqual(resultados.count("admitido"), 1, resultados)
+        with self.db.conexion() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM jobs WHERE task_id = ?", (tid,)).fetchone()[0], 1)
+
+    # --- I16-3.2
+    def test_n4_lease_forzado_al_pasado_el_worker_viejo_no_vuelve_a_llamar_al_modelo(self):
+        candado = self.threading.Lock()
+        llamadas = []  # (hilo, esquema es producción)
+        entrar, soltar = self.threading.Event(), self.threading.Event()
+
+        def modelo(r, prompt, schema):
+            hilo = self.threading.current_thread().name
+            produccion = schema not in (self.contratos.PLAN, self.contratos.REVISION_REQUISITOS)
+            with candado:
+                llamadas.append((hilo, produccion))
+                primera_produccion = produccion and sum(1 for _, p in llamadas if p) == 1
+            if primera_produccion:
+                entrar.set()
+                soltar.wait(20)
+            return self._respuesta_normal(r, schema, texto="texto de " + hilo)
+
+        self._modelo(modelo)
+        tid = self._crear()
+        self.assertTrue(entrar.wait(20))
+        viejo = next(h for h, p in llamadas if p)
+        with self.db.conexion() as conn:
+            conn.execute("UPDATE jobs SET lease_until = ? WHERE task_id = ?", (self.time.time() - 1, tid))
+        # Otro worker reclama el lease vencido y termina la tarea por su cuenta.
+        self._esperar(lambda: self._jobs(tid)[0]["attempt"] == 2, 15.0, "nadie reclamó el lease vencido")
+        self._esperar(lambda: self._estado(tid)["status"] == "completada", 30.0, "el nuevo dueño no terminó")
+        with candado:
+            antes = len(llamadas)
+        soltar.set()
+        self.time.sleep(1.5)
+        with candado:
+            posteriores = [h for h, _ in llamadas[antes:]]
+        self.assertEqual(posteriores, [], "el worker que perdió el lease siguió llamando al modelo")
+        self.assertEqual(sum(1 for h, p in llamadas if h == viejo and p), 1)
+        final = self._estado(tid)
+        self.assertEqual(final["status"], "completada")
+        self.assertNotIn(viejo, (self.db.TASKS / tid / "resultado" / "guia.txt").read_text(encoding="utf-8"))
+
+    def test_n4_reloj_monotono_detecta_la_suspension_sin_consultar_la_base(self):
+        perdido = self.threading.Event()
+        reloj = {"ultimo": self.time.monotonic() - 100.0, "ttl": 30.0}
+        with self.cola.contexto_job_activo("job-x", lease_perdido_event=perdido, worker_id="w", reloj_latido=reloj):
+            self.assertTrue(self.cola.lease_perdido_job_activo())
+            with self.assertRaises(self.db.ConflictoEstado):
+                self.cola.exigir_lease_vigente("t")
+        self.assertTrue(perdido.is_set())
+
+    # --- I16-3.3 · HITL
+    def _hasta_desacuerdo(self, votos):
+        cola_votos = iter(votos)
+
+        def modelo(r, prompt, schema):
+            if schema == self.contratos.REVISION_REQUISITOS:
+                return _dictamen(next(cola_votos, "APROBADO")), r.canonico, None
+            return self._respuesta_normal(r, schema)
+
+        self._modelo(modelo)
+        tid = self._crear(usar_consenso=True)
+        t = self._esperar_fuera(tid)
+        self.assertEqual(t["status"], "esperando_aprobacion", t.get("error"))
+        gate = next(iter(t["flujo"]["gates_pendientes"]))
+        return tid, gate
+
+    def _revision(self, tid):
+        return (self.db.TASKS / tid / "revisiones" / "revision.md").read_text(encoding="utf-8")
+
+    def test_n6_rechazar_el_desempate_produce_rechazado_y_queda_escrito(self):
+        tid, gate = self._hasta_desacuerdo(["APROBADO", "RECHAZADO"])
+        r = self._post(f"/api/tareas/{tid}/gates/{gate}", {"decision": "rechazar", "comentario": "no cumple el tono"})
+        self.assertEqual(r.status_code, 200, r.text)
+        t = self._estado(tid)
+        self.assertEqual((t["status"], t["veredicto"]), ("rechazada", "RECHAZADO"))
+        self.assertEqual(t["flujo"]["dictamenes"][-1]["veredicto"], "RECHAZADO")
+        md = self._revision(tid)
+        self.assertTrue(md.startswith("# Veredicto: RECHAZADO"), md[:80])
+        self.assertIn("no cumple el tono", md)
+        self.assertFalse(self.cola.tiene_trabajo_activo(tid))
+        # Terminal y continuable: admite un mensaje nuevo; el gate ya no se puede volver a resolver.
+        self.assertEqual(self._post(f"/api/tareas/{tid}/gates/{gate}", {"decision": "aprobar"}).status_code, 409)
+        self.assertEqual(self._post(f"/api/tareas/{tid}/mensajes", {"mensaje": "Corrige el tono."}).status_code, 200)
+
+    def test_n6_aprobar_el_desempate_actualiza_revision_md(self):
+        tid, gate = self._hasta_desacuerdo(["APROBADO", "RECHAZADO"])
+        self.assertEqual(self._post(f"/api/tareas/{tid}/mensajes", {"mensaje": "otro"}).status_code, 409)
+        r = self._post(f"/api/tareas/{tid}/gates/{gate}", {"decision": "aprobar", "comentario": "vale así"})
+        self.assertEqual(r.status_code, 200, r.text)
+        t = self._esperar_fuera(tid)
+        self.assertEqual((t["status"], t["veredicto"]), ("completada", "APROBADO"), t.get("error"))
+        md = self._revision(tid)
+        self.assertTrue(md.startswith("# Veredicto: APROBADO"), md[:80])
+        self.assertIn("vale así", md)
+
+    def test_n7_aprobar_un_gate_no_anula_una_suite_independiente_en_rojo(self):
+        from app import verificacion
+
+        tid, gate = self._hasta_desacuerdo(["APROBADO", "RECHAZADO"])
+        rojo = {"ok": False, "salida": "FAILED (failures=1)", "error": "", "motor": "simulado"}
+        with mock.patch.object(verificacion, "requerido", return_value=True), \
+                mock.patch.object(verificacion, "ejecutar", return_value=rojo), \
+                mock.patch.object(verificacion, "reparar", return_value=False), \
+                mock.patch.object(verificacion, "generar", return_value=None):
+            r = self._post(f"/api/tareas/{tid}/gates/{gate}", {"decision": "aprobar"})
+            self.assertEqual(r.status_code, 200, r.text)
+            t = self._esperar_fuera(tid, estados=("pendiente", "ejecutando"), segundos=40.0)
+        self.assertNotEqual(t["status"], "completada", "la aprobación humana cerró una entrega con la suite en rojo")
+        self.assertNotEqual(t["veredicto"], "APROBADO")
+
+    def test_n7_una_resolucion_previa_no_se_impone_a_dos_revisores_que_rechazan(self):
+        from app import autonomia
+
+        consenso = autonomia.evaluar_consenso_multifamilia([
+            {"familia": "a", "modelo": "a:1", "veredicto": "RECHAZADO", "evidencia": ""},
+            {"familia": "b", "modelo": "b:1", "veredicto": "RECHAZADO", "evidencia": ""},
+        ])
+        self.assertFalse(consenso["escalar_a_humano"])
+        cola_votos = iter(["RECHAZADO", "RECHAZADO"])
+
+        def modelo(r, prompt, schema):
+            if schema == self.contratos.REVISION_REQUISITOS:
+                return _dictamen(next(cola_votos, "RECHAZADO")), r.canonico, None
+            return self._respuesta_normal(r, schema)
+
+        self._modelo(modelo)
+        # Estado heredado de antes del arreglo: una aprobación guardada para un gate que nunca se emitió.
+        with mock.patch.object(self.server, "encolar", side_effect=lambda x: {"id": x}):
+            tid = self._crear(usar_consenso=True)
+        t = self.db.obtener(tid)
+        t["flujo"].setdefault("gates_resueltos", {})["consenso-t1-r1"] = {"decision": "aprobar", "comentario": ""}
+        self.db.actualizar(t)
+        self.server.encolar(tid)
+        final = self._esperar_fuera(tid, segundos=40.0)
+        self.assertNotEqual(final["veredicto"], "APROBADO")
+        self.assertEqual(final["flujo"]["dictamenes"][0]["veredicto"], "RECHAZADO")
+
+    def test_n6_un_gate_vencido_cierra_la_pausa_sin_aprobar(self):
+        from app import cumplimiento
+
+        tid = self.db.crear("Operación de alto impacto")
+        cumplimiento.solicitar_aprobacion_humana_durable(tid, "ampliar", titulo="Ampliar", motivo="prueba")
+        plazo = cumplimiento.plazo_gate_segundos()
+        self.assertGreater(plazo, 0)
+        self.assertEqual(cumplimiento.expirar_gates_vencidos(ahora_ts=self.time.time() + plazo - 60), [])
+        cerrados = cumplimiento.expirar_gates_vencidos(ahora_ts=self.time.time() + plazo + 60)
+        self.assertEqual(cerrados, [{"task_id": tid, "gate_id": "ampliar"}])
+        t = self.db.obtener(tid)
+        self.assertEqual(t["status"], "incierta")
+        self.assertEqual(t["flujo"]["gates_resueltos"]["ampliar"]["decision"], "expirado")
+        self.assertEqual(self._post(f"/api/tareas/{tid}/gates/ampliar", {"decision": "aprobar"}).status_code, 409)
+
+
+class VetoDeSuites(unittest.TestCase):
+    """I16-3.3 · La suite independiente tiene que comprobar algo del producto."""
+
+    CAB = "import unittest\nimport calc\n\n\nclass T(unittest.TestCase):\n"
+    TRES = (
+        "        self.assertEqual(calc.suma(1, 2), 3)\n"
+        "        self.assertEqual(calc.suma(0, 0), 0)\n"
+        "        self.assertEqual(calc.suma(-1, 1), 0)\n"
+    )
+
+    def _validar(self, codigo, **kw):
+        from app import verificacion
+
+        kw.setdefault("min_aserciones", verificacion.MIN_ASERCIONES_SUITE)
+        kw.setdefault("rutas_producto", ["calc.py"])
+        return verificacion.validar_suite({"archivos": [{"ruta": verificacion.NOMBRE, "contenido": codigo}]}, **kw)
+
+    def test_n5_los_casos_triviales_de_la_revalidacion_se_rechazan(self):
+        from app.proveedores import Fallo
+
+        c = self.CAB
+        triviales = {
+            "una sola aserción": c + "    def test_a(self):\n        self.assertEqual(calc.suma(1, 2), 3)\n",
+            "x == x": c + "    def test_a(self):\n        x = calc.suma(1, 2)\n" + "        assert x == x\n" * 3,
+            "len(s) >= 0": c + "    def test_a(self):\n        s = calc.texto()\n" + "        assert len(s) >= 0\n" * 3,
+            "constantes verdaderas": c + "    def test_a(self):\n        assert 1\n        assert 'a'\n        self.assertTrue(1 == 1)\n",
+            "objeto recién creado": c + "    def test_a(self):\n" + "        self.assertIsNotNone(object())\n" * 3,
+            "rama que nunca se ejecuta": c + "    def test_a(self):\n        if False:\n" + self.TRES.replace(" " * 8, " " * 12),
+            "todo omitido": c + "    @unittest.skip('x')\n    def test_a(self):\n" + self.TRES,
+            "tras return": c + "    def test_a(self):\n        return\n" + self.TRES,
+            "sin tocar el producto": "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n"
+            "        self.assertEqual(sum([1, 2]), 3)\n        self.assertEqual(max(1, 2), 2)\n        self.assertEqual(abs(-1), 1)\n",
+        }
+        for nombre, codigo in triviales.items():
+            with self.subTest(nombre), self.assertRaises(Fallo):
+                self._validar(codigo)
+
+    def test_n5_suites_legitimas_se_aceptan(self):
+        legitimas = {
+            "directa": self.CAB + "    def test_a(self):\n" + self.TRES,
+            "setUp y assertRaises": self.CAB
+            + "    def setUp(self):\n        self.c = calc.Calc()\n"
+            + "    def test_a(self):\n        r = self.c.suma(1, 2)\n        self.assertEqual(r, 3)\n        self.assertGreater(r, 0)\n"
+            + "        with self.assertRaises(ValueError):\n            self.c.suma('a', 1)\n",
+            "from import": "import unittest\nfrom calc import suma as s\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n"
+            "        self.assertEqual(s(1, 2), 3)\n        self.assertEqual(s(2, 2), 4)\n        self.assertNotEqual(s(2, 2), 5)\n",
+            "una omitida de tres": self.CAB + "    def test_a(self):\n" + self.TRES
+            + "    def test_b(self):\n        self.assertEqual(calc.suma(2, 2), 4)\n"
+            + "    @unittest.skip('pendiente')\n    def test_c(self):\n        self.assertEqual(calc.suma(2, 2), 4)\n",
+        }
+        for nombre, codigo in legitimas.items():
+            with self.subTest(nombre):
+                self.assertEqual(len(self._validar(codigo)), 1)
+
+    def test_n5_suite_node_trivial_se_rechaza(self):
+        from app import verificacion
+        from app.proveedores import Fallo
+
+        cab = "import test from 'node:test';\nimport assert from 'node:assert/strict';\n"
+        trivial = cab + "test.skip('x', () => {});\ntest('y', () => { assert.ok(true); });\n"
+        real = cab + "import { suma } from './calc.mjs';\ntest('y', () => {\n  assert.equal(suma(1, 2), 3);\n  assert.equal(suma(0, 0), 0);\n  assert.notEqual(suma(1, 1), 3);\n});\n"
+        with self.assertRaises(Fallo):
+            verificacion.validar_suite_node({"archivos": [{"ruta": verificacion.NOMBRE_NODE, "contenido": trivial}]})
+        self.assertEqual(
+            len(verificacion.validar_suite_node({"archivos": [{"ruta": verificacion.NOMBRE_NODE, "contenido": real}]})), 1
+        )
+
+    def _ejecutor_local(self, llamadas):
+        """Sustituto del sandbox que ejecuta de verdad la suite en un directorio temporal."""
+        import subprocess
+        import sys
+
+        def ejecutar(archivos, patron, destino=None, arranque_web=False, **_):
+            with tempfile.TemporaryDirectory(prefix="or27-i16-mut-") as tmp:
+                for a in archivos:
+                    ruta = Path(tmp) / a["ruta"]
+                    ruta.parent.mkdir(parents=True, exist_ok=True)
+                    ruta.write_text(a["contenido"], encoding="utf-8")
+                r = subprocess.run(
+                    [sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", tmp, "-p", patron],
+                    capture_output=True, text=True, timeout=120, cwd=tmp,
+                )
+            llamadas.append(r.returncode)
+            return {"ok": r.returncode == 0, "salida": r.stdout + r.stderr, "error": "", "motor": "local-prueba"}
+
+        return ejecutar
+
+    def _tarea_falsa(self, tmp):
+        return {"id": "t-mut", "plan": [{"rutas": ["calc.py"]}], "flujo": {"ronda": 1, "turno": 1, "entregas": {}}, "request": "x"}
+
+    def test_n5_prueba_por_mutacion_distingue_una_suite_que_no_discrimina(self):
+        from app import ejecucion, estado as db, verificacion
+
+        producto = [{"ruta": "calc.py", "contenido": "def suma(a, b):\n    return a + b\n\n\ndef nada():\n    return None\n"}]
+        ciega = {"ruta": verificacion.NOMBRE, "contenido": "import unittest\nimport calc\n\n\nclass T(unittest.TestCase):\n"
+                 "    def test_a(self):\n        self.assertIsNone(calc.nada())\n        self.assertTrue(callable(calc.suma))\n"
+                 "        self.assertIn(calc.nada(), (None, 0))\n"}
+        buena = {"ruta": verificacion.NOMBRE, "contenido": self.CAB + "    def test_a(self):\n" + self.TRES}
+        # La suite ciega supera el análisis estático: solo la mutación la descubre.
+        self._validar(ciega["contenido"])
+        with tempfile.TemporaryDirectory(prefix="or27-i16-mutdb-") as tmp:
+            orig = db.TASKS
+            db.TASKS = Path(tmp)
+            self.addCleanup(lambda: setattr(db, "TASKS", orig))
+            for suite, esperado in ((ciega, None), (buena, True)):
+                llamadas = []
+                t = self._tarea_falsa(tmp)
+                with mock.patch.object(ejecucion, "ejecutar_proyecto", side_effect=self._ejecutor_local(llamadas)), \
+                        mock.patch.object(ejecucion, "arranque_web", return_value=False):
+                    verde = ejecucion.ejecutar_proyecto([*producto, suite], verificacion.PATRON)
+                    self.assertIs(verde["ok"], True, verde["salida"])
+                    res = verificacion._exigir_suite_que_discrimina(t, producto, [suite], verde)
+                    self.assertIs(res["ok"], esperado, res.get("error"))
+                    self.assertEqual(t["flujo"]["mutacion_verificacion"]["discrimina"], esperado is True)
+                    # Segunda vez con las mismas suites: no se vuelve a pagar la ejecución.
+                    n = len(llamadas)
+                    verificacion._exigir_suite_que_discrimina(t, producto, [suite], verde)
+                    self.assertEqual(len(llamadas), n)
+            db.TASKS = orig
+
+    def test_n5_un_verde_que_no_discrimina_no_permite_aprobar(self):
+        from app import motor, verificacion
+
+        juicio = {"veredicto": "APROBADO", "evidencia": "ok", "cambios": "", "evaluaciones": []}
+        independiente = {"ok": None, "error": verificacion.MSG_SUITE_NO_DISCRIMINA, "salida": ""}
+        motor.aplicar_vetos_deterministas(juicio, independiente, [], ronda=1, es_py_req=True, es_node_req=False)
+        self.assertEqual(juicio["veredicto"], "INCIERTO")
+        self.assertIn("U-INDEPENDIENTE", [e["id"] for e in juicio["evaluaciones"]])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

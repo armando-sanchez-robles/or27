@@ -43,3 +43,7 @@
 | 37 | Aislamiento de red de kernel también con `arranque_web` en el runner | [seguridad_y_alineacion.md](seguridad_y_alineacion.md) |
 | 38 | Imagen del runner sin `pip`, `uv` ni `npm` en la etapa de ejecución | [seguridad_y_alineacion.md](seguridad_y_alineacion.md) |
 | 39 | Bloquear la retención del bucket de auditoría (*Bucket Lock*, irreversible) | [seguridad_y_alineacion.md](seguridad_y_alineacion.md) |
+| 40 | Prueba por mutación también para la suite Node y para proyectos web | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |
+| 41 | Veto de estructura HTML que hoy pasa con un único `<h1>` | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |
+| 42 | Identificador propio por evento en el spool de PostgreSQL y prueba contra Cloud SQL real | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |
+| 43 | Admisión atómica de la secuencia completa entre procesos | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |

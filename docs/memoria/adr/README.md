@@ -55,3 +55,4 @@
 | [ADR-049](ADR-049_cloud_sql_como_base_vigente_y_configuracion_operativa.md) | Cloud SQL como única base vigente y configuración operativa local |
 | [ADR-050](ADR-050_auditoria_sellada_sin_resellado_y_ancla_remota_gcs.md) | Auditoría sellada sin resellado, legado de un solo uso y ancla remota en GCS |
 | [ADR-051](ADR-051_sesion_administrativa_positiva_y_fronteras_fail_closed.md) | Sesión administrativa solo para la página local, `#empresas` solo admin y fronteras que fallan cerrado |
+| [ADR-052](ADR-052_admision_unica_fencing_preventivo_y_veto_por_mutacion.md) | Admisión única de trabajo, fencing que previene y veto determinista por mutación |

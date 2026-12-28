@@ -182,7 +182,8 @@ class Arnes(unittest.TestCase):
         captura = {}
         with patch.object(verificacion.ejecucion, "ejecutar_proyecto",
                           side_effect=lambda archivos, patron, directorio_evidencias=None, arranque_web=False: captura.update(archivos=archivos, patron=patron, arranque_web=arranque_web) or
-                              dict(ok=True, salida="Ran 1 test\nOK", error="", motor="Azure simulado")):
+                              # El sandbox simulado falla contra el producto mutado, como una suite que discrimina.
+                              dict(ok="return x * 41 + 1" in archivos[0]["contenido"], salida="Ran 1 test\nOK", error="", motor="Azure simulado")):
             resultado = verificacion.ejecutar(t, implementacion)
         self.assertTrue(resultado["ok"])
         self.assertEqual(captura["patron"], verificacion.PATRON)

@@ -1,7 +1,7 @@
-# PLAN ITERACIÓN 16 · Cierre por Rutas Completas, Auditoría Realmente Sellada, Verdad de Referencia de la Evaluación y Una Sola Base (`OR27 v7.2.0` · `ADR-052` de cierre)
+# PLAN ITERACIÓN 16 · Cierre por Rutas Completas, Auditoría Realmente Sellada, Verdad de Referencia de la Evaluación y Una Sola Base (`OR27 v7.2.0` · ADR de cierre: el siguiente libre)
 
 **Fecha:** 28 de diciembre de 2026
-**Estado (28-dic, noche):** en ejecución. **Bloques 1 y 2 completos** (`ADR-050`, `ADR-051`), con commit. Runner reconstruido y verificado en vivo. Vectores de memoria regenerados a 768 dimensiones. Siguiente: Bloque 3.
+**Estado (28-dic, noche):** en ejecución. **Bloques 1, 2 y 3 completos** (`ADR-050`, `ADR-051`, `ADR-052`), con commit. Runner reconstruido y verificado en vivo. Vectores de memoria regenerados a 768 dimensiones. Siguiente: Bloque 4.
 **Origen:** Cobertura de [MEJORAS_REVISION_PROFUNDA_2026-12-28.md](MEJORAS_REVISION_PROFUNDA_2026-12-28.md) (bloques `S`, `N`, `F`, `P`, `V`, `O`, `D`). Costo incremental `$0.00` salvo el Bloque 7, que consume cuota de inferencia y requiere confirmación expresa.
 
 ---
@@ -234,7 +234,7 @@ Ver la tabla "Bloque 7 reescrito" en la Sección 4. Condición de entrada: Bloqu
 - Rebajar en README, `pyproject.toml`, `mcp_servidor.py` e `index.html` los términos a lo demostrado tras esta iteración: "evidencia de manipulación con HMAC y ancla" en lugar de "infalsificable"; "aislamiento por tenant en el núcleo" en lugar de "multi-tenant transversal" mientras `#empresas` siga fuera; "Zero-Trust" solo donde haya frontera probada.
 - Memoria viva: ya partida el 28-dic (decisión 6). Aquí solo se añade el lint que la mantiene coherente.
 - `herramientas/lint_coherencia.py` en CI: hashes existentes en `main`, enlaces, versión única, número de suites.
-- `ADR-052`, versión `7.2.0`, compuertas completas, push y CI remoto.
+- ADR de cierre (siguiente libre; `ADR-052` se usó para el Bloque 3), versión `7.2.0`, compuertas completas, push y CI remoto.
 
 ---
 
@@ -250,7 +250,7 @@ Ver la tabla "Bloque 7 reescrito" en la Sección 4. Condición de entrada: Bloqu
 | 5 | Operación | `chore(i16-operacion): base unica, sync con generacion, lock con hashes` | Medio; datos reales |
 | 6 | Evaluación y pruebas | `fix(i16-evaluacion): oraculos medidos, metricas honestas y suite #57` | Bajo |
 | 7 | Batería viva | `docs(i16-bateria): resultado comparativo` | Costo de cuota |
-| 8 | Documentación y cierre | `docs(v7.2.0): coherencia verificada por lint y ADR-052` | Bajo |
+| 8 | Documentación y cierre | `docs(v7.2.0): coherencia verificada por lint y ADR de cierre` | Bajo |
 
 Los bloques 4, 5 y 6 son independientes entre sí y pueden ir en paralelo en worktrees separados una vez cerrado el 3. El 1 y el 2 tocan `server.py` y `eventos.py` y van en serie.
 

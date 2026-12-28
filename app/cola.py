@@ -15,6 +15,14 @@ class TrabajoCancelado(Exception):
     pass
 
 
+class TrabajoYaActivo(Exception):
+    """La tarea ya tiene un job vivo; no se admite otro (I16-3.1)."""
+
+
+# Serializa "cambiar el estado de la tarea + encolar su job" (endpoints) con la
+# reconciliación de tareas sin trabajo (despachador). Reentrante: los endpoints
+# lo toman y llaman a funciones que también lo usan.
+CANDADO_ADMISION = threading.RLock()
 _DESPACHADOR_ACTIVO = None
 _DESPACHADOR_LOCK = threading.Lock()
 _CTX_JOB = threading.local()
@@ -27,6 +35,8 @@ def contexto_job_activo(
     attempt: int = 1,
     max_attempts: int = 3,
     lease_perdido_event: threading.Event | None = None,
+    worker_id: str = "",
+    reloj_latido: dict | None = None,
 ):
     previo = getattr(_CTX_JOB, "actual", None)
     _CTX_JOB.actual = {
@@ -34,6 +44,8 @@ def contexto_job_activo(
         "attempt": int(attempt or 1),
         "max_attempts": int(max_attempts or 3),
         "lease_perdido": lease_perdido_event,
+        "worker_id": (worker_id or "").strip(),
+        "reloj_latido": reloj_latido,
     }
     try:
         yield _CTX_JOB.actual
@@ -47,9 +59,65 @@ def obtener_job_activo() -> str:
 
 
 def lease_perdido_job_activo() -> bool:
+    """Pérdida de lease ya conocida por este worker, sin consultar la base.
+
+    Cubre dos señales locales: el latido ya vio el lease perdido, o el reloj
+    monótono muestra que pasó más de un TTL desde el último latido confirmado
+    (equipo suspendido, hilo de latido parado). La comprobación autoritativa
+    contra la base es `exigir_lease_vigente`.
+    """
     ctx = getattr(_CTX_JOB, "actual", None) or {}
     ev = ctx.get("lease_perdido")
-    return bool(ev is not None and ev.is_set())
+    if ev is not None and ev.is_set():
+        return True
+    reloj = ctx.get("reloj_latido")
+    if reloj and time.monotonic() - float(reloj.get("ultimo", 0.0)) > float(reloj.get("ttl", 0.0)) > 0:
+        if ev is not None:
+            ev.set()
+        return True
+    return False
+
+
+def exigir_lease_vigente(task_id: str = "") -> None:
+    """Fencing preventivo: corta al worker que ya no es dueño del job (I16-3.2).
+
+    Se llama antes de cada efecto externo (llamada a modelo, sandbox,
+    publicación de entregas). Lee la fila del job y exige que siga `leased`
+    por este mismo worker y en este mismo intento; si otro worker lo reclamó
+    o el job se cerró, lanza `ConflictoEstado` antes de producir el efecto.
+    Fuera de un job durable (ejecución directa) no hace nada.
+    """
+    ctx = getattr(_CTX_JOB, "actual", None) or {}
+    jid = str(ctx.get("job_id") or "")
+    wid = str(ctx.get("worker_id") or "")
+    if not jid:
+        return
+    if lease_perdido_job_activo():
+        raise db.ConflictoEstado(task_id or jid)
+    if not wid:
+        return
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            fila = conn.execute(
+                "SELECT status, worker_id, attempt FROM orquestador.jobs WHERE id = %s", (jid,)
+            ).fetchone()
+    else:
+        asegurar_tabla_sqlite()
+        with db.conexion() as conn:
+            fila = conn.execute("SELECT status, worker_id, attempt FROM jobs WHERE id = ?", (jid,)).fetchone()
+    vigente = bool(
+        fila
+        and fila["status"] == "leased"
+        and fila["worker_id"] == wid
+        and int(fila["attempt"] or 0) == int(ctx.get("attempt") or 0)
+    )
+    if not vigente:
+        ev = ctx.get("lease_perdido")
+        if ev is not None:
+            ev.set()
+        raise db.ConflictoEstado(task_id or jid)
 
 
 def intentos_restantes_job_activo() -> int:
@@ -109,7 +177,11 @@ def encolar_trabajo(
     payload: dict | None = None,
     idempotency_key: str | None = None,
     max_attempts: int = 3,
+    exclusivo: bool = False,
 ) -> dict:
+    """Encola un job. Con `exclusivo=True` la comprobación "no hay otro job vivo
+    de esta tarea" y la inserción ocurren en la misma transacción (I16-3.1);
+    si lo hay, lanza `TrabajoYaActivo` y no inserta nada."""
     now = time.time()
     jid = "job-" + uuid.uuid4().hex[:16]
     payload_json = json.dumps(payload or {}, ensure_ascii=False)
@@ -117,6 +189,16 @@ def encolar_trabajo(
         from .almacen import postgres
 
         with postgres.conexion_pg() as conn:
+            if exclusivo:
+                conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("or27-job:" + task_id,))
+                vivo = conn.execute(
+                    "SELECT 1 AS ok FROM orquestador.jobs WHERE task_id = %s AND kind = %s AND ("
+                    + _SQL_TRABAJO_VIVO.format(no_cancel="NOT cancel_requested", p="%s")
+                    + ") LIMIT 1",
+                    (task_id, kind, now),
+                ).fetchone()
+                if vivo:
+                    raise TrabajoYaActivo(task_id)
             if idempotency_key:
                 existente = conn.execute(
                     "SELECT * FROM orquestador.jobs WHERE idempotency_key = %s",
@@ -136,6 +218,25 @@ def encolar_trabajo(
 
     asegurar_tabla_sqlite()
     with db.conexion() as conn:
+        if exclusivo:
+            # Una sola sentencia: SQLite la ejecuta bajo el bloqueo de escritura,
+            # así que dos admisiones simultáneas no pueden insertar las dos.
+            cur = conn.execute(
+                """INSERT INTO jobs
+                   (id, task_id, turno, kind, status, attempt, max_attempts, available_at,
+                    idempotency_key, payload, created, updated)
+                   SELECT ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?
+                   WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE task_id = ? AND kind = ? AND ("""
+                + _SQL_TRABAJO_VIVO.format(no_cancel="cancel_requested = 0", p="?")
+                + """))
+                     AND NOT EXISTS (SELECT 1 FROM jobs WHERE idempotency_key = ?)""",
+                (jid, task_id, turno, kind, max_attempts, now, idempotency_key, payload_json, now, now,
+                 task_id, kind, now, idempotency_key),
+            )
+            if cur.rowcount != 1:
+                raise TrabajoYaActivo(task_id)
+            fila = conn.execute("SELECT * FROM jobs WHERE id = ?", (jid,)).fetchone()
+            return _normalizar_job(fila)
         if idempotency_key:
             existente = conn.execute("SELECT * FROM jobs WHERE idempotency_key = ?", (idempotency_key,)).fetchone()
             if existente:
@@ -151,20 +252,68 @@ def encolar_trabajo(
     return _normalizar_job(fila)
 
 
-def reclamar_siguiente(worker_id: str, lease_seconds: float = 60.0) -> dict | None:
-    now = time.time()
-    lease_until = now + lease_seconds
+def _barrer_leases_muertos(now: float) -> list[str]:
+    """Cierra los leases vencidos que nadie va a reclamar y devuelve sus tareas (I16-3.1).
+
+    Un lease vencido con intentos agotados pasa a `dead_letter`; uno vencido
+    con cancelación pedida pasa a `cancelled` (antes quedaba `leased` para
+    siempre porque el reclamo lo excluye).
+    """
     if es_postgres():
         from .almacen import postgres
 
         with postgres.conexion_pg() as conn:
-            conn.execute(
+            filas = conn.execute(
                 """UPDATE orquestador.jobs
-                   SET status = 'dead_letter', updated = %s,
-                       last_error = CASE WHEN last_error = '' THEN 'Lease expirado tras agotar intentos.' ELSE last_error END
-                   WHERE status = 'leased' AND lease_until <= %s AND attempt >= max_attempts""",
+                   SET status = CASE WHEN cancel_requested THEN 'cancelled' ELSE 'dead_letter' END,
+                       lease_until = NULL, updated = %s,
+                       last_error = CASE WHEN last_error = '' AND NOT cancel_requested
+                                         THEN 'Lease expirado tras agotar intentos.' ELSE last_error END
+                   WHERE status = 'leased' AND lease_until <= %s
+                     AND (cancel_requested OR attempt >= max_attempts)
+                   RETURNING task_id, kind""",
                 (now, now),
+            ).fetchall()
+            return [f["task_id"] for f in filas if f["kind"] == "ejecutar_tarea"]
+    with db.conexion() as conn:
+        filas = conn.execute(
+            """SELECT id, task_id, kind FROM jobs
+               WHERE status = 'leased' AND lease_until <= ?
+                 AND (cancel_requested = 1 OR attempt >= max_attempts)""",
+            (now,),
+        ).fetchall()
+        tareas = []
+        for f in filas:
+            cur = conn.execute(
+                """UPDATE jobs
+                   SET status = CASE WHEN cancel_requested = 1 THEN 'cancelled' ELSE 'dead_letter' END,
+                       lease_until = NULL, updated = ?,
+                       last_error = CASE WHEN last_error = '' AND cancel_requested = 0
+                                         THEN 'Lease expirado tras agotar intentos.' ELSE last_error END
+                   WHERE id = ? AND status = 'leased' AND lease_until <= ?""",
+                (now, f["id"], now),
             )
+            if cur.rowcount == 1 and f["kind"] == "ejecutar_tarea":
+                tareas.append(f["task_id"])
+    return tareas
+
+
+def reclamar_siguiente(worker_id: str, lease_seconds: float = 60.0) -> dict | None:
+    now = time.time()
+    lease_until = now + lease_seconds
+    if not es_postgres():
+        asegurar_tabla_sqlite()
+    for tid_muerta in _barrer_leases_muertos(now):
+        try:
+            reconciliar_tarea_sin_trabajo(
+                tid_muerta, motivo="El worker dejó de renovar su lease y el trabajo no puede reintentarse."
+            )
+        except Exception:
+            logging.exception("No se pudo reconciliar la tarea %s tras cerrar su lease", tid_muerta)
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
             fila = conn.execute(
                 """WITH candidato AS (
                        SELECT id FROM orquestador.jobs
@@ -190,13 +339,6 @@ def reclamar_siguiente(worker_id: str, lease_seconds: float = 60.0) -> dict | No
 
     asegurar_tabla_sqlite()
     with db.conexion() as conn:
-        conn.execute(
-            """UPDATE jobs
-               SET status = 'dead_letter', updated = ?,
-                   last_error = CASE WHEN last_error = '' THEN 'Lease expirado tras agotar intentos.' ELSE last_error END
-               WHERE status = 'leased' AND lease_until <= ? AND attempt >= max_attempts""",
-            (now, now),
-        )
         cand = conn.execute(
             """SELECT id FROM jobs
                WHERE (status = 'queued' AND available_at <= ? AND cancel_requested = 0)
@@ -312,6 +454,67 @@ def tiene_trabajo_en_vuelo(task_id: str) -> bool:
     return fila is not None
 
 
+_SQL_TRABAJO_VIVO = """(status = 'queued' AND {no_cancel})
+                 OR (status = 'leased' AND (lease_until > {p}
+                                            OR ({no_cancel} AND attempt < max_attempts)))"""
+
+
+def tiene_trabajo_activo(task_id: str, *, kind: str = "ejecutar_tarea") -> bool:
+    """Indica si la tarea ya tiene un job que va a ejecutarse o se está ejecutando (I16-3.1).
+
+    Es la condición de admisión: cuenta el job encolado sin cancelar, el job
+    con lease vigente (aunque tenga cancelación pedida: su worker sigue dentro)
+    y el job con lease vencido que otro worker todavía puede reclamar.
+    """
+    ahora = time.time()
+    if es_postgres():
+        from .almacen import postgres
+
+        sql = _SQL_TRABAJO_VIVO.format(no_cancel="NOT cancel_requested", p="%s")
+        with postgres.conexion_pg() as conn:
+            fila = conn.execute(
+                f"SELECT 1 AS ok FROM orquestador.jobs WHERE task_id = %s AND kind = %s AND ({sql}) LIMIT 1",
+                (task_id, kind, ahora),
+            ).fetchone()
+            return fila is not None
+    asegurar_tabla_sqlite()
+    sql = _SQL_TRABAJO_VIVO.format(no_cancel="cancel_requested = 0", p="?")
+    with db.conexion() as conn:
+        fila = conn.execute(
+            f"SELECT 1 AS ok FROM jobs WHERE task_id = ? AND kind = ? AND ({sql}) LIMIT 1",
+            (task_id, kind, ahora),
+        ).fetchone()
+    return fila is not None
+
+
+def reconciliar_tarea_sin_trabajo(task_id: str, *, motivo: str, estado: str = "interrumpida") -> bool:
+    """Cierra una tarea que quedó `pendiente`/`ejecutando` sin ningún job que la vaya a mover (I16-3.1).
+
+    La llama el despachador cuando un job termina en `cancelled` o
+    `dead_letter`, y el barrido de leases vencidos. No hace nada si la tarea
+    tiene otro job vivo o ya salió de los estados activos.
+    """
+    with CANDADO_ADMISION:
+        for _ in range(3):
+            try:
+                if tiene_trabajo_activo(task_id):
+                    return False
+                t = db.obtener(task_id)
+            except KeyError:
+                return False
+            if t["status"] not in ("pendiente", "ejecutando"):
+                return False
+            for paso in t.get("plan") or ():
+                if paso.get("estado") == "ejecutando":
+                    paso["estado"] = "interrumpido" if estado == "interrumpida" else "error"
+            try:
+                db.actualizar(t, status=estado, stage="Detenida sin trabajo en cola", error=motivo[:1500], snapshot=True)
+                return True
+            except db.ConflictoEstado:
+                continue
+        return False
+
+
 def tiene_trabajo_posterior_activo(task_id: str, job_id_actual: str) -> bool:
     """Comprueba si otro job posterior ya fue encolado o reclamado para `task_id`, impidiendo que un worker viejo pise el estado (B1)."""
     jid = (job_id_actual or "").strip()
@@ -346,8 +549,8 @@ def tiene_trabajo_posterior_activo(task_id: str, job_id_actual: str) -> bool:
 
 def cancelacion_solicitada(task_id: str, *, job_id: str = "") -> bool:
     """Verifica cancelación vinculada al `job_id` activo (o pérdida de lease por fencing), permitiendo Cancelar -> Reanudar limpio (U-2.4 · B1/B8)."""
-    if lease_perdido_job_activo():
-        raise db.ConflictoEstado(task_id)
+    if not job_id:
+        exigir_lease_vigente(task_id)
     jid = (job_id or obtener_job_activo() or "").strip()
     if es_postgres():
         from .almacen import postgres
@@ -504,9 +707,10 @@ class DespachadorDurable:
                 continue
             fin_hb = threading.Event()
             lease_perdido = threading.Event()
+            reloj = {"ultimo": time.monotonic(), "ttl": float(self.lease_seconds)}
             hb = threading.Thread(
                 target=self._bucle_latido,
-                args=(job["id"], worker_id, fin_hb, lease_perdido),
+                args=(job["id"], worker_id, fin_hb, lease_perdido, reloj),
                 daemon=True,
             )
             hb.start()
@@ -522,6 +726,8 @@ class DespachadorDurable:
                     attempt=int(job.get("attempt") or 1),
                     max_attempts=int(job.get("max_attempts") or 3),
                     lease_perdido_event=lease_perdido,
+                    worker_id=worker_id,
+                    reloj_latido=reloj,
                 ):
                     if job.get("kind") == "ejecutar_corrida_empresa":
                         from . import empresas_gemelas
@@ -541,11 +747,13 @@ class DespachadorDurable:
                         {"job_id": job["id"], "attempt": job["attempt"]},
                         turno=job["turno"],
                     )
+                    self._reconciliar(job, "El trabajo terminó sin dejar la tarea en un estado final.")
             except TrabajoCancelado:
                 try:
                     completar_trabajo(job["id"], worker_id)
                 except Exception:
                     logging.exception("Error cerrando job cancelado %s", job["id"])
+                self._reconciliar(job, "Ejecución cancelada por solicitud del usuario.")
             except Exception as exc:
                 # B8: Blindar el manejador de fallo para que una excepción secundaria de almacenamiento jamás mate al worker
                 try:
@@ -571,9 +779,22 @@ class DespachadorDurable:
                     )
                 except Exception:
                     logging.exception("Error secundario emitiendo RUN_ERROR en job %s", job["id"])
+                if estado_final == "cancelled":
+                    self._reconciliar(job, "Ejecución cancelada por solicitud del usuario.")
+                elif estado_final == "dead_letter":
+                    self._reconciliar(job, f"Trabajo descartado tras agotar reintentos: {str(exc)[:400]}", estado="error")
             finally:
                 fin_hb.set()
                 hb.join(timeout=1.0)
+
+    def _reconciliar(self, job: dict, motivo: str, *, estado: str = "interrumpida") -> None:
+        """Tras cerrar un job, no deja su tarea `pendiente`/`ejecutando` sin trabajo vivo (I16-3.1)."""
+        if job.get("kind", "ejecutar_tarea") != "ejecutar_tarea":
+            return
+        try:
+            reconciliar_tarea_sin_trabajo(job["task_id"], motivo=motivo, estado=estado)
+        except Exception:
+            logging.exception("No se pudo reconciliar la tarea %s tras cerrar el job %s", job["task_id"], job["id"])
 
     def _bucle_latido(
         self,
@@ -581,13 +802,23 @@ class DespachadorDurable:
         worker_id: str,
         fin: threading.Event,
         lease_perdido: threading.Event | None = None,
+        reloj: dict | None = None,
     ) -> None:
         intervalo = max(1.0, self.lease_seconds / 3.0)
         while not fin.wait(timeout=intervalo):
+            # Reloj monótono: si entre dos latidos pasó más de un TTL (equipo
+            # suspendido), el lease ya pudo vencer y otro worker reclamarlo.
+            if reloj is not None and time.monotonic() - reloj["ultimo"] > self.lease_seconds:
+                if lease_perdido is not None:
+                    lease_perdido.set()
+                break
             try:
                 res = latido(job_id, worker_id, lease_seconds=self.lease_seconds)
-                if not res.get("activo") and lease_perdido is not None:
-                    lease_perdido.set()
+                if not res.get("activo"):
+                    if lease_perdido is not None:
+                        lease_perdido.set()
                     break
+                if reloj is not None:
+                    reloj["ultimo"] = time.monotonic()
             except Exception:
                 pass

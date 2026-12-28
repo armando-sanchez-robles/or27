@@ -85,7 +85,9 @@ from .contratos import destino, ruta_valida
 from .motor import ejecutar
 from .proveedores import CATALOGO, RUTAS, Fallo
 
-lock = threading.Lock()
+# Mismo candado que usa el despachador al reconciliar: cambiar el estado de una
+# tarea y encolar su job ocurre sin que la reconciliación se cuele en medio (I16-3.1).
+lock = cola.CANDADO_ADMISION
 CSRF_COOKIE = "or27_csrf"
 CSRF_HEADER = "x-or27-token"
 ADMIN_HEADER = "x-or27-admin-token"
@@ -448,6 +450,7 @@ async def lifespan(app):
     num_workers = max(1, min(16, int(os.getenv("OR27_QUEUE_WORKERS") or "2")))
     despachador = cola.DespachadorDurable(ejecutar, workers=num_workers)
     despachador.iniciar()
+    fin_gates = cumplimiento.iniciar_vigilante_gates()
     await asyncio.to_thread(empresas_gemelas.reconciliar_corridas_huerfanas)
     srv_prev, task_prev, sock_prev = await _iniciar_listener_preview_secundario()
     try:
@@ -468,6 +471,7 @@ async def lifespan(app):
                 sock_prev.close()
             except OSError:
                 pass
+        fin_gates.set()
         despachador.detener()
         if sync_gcs_sqlite:
             from .almacen import sqlite_gcs_sync
@@ -948,13 +952,34 @@ def tarea(tid):
     return t
 
 
-def encolar(tid):
+_MSG_TRABAJO_ACTIVO = (
+    "La tarea todavía tiene una ejecución en curso o en cola; espera a que termine antes de pedir otra."
+)
+
+
+def exigir_sin_trabajo_activo(tid: str) -> None:
+    """Primera mitad de la admisión: se llama antes de modificar la tarea (I16-3.1)."""
+    if cola.tiene_trabajo_activo(tid):
+        raise HTTPException(409, _MSG_TRABAJO_ACTIVO)
+
+
+def admitir_trabajo(tid: str, motivo: str = "") -> dict:
+    """Única puerta por la que una tarea recibe un job (I16-3.1): comprobación e inserción atómicas en la base."""
     t = db.obtener(tid)
     turno = db.turno_actual(t)
     gen = int(t.get("generation", 0) or 0)
-    cola.encolar_trabajo(tid, turno=turno, idempotency_key=f"{tid}:t{turno}:g{gen}")
-    app.state.despachador.despertar()
+    try:
+        cola.encolar_trabajo(tid, turno=turno, idempotency_key=f"{tid}:t{turno}:g{gen}", exclusivo=True)
+    except cola.TrabajoYaActivo:
+        raise HTTPException(409, _MSG_TRABAJO_ACTIVO) from None
+    despachador = getattr(app.state, "despachador", None)
+    if despachador is not None:
+        despachador.despertar()
     return {"id": tid}
+
+
+def encolar(tid):
+    return admitir_trabajo(tid)
 
 
 @router_tareas.get("/api/tareas")
@@ -1311,6 +1336,9 @@ def continuar(request: Request, tid: str, body: Solicitud):
         t = tarea(tid)
         if t["status"] in ("pendiente", "ejecutando"):
             raise HTTPException(409, "Espera a que termine el turno actual.")
+        if t["status"] == "esperando_aprobacion":
+            raise HTTPException(409, "La tarea espera una aprobación humana; resuélvela antes de enviar otro mensaje.")
+        exigir_sin_trabajo_activo(tid)
         if not t["flujo"]:
             raise HTTPException(409, "Esta tarea antigua no tiene un flujo compatible con el chat.")
         mensaje = validar_solicitud(body.mensaje, body.preferencia)
@@ -1460,34 +1488,16 @@ async def stream_eventos_sse(request: Request, tid: str, after: int = 0, once: i
 @router_tareas.post("/api/tareas/{tid}/gates/{gate_id}", dependencies=[Depends(exigir_rol_admin)])
 def resolver_gate(request: Request, tid: str, gate_id: str, body: ResolucionGate):
     _exigir_admin_local(request)
+    tarea(tid)
+    cumplimiento.esperar_cierre_de_pausa(tid)
     with lock:
-        t = tarea(tid)
-        gates = t["flujo"].setdefault("gates_resueltos", {})
-        gates[gate_id] = {"decision": body.decision, "comentario": body.comentario}
-        (t["flujo"].get("gates_pendientes") or {}).pop(gate_id, None)
-        estaba_pausada = t["status"] == "esperando_aprobacion"
-        if estaba_pausada:
-            if body.decision == "aprobar":
-                db.actualizar(t, status="pendiente", stage="Aprobación humana concedida · Reanudando", error="")
-            else:
-                db.actualizar(
-                    t,
-                    status="bloqueada",
-                    stage="Acción detenida por control humano (HITL)",
-                    error=body.comentario or f"Gate {gate_id} rechazado por el operador humano.",
-                )
-        else:
-            db.actualizar(t)
-        ev = eventos.BUS.emitir(
-            tid,
-            "GATE_RESOLVED",
-            {"gate_id": gate_id, "decision": body.decision, "comentario": body.comentario},
-            turno=db.turno_actual(t),
-            actor="usuario",
-        )
-        if estaba_pausada and body.decision == "aprobar":
+        try:
+            res = cumplimiento.resolver_gate_humano(tid, gate_id, body.decision, body.comentario)
+        except cumplimiento.GateNoResoluble as exc:
+            raise HTTPException(409, str(exc)) from None
+        if res.pop("reanudar"):
             encolar(tid)
-        return {"id": tid, "gate_id": gate_id, "decision": body.decision, "seq": ev["seq"]}
+        return res
 
 
 @router_tareas.post("/api/tareas/{tid}/archivar-drive")
@@ -1577,16 +1587,16 @@ def cancelar(tid: str):
 @router_tareas.post("/api/tareas/{tid}/reanudar")
 def reanudar(tid: str):
     t_pre = tarea(tid)
-    if t_pre["status"] == "error" and cola.tiene_trabajo_en_vuelo(tid):
+    if t_pre["status"] == "error" and cola.tiene_trabajo_activo(tid):
         # El handler ya persistió status='error'; dar margen breve para que DespachadorDurable cierre el registro en jobs
         fin_espera = time.monotonic() + 0.5
-        while time.monotonic() < fin_espera and cola.tiene_trabajo_en_vuelo(tid):
+        while time.monotonic() < fin_espera and cola.tiene_trabajo_activo(tid):
             time.sleep(0.01)
     with lock:
         t = tarea(tid)
         if not reanudable(t):
             raise HTTPException(409, "Esta tarea no tiene una ejecución pendiente que reanudar.")
-        if cola.tiene_trabajo_en_vuelo(tid):
+        if cola.tiene_trabajo_activo(tid):
             raise HTTPException(
                 409,
                 "El worker anterior aún está liberando su ejecución tras cancelar; espera a que finalice antes de reanudar.",

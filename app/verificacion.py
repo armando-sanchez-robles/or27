@@ -48,6 +48,14 @@ _RX_EXPORT_NODE = re.compile(
 )
 
 
+MIN_ASERCIONES_SUITE = 3
+_RX_ASERCION_NODE = re.compile(r"\bassert(?:\.\w+)?\s*\([^;\n]*")
+_RX_ASERCION_NODE_TRIVIAL = re.compile(
+    r"""assert(?:\.ok)?\s*\(\s*(?:true|1|!0|!!1|['"][^'"]+['"])\s*[,)]"""
+    r"""|assert\.(?:equal|strictEqual|deepEqual|deepStrictEqual)\s*\(\s*([\w.'"]+)\s*,\s*\1\s*[,)]"""
+)
+
+
 def interfaces_publicas_node(archivos):
     salida = []
     for archivo in archivos or ():
@@ -66,6 +74,21 @@ def validar_suite_node(obj):
     exigir(bool(re.search(r"\b(?:test|it)\s*\(", contenido)), "La suite Node no declara casos test(...).")
     for prohibido in ("child_process", "node:child_process", "http.request", "fetch("):
         exigir(prohibido not in contenido, f"La suite Node ciega no puede invocar {prohibido}.")
+    # I16-3.3: mismas exigencias que la suite Python, por texto porque no hay AST de JS.
+    sin_comentarios = re.sub(r"/\*.*?\*/|//[^\n]*", "", contenido, flags=re.S)
+    aserciones = _RX_ASERCION_NODE.findall(sin_comentarios)
+    reales = [a for a in aserciones if not _RX_ASERCION_NODE_TRIVIAL.match(a)]
+    exigir(
+        len(reales) >= MIN_ASERCIONES_SUITE,
+        f"La suite Node necesita al menos {MIN_ASERCIONES_SUITE} aserciones reales no triviales.",
+    )
+    casos = len(re.findall(r"\b(?:test|it)(?:\.\w+)?\s*\(", sin_comentarios))
+    omitidos = len(re.findall(r"\b(?:test|it)\.(?:skip|todo)\s*\(|\bskip\s*:\s*(?!false)|\btodo\s*:\s*(?!false)", sin_comentarios))
+    exigir(casos > 0 and omitidos * 2 <= casos, "La suite Node omite más de la mitad de sus casos.")
+    exigir(
+        bool(re.search(r"""(?:from\s+|import\s*\(\s*|require\s*\(\s*)['"]\.{1,2}/""", sin_comentarios)),
+        "La suite Node no importa ningún módulo del producto.",
+    )
     return archivos
 
 
@@ -95,58 +118,311 @@ def nombres_pruebas(codigo):
             if isinstance(nodo, (ast.FunctionDef, ast.AsyncFunctionDef)) and nodo.name.startswith("test_")}
 
 
-def _es_asercion_trivial_ast(nodo: ast.AST) -> bool:
-    if isinstance(nodo, ast.Assert):
-        t = nodo.test
-        if isinstance(t, ast.Constant) and bool(t.value) is True:
-            return True
-        if isinstance(t, ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], ast.Eq):
-            if isinstance(t.left, ast.Constant) and isinstance(t.comparators[0], ast.Constant) and t.left.value == t.comparators[0].value:
+def _constante_de_verdad(nodo):
+    """Devuelve True/False si la expresión tiene un valor de verdad fijo sin ejecutar nada, o None."""
+    if isinstance(nodo, ast.Constant):
+        return bool(nodo.value)
+    if isinstance(nodo, ast.UnaryOp) and isinstance(nodo.op, ast.Not):
+        interno = _constante_de_verdad(nodo.operand)
+        return None if interno is None else not interno
+    if isinstance(nodo, ast.Compare) and len(nodo.ops) == 1:
+        izq, der, op = nodo.left, nodo.comparators[0], nodo.ops[0]
+        if isinstance(izq, ast.Constant) and isinstance(der, ast.Constant):
+            try:
+                return {
+                    ast.Eq: izq.value == der.value, ast.NotEq: izq.value != der.value,
+                    ast.Is: izq.value is der.value, ast.IsNot: izq.value is not der.value,
+                }.get(type(op))
+            except Exception:
+                return None
+        # Lo mismo a ambos lados: x == x, f(a) is f(a) no cuenta como comprobación.
+        if ast.dump(izq) == ast.dump(der):
+            if isinstance(op, (ast.Eq, ast.Is, ast.LtE, ast.GtE)):
                 return True
-    elif isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Attribute):
-        if nodo.func.attr == "assertTrue" and nodo.args and isinstance(nodo.args[0], ast.Constant) and bool(nodo.args[0].value) is True:
-            return True
+            if isinstance(op, (ast.NotEq, ast.IsNot, ast.Lt, ast.Gt)):
+                return False
+        # len(x) >= 0 y len(x) > -1 son ciertas para cualquier x.
         if (
-            nodo.func.attr == "assertEqual"
-            and len(nodo.args) >= 2
-            and isinstance(nodo.args[0], ast.Constant)
-            and isinstance(nodo.args[1], ast.Constant)
-            and nodo.args[0].value == nodo.args[1].value
+            isinstance(izq, ast.Call) and isinstance(izq.func, ast.Name) and izq.func.id == "len"
+            and isinstance(der, ast.Constant) and isinstance(der.value, (int, float))
+            and ((isinstance(op, ast.GtE) and der.value <= 0) or (isinstance(op, ast.Gt) and der.value < 0))
         ):
+            return True
+    if isinstance(nodo, ast.BoolOp):
+        valores = [_constante_de_verdad(v) for v in nodo.values]
+        if isinstance(nodo.op, ast.Or) and any(v is True for v in valores):
+            return True
+        if isinstance(nodo.op, ast.And) and all(v is True for v in valores):
+            return True
+    return None
+
+
+_CONSTRUCTORES_SIEMPRE_NO_NULOS = {"object", "list", "dict", "set", "tuple", "str", "bytes", "int", "float"}
+
+
+def _es_asercion_trivial_ast(nodo: ast.AST) -> bool:
+    """Aserción que pasa con cualquier producto: no comprueba nada (I16-3.3)."""
+    if isinstance(nodo, ast.Assert):
+        return _constante_de_verdad(nodo.test) is True
+    if isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Attribute):
+        nombre, args = nodo.func.attr, nodo.args
+        if nombre in ("assertTrue", "assertFalse", "assert_") and args:
+            esperado = nombre != "assertFalse"
+            return _constante_de_verdad(args[0]) is esperado
+        if nombre in ("assertEqual", "assertEquals", "assertIs", "assertCountEqual", "assertListEqual",
+                      "assertDictEqual", "assertSequenceEqual", "assertAlmostEqual", "assertLessEqual",
+                      "assertGreaterEqual") and len(args) >= 2:
+            if ast.dump(args[0]) == ast.dump(args[1]):
+                return True
+            if isinstance(args[0], ast.Constant) and isinstance(args[1], ast.Constant):
+                return True
+        if nombre in ("assertNotEqual", "assertIsNot", "assertLess", "assertGreater", "assertIn", "assertNotIn") and len(args) >= 2:
+            if all(_solo_literales(a) for a in args[:2]):
+                return True
+        if nombre in ("assertIsNotNone", "assertIsNone", "assertIsInstance") and args:
+            a0 = args[0]
+            if isinstance(a0, ast.Constant) or _solo_literales(a0):
+                return True
+            if isinstance(a0, ast.Call) and isinstance(a0.func, ast.Name) and a0.func.id in _CONSTRUCTORES_SIEMPRE_NO_NULOS:
+                return True
+    return False
+
+
+def _solo_literales(nodo) -> bool:
+    return all(
+        isinstance(n, (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.Load, ast.expr_context,
+                       ast.UnaryOp, ast.USub, ast.UAdd))
+        for n in ast.walk(nodo)
+    )
+
+
+def _es_llamada_de_asercion(nodo) -> bool:
+    return (
+        isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Attribute)
+        and (nodo.func.attr.startswith("assert") or nodo.func.attr == "raises")
+    )
+
+
+def _es_omitida(funcion) -> bool:
+    """Prueba que no se ejecuta: decorada con skip o cuyo primer paso es skipTest/SkipTest."""
+    for deco in funcion.decorator_list:
+        objetivo = deco.func if isinstance(deco, ast.Call) else deco
+        nombre = objetivo.attr if isinstance(objetivo, ast.Attribute) else getattr(objetivo, "id", "")
+        if nombre == "skip":
+            return True
+        if nombre in ("skipIf", "skipUnless") and isinstance(deco, ast.Call) and deco.args:
+            fijo = _constante_de_verdad(deco.args[0])
+            if fijo is not None and fijo is (nombre == "skipIf"):
+                return True
+    cuerpo = [n for n in funcion.body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]
+    if cuerpo:
+        primero = cuerpo[0]
+        if isinstance(primero, ast.Expr) and isinstance(primero.value, ast.Call):
+            f = primero.value.func
+            if (isinstance(f, ast.Attribute) and f.attr == "skipTest") or getattr(f, "id", "") == "skip":
+                return True
+        if isinstance(primero, ast.Raise) and primero.exc is not None and "SkipTest" in ast.dump(primero.exc):
+            return True
+        if isinstance(primero, ast.Return):
             return True
     return False
 
 
+def _nodos_alcanzables(nodos):
+    """Recorre el cuerpo saltando lo que nunca se ejecuta: ramas de condición fija y código tras return/raise."""
+    for nodo in nodos:
+        if isinstance(nodo, (ast.If, ast.While)):
+            fijo = _constante_de_verdad(nodo.test)
+            if fijo is not True:
+                yield from _nodos_alcanzables(nodo.orelse)
+            if fijo is not False:
+                yield from _nodos_alcanzables(nodo.body)
+            continue
+        if isinstance(nodo, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        yield nodo
+        for campo in ("body", "orelse", "finalbody"):
+            yield from _nodos_alcanzables(getattr(nodo, campo, None) or ())
+        for manejador in getattr(nodo, "handlers", None) or ():
+            yield from _nodos_alcanzables(manejador.body)
+        if isinstance(nodo, (ast.Return, ast.Raise)):
+            return
+
+
+def _aserciones_de(sentencia):
+    """Aserciones de una sentencia simple (sin entrar en cuerpos anidados, que se recorren aparte)."""
+    if isinstance(sentencia, ast.Assert):
+        yield sentencia
+        return
+    partes = []
+    for campo, valor in ast.iter_fields(sentencia):
+        if campo in ("body", "orelse", "finalbody", "handlers"):
+            continue
+        partes.extend(valor if isinstance(valor, list) else [valor])
+    for parte in partes:
+        if isinstance(parte, ast.AST):
+            for sub in ast.walk(parte):
+                if _es_llamada_de_asercion(sub):
+                    yield sub
+
+
+def _fuentes_producto(arbol, modulos_producto, rutas_producto):
+    """Nombres del módulo de pruebas que apuntan al producto: imports y rutas literales (I16-3.3)."""
+    nombres = set()
+    for nodo in ast.walk(arbol):
+        if isinstance(nodo, ast.Import):
+            for alias in nodo.names:
+                if alias.name.split(".")[0] in modulos_producto or alias.name in modulos_producto:
+                    nombres.add((alias.asname or alias.name).split(".")[0])
+        elif isinstance(nodo, ast.ImportFrom):
+            raiz = (nodo.module or "").split(".")[0]
+            if nodo.level or raiz in modulos_producto or (nodo.module or "") in modulos_producto:
+                nombres.update(alias.asname or alias.name for alias in nodo.names)
+            elif not nodo.module:
+                nombres.update(a.asname or a.name for a in nodo.names if a.name in modulos_producto)
+    return nombres
+
+
+def _menciona_producto(nodo, nombres, modulos_producto, rutas_producto) -> bool:
+    for sub in ast.walk(nodo):
+        if isinstance(sub, ast.Name) and sub.id in nombres:
+            return True
+        if isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and sub.value.id == "self" and ("self." + sub.attr) in nombres:
+            return True
+        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+            texto = sub.value.replace("\\", "/")
+            if "OR27_BASE_URL" in texto or "OR27_DB_PATH" in texto:
+                return True
+            if texto in modulos_producto or any(texto == r or texto.endswith("/" + r) or r in texto.split() for r in rutas_producto):
+                return True
+    return False
+
+
+def analizar_suite(codigo: str, rutas_producto=()) -> dict:
+    """Cuenta lo que una suite unittest comprueba de verdad (I16-3.3).
+
+    `aserciones`: aserciones no triviales en pruebas que se ejecutan y en código
+    alcanzable. `dependientes`: cuántas de ellas usan un valor que viene del
+    producto (módulo importado, ruta del producto o URL del runner).
+    `omitidas`/`pruebas`: para rechazar suites mayoritariamente omitidas.
+    """
+    arbol = ast.parse(codigo)
+    rutas = [str(r).replace("\\", "/") for r in rutas_producto or () if str(r).casefold().endswith(".py")]
+    modulos = set()
+    for r in rutas:
+        sin_ext = r[:-3]
+        modulos.add(sin_ext.replace("/", "."))
+        modulos.update(parte for parte in sin_ext.split("/") if parte and parte != "__init__")
+    nombres = _fuentes_producto(arbol, modulos, rutas)
+    funciones = [n for n in ast.walk(arbol) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    # Propagación: una variable asignada desde algo que menciona al producto también lo es.
+    for _ in range(6):
+        antes = len(nombres)
+        for nodo in ast.walk(arbol):
+            valor, destinos = None, []
+            if isinstance(nodo, ast.Assign):
+                valor, destinos = nodo.value, nodo.targets
+            elif isinstance(nodo, (ast.AnnAssign, ast.AugAssign)) and nodo.value is not None:
+                valor, destinos = nodo.value, [nodo.target]
+            elif isinstance(nodo, (ast.With, ast.AsyncWith)):
+                for item in nodo.items:
+                    if item.optional_vars is not None and _menciona_producto(item.context_expr, nombres, modulos, rutas):
+                        destinos_w = [item.optional_vars]
+                        for d in destinos_w:
+                            for sub in ast.walk(d):
+                                if isinstance(sub, ast.Name):
+                                    nombres.add(sub.id)
+                continue
+            elif isinstance(nodo, (ast.For, ast.AsyncFor)):
+                valor, destinos = nodo.iter, [nodo.target]
+            if valor is None or not _menciona_producto(valor, nombres, modulos, rutas):
+                continue
+            for d in destinos:
+                for sub in ast.walk(d):
+                    if isinstance(sub, ast.Name):
+                        nombres.add(sub.id)
+                    elif isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and sub.value.id == "self":
+                        nombres.add("self." + sub.attr)
+        if len(nombres) == antes:
+            break
+    pruebas = [f for f in funciones if f.name.startswith("test_")]
+    omitidas = [f for f in pruebas if _es_omitida(f)]
+    activas = [f for f in funciones if f not in omitidas]
+    total = dependientes = 0
+    for funcion in activas:
+        for sentencia in _nodos_alcanzables(funcion.body):
+            bloque_raises = (
+                isinstance(sentencia, (ast.With, ast.AsyncWith))
+                and any(_es_llamada_de_asercion(i.context_expr) for i in sentencia.items)
+            )
+            for asercion in _aserciones_de(sentencia):
+                if _es_asercion_trivial_ast(asercion):
+                    continue
+                total += 1
+                contexto = sentencia if bloque_raises else asercion
+                if _menciona_producto(contexto, nombres, modulos, rutas):
+                    dependientes += 1
+    return {
+        "aserciones": total,
+        "dependientes": dependientes,
+        "pruebas": len(pruebas),
+        "omitidas": len(omitidas),
+        "conoce_producto": bool(modulos),
+        "importa_producto": bool(nombres),
+    }
+
+
 def contar_aserciones_ast(codigo: str, *, excluir_triviales: bool = False) -> int:
-    """Cuenta aserciones estructurales (`assert ...`, `self.assert*`, `pytest.raises`) para impedir suites vacías o degeneradas (U-2.1 · B5)."""
+    """Cuenta aserciones estructurales (`assert ...`, `self.assert*`, `pytest.raises`) para impedir suites vacías o degeneradas (U-2.1 · B5).
+
+    Con `excluir_triviales` solo cuentan las de `analizar_suite`: no triviales,
+    alcanzables y en pruebas no omitidas (I16-3.3).
+    """
     try:
         arbol = ast.parse(codigo)
     except SyntaxError:
         return 0
+    if excluir_triviales:
+        return analizar_suite(codigo)["aserciones"]
     total = 0
     for nodo in ast.walk(arbol):
-        if isinstance(nodo, ast.Assert):
-            if not (excluir_triviales and _es_asercion_trivial_ast(nodo)):
-                total += 1
-        elif isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Attribute):
-            if nodo.func.attr.startswith("assert") or nodo.func.attr == "raises":
-                if not (excluir_triviales and _es_asercion_trivial_ast(nodo)):
-                    total += 1
+        if isinstance(nodo, ast.Assert) or _es_llamada_de_asercion(nodo):
+            total += 1
     return total
 
 
-def validar_suite(obj, obligatorias=(), web=False, *, min_aserciones: int = 1, exigir_no_triviales: bool = True):
+def validar_suite(
+    obj,
+    obligatorias=(),
+    web=False,
+    *,
+    min_aserciones: int = 1,
+    exigir_no_triviales: bool = True,
+    rutas_producto=(),
+):
     archivos = revisar_archivos(obj, [NOMBRE])
     contenido = archivos[0]["contenido"]
     encontradas = nombres_pruebas(contenido)
     exigir(encontradas, "La suite independiente no contiene pruebas unittest.")
     exigir(set(obligatorias) <= encontradas,
            "La suite independiente eliminó comprobaciones contractuales anteriores.")
-    conteo_real = contar_aserciones_ast(contenido, excluir_triviales=exigir_no_triviales)
+    analisis = analizar_suite(contenido, rutas_producto)
+    conteo_real = analisis["aserciones"] if exigir_no_triviales else contar_aserciones_ast(contenido)
     if min_aserciones > 0:
         exigir(
             conteo_real >= min_aserciones,
-            "La suite independiente carece de aserciones reales no triviales o redujo las aserciones AST.",
+            f"La suite independiente necesita al menos {min_aserciones} aserciones reales no triviales "
+            f"(tiene {conteo_real}); no cuentan las de pruebas omitidas ni las de ramas que nunca se ejecutan.",
+        )
+    exigir(
+        analisis["omitidas"] * 2 <= analisis["pruebas"],
+        "La suite independiente omite más de la mitad de sus pruebas.",
+    )
+    if rutas_producto and analisis["conoce_producto"] and not web:
+        exigir(
+            analisis["dependientes"] >= 1,
+            "La suite independiente no comprueba ningún valor devuelto por el producto: "
+            "debe importar el módulo bajo prueba y afirmar sobre sus resultados.",
         )
     if web:
         exigir("OR27_BASE_URL" in contenido,
@@ -159,6 +435,77 @@ def validar_suite(obj, obligatorias=(), web=False, *, min_aserciones: int = 1, e
         exigir(not importa_subprocess,
                "La suite web no puede arrancar procesos; el runner gestiona el servidor.")
     return archivos
+
+
+def rutas_producto_plan(plan) -> list[str]:
+    """Módulos Python del producto según el plan, sin contar sus propias pruebas."""
+    salida = []
+    for paso in plan or ():
+        for ruta in paso.get("rutas", ()):
+            nombre = str(ruta).replace("\\", "/").rsplit("/", 1)[-1].casefold()
+            if nombre.endswith(".py") and not nombre.startswith(("test", "pruebas", "or27", "conftest")):
+                salida.append(str(ruta).replace("\\", "/"))
+    return sorted(set(salida))
+
+
+class _MutadorRetornoConstante(ast.NodeTransformer):
+    """Sustituye el cuerpo de cada función por `return None` conservando firma y docstring."""
+
+    def __init__(self):
+        self.mutadas = 0
+
+    def _mutar(self, nodo):
+        self.generic_visit(nodo)
+        cuerpo = []
+        if nodo.body and isinstance(nodo.body[0], ast.Expr) and isinstance(getattr(nodo.body[0], "value", None), ast.Constant) \
+                and isinstance(nodo.body[0].value.value, str):
+            cuerpo.append(nodo.body[0])
+        cuerpo.append(ast.Return(value=ast.Constant(value=None)))
+        nodo.body = cuerpo
+        nodo.decorator_list = [
+            d for d in nodo.decorator_list
+            if (d.attr if isinstance(d, ast.Attribute) else getattr(d, "id", "")) in
+            ("staticmethod", "classmethod", "property", "setter")
+        ]
+        self.mutadas += 1
+        return nodo
+
+    visit_FunctionDef = _mutar
+    visit_AsyncFunctionDef = _mutar
+
+
+def mutar_producto(archivos) -> tuple[list[dict], int]:
+    """Copia del producto con todas sus funciones devolviendo None (I16-3.3).
+
+    Es la mutación mínima: una suite que también pasa contra esta copia no
+    distingue un producto correcto de uno vacío. Los archivos de prueba y los
+    que no son Python se dejan igual. Devuelve (archivos, funciones mutadas).
+    """
+    salida, total = [], 0
+    for archivo in archivos or ():
+        ruta = str(archivo.get("ruta") or "")
+        nombre = ruta.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+        contenido_a = archivo.get("contenido")
+        if (
+            not nombre.endswith(".py")
+            or nombre.startswith(("test", "pruebas", "or27", "conftest"))
+            or not isinstance(contenido_a, str)
+        ):
+            salida.append(archivo)
+            continue
+        try:
+            arbol = ast.parse(contenido_a)
+        except SyntaxError:
+            salida.append(archivo)
+            continue
+        mutador = _MutadorRetornoConstante()
+        arbol = ast.fix_missing_locations(mutador.visit(arbol))
+        if not mutador.mutadas:
+            salida.append(archivo)
+            continue
+        total += mutador.mutadas
+        salida.append(dict(archivo, contenido=ast.unparse(arbol) + "\n"))
+    return salida, total
 
 
 def guardar_suite(t, archivo, modelo, evento, reparacion=None, *, nombre_archivo: str = NOMBRE):
@@ -285,6 +632,7 @@ Cuando el contrato no fije un tipo o precondición (por ejemplo, rutas padre exi
 Cuando añadas o cambies una consulta SQL o una migración, ejecuta la API pública sobre una base migrada con filas de la versión anterior. Comprueba que los alias y columnas existen, que las filas legadas participan en agregaciones y que la consulta respeta orden y paginación.
 Respeta el orden de operaciones, la unicidad entre registros vigentes (salvo prohibición explícita de reutilización) y la estructura pública de retorno exacta definida por el contrato, sin campos auxiliares no solicitados.
 Las pruebas deben ser deterministas, independientes entre sí y no requerir red ni archivos fuera de temporales. Cada prueba cita los identificadores R de sus criterios en su docstring.
+Importa el módulo bajo prueba e incluye al menos tres aserciones sobre valores que devuelve el producto; no omitas pruebas con skip ni dejes aserciones que pasen con cualquier implementación.
 No incluyas la implementación ni datos concretos de oráculos ocultos. Devuelve solo el archivo de pruebas nuevas.""" + (
             "\nEl runner ya habrá arrancado la aplicación antes de ejecutar esta suite. Usa OR27_BASE_URL para las "
             "peticiones HTTP y OR27_DB_PATH para comprobar SQLite; no lances ni detengas procesos del servidor.\n"
@@ -297,7 +645,13 @@ No incluyas la implementación ni datos concretos de oráculos ocultos. Devuelve
     try:
         salida, modelo, evento = selector.pedir(
             f"Turno {turno} · Diseño de verificación independiente", "revision", prompt, VERIFICACION,
-            lambda x: validar_suite(x, web=bool(contrato)), autores={flow.get("planificador", "")})
+            lambda x: validar_suite(
+                x,
+                web=bool(contrato),
+                min_aserciones=MIN_ASERCIONES_SUITE,
+                rutas_producto=rutas_producto_plan(t.get("plan")),
+            ),
+            autores={flow.get("planificador", "")})
     except Fallo as exc:
         flow["verificacion_independiente"] = {"turno": turno, "error": str(exc)}
         db.actualizar(t)
@@ -417,6 +771,52 @@ def plazo_verificador_asimetrico(plazo_candidato_s: float, *, factor: int = 10) 
     return alineacion_defensas.calcular_timeout_asimetrico_verificador(plazo_candidato_s, factor=factor)
 
 
+MSG_SUITE_NO_DISCRIMINA = (
+    "La suite independiente no discrimina: también termina en verde contra una copia del producto "
+    "en la que todas las funciones devuelven None. Su resultado no sirve como evidencia."
+)
+
+
+def _exigir_suite_que_discrimina(t, archivos, suites, resultado):
+    """Prueba por mutación mínima sobre una suite que acaba de pasar (I16-3.3).
+
+    Ejecuta las mismas suites contra el producto mutado. Si vuelven a pasar, el
+    verde original no demuestra nada y el resultado se degrada a no concluyente
+    (`ok=None`), lo que impide aprobar por la vía de los vetos deterministas.
+    Se hace una vez por versión de las suites; el veredicto queda en el flujo.
+    Los proyectos web se excluyen: su suite habla por HTTP con un servidor que
+    el producto mutado no puede arrancar, así que la mutación no informa.
+    """
+    from . import motor
+
+    flow = t["flujo"]
+    if ejecucion.arranque_web(t["plan"], motor.archivos_trabajo(t)):
+        return resultado
+    huella = hashlib.sha256("\n".join(sorted(
+        hashlib.sha256(su["contenido"].encode("utf-8")).hexdigest() for su in suites
+    )).encode("ascii")).hexdigest()
+    previa = flow.get("mutacion_verificacion") or {}
+    if previa.get("suites_sha256") != huella:
+        mutados, n_funciones = mutar_producto(archivos)
+        registro = {"suites_sha256": huella, "funciones_mutadas": n_funciones, "turno": db.turno_actual(t), "ronda": flow["ronda"]}
+        if not n_funciones:
+            registro["discrimina"] = None
+            registro["motivo"] = "El producto no define funciones que mutar."
+        else:
+            _, destino_mut = motor.destino_evidencias(t, "mutacion", PATRON)
+            try:
+                res_mut = ejecucion.ejecutar_proyecto([*mutados, *suites], PATRON, str(destino_mut), arranque_web=False)
+            except (ValueError, OSError, Fallo) as exc:
+                res_mut = dict(ok=None, salida="", error=str(exc))
+            registro["discrimina"] = None if res_mut.get("ok") is None else res_mut.get("ok") is False
+            if res_mut.get("ok") is None:
+                registro["motivo"] = (res_mut.get("error") or "Ejecución de la mutación no concluyente.")[:300]
+        flow["mutacion_verificacion"] = previa = registro
+    if previa.get("discrimina") is False:
+        return dict(resultado, ok=None, error=MSG_SUITE_NO_DISCRIMINA, suite_no_discrimina=True)
+    return resultado
+
+
 def ejecutar(t, archivos):
     from . import motor, seguridad_llm
 
@@ -471,6 +871,10 @@ def ejecutar(t, archivos):
         error = exc if isinstance(exc, Fallo) else Fallo("motor", str(exc))
     if error is None and resultado.get("ok") is None and resultado.get("error"):
         error = Fallo("evidencia", resultado["error"])
+    if resultado.get("ok") is True:
+        resultado = _exigir_suite_que_discrimina(t, archivos, suites, resultado)
+        if resultado.get("ok") is None:
+            error = Fallo("evidencia", resultado["error"])
     texto = resultado.get("salida") or resultado.get("error", "")
     db.guardar(db.TASKS / t["id"] / "pruebas" / f"turno-{turno}-independiente-ronda-{flow['ronda']}.txt", texto)
     db.registrar(t["id"], f"Turno {turno} · Verificación independiente", "verificacion",

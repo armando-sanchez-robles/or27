@@ -69,6 +69,7 @@ SUITES_OFFLINE: tuple[tuple[str, list[str]], ...] = (
     ("app.verificar_iteracion_14", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_iteracion_14"]),
     ("app.verificar_iteracion_15_adversaria", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_iteracion_15_adversaria"]),
     ("app.verificar_iteracion_16_rutas", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_iteracion_16_rutas"]),
+    ("app.verificar_iteracion_16_almacen", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_iteracion_16_almacen"]),
     ("evaluacion.verificar_azure", [sys.executable, "-X", "utf8", "-B", "-m", "evaluacion.verificar_azure"]),
 )
 

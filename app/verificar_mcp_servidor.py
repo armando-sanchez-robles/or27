@@ -172,7 +172,10 @@ class VerificarServidorMCPOR27(unittest.TestCase):
         self.assertTrue(tid)
         self.assertEqual(creada["carril_preferido"], "cloud_run_job")
 
-        # Simular cierre aprobado con entregable firmado por SHA-256
+        # Simular cierre aprobado con entregable firmado por SHA-256. El job de creación se cierra como lo haría
+        # el worker: mientras siga vivo, la admisión única no acepta otro turno (I16-3.1).
+        with db.conexion() as conn_jobs:
+            conn_jobs.execute("UPDATE jobs SET status = 'succeeded' WHERE task_id = ?", (tid,))
         codigo_py = "def sumar(a, b):\n    return a + b\n"
         sha = hashlib.sha256(codigo_py.encode("utf-8")).hexdigest()
         ruta_res = db.TASKS / tid / "resultado" / "src/calculadora.py"

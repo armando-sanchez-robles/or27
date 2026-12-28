@@ -144,6 +144,11 @@ def asegurar_tablas_gobierno() -> None:
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS credential_audit_created_idx ON credential_audit_log (created DESC, outcome)"
                 )
+                # I16-3.4: la tabla nace aquí, después del arranque del almacén; las migraciones diferidas por su
+                # ausencia (p. ej. la columna `rol`) se aplican en cuanto existe.
+                from .almacen import migraciones
+
+                migraciones.aplicar_migraciones_sqlite(conn)
         _TABLAS_GOB_LISTAS.add(clave_db)
 
 

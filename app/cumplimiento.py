@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import shutil
 import threading
+import logging
 import time
 
 from . import cola, estado as db, eventos, proveedores
@@ -734,6 +735,174 @@ def solicitar_aprobacion_humana_durable(
         actor="hitl_controller",
     )
     return {"task_id": task_id, "gate_id": gate_id, "status": "esperando_aprobacion", "seq": ev["seq"]}
+
+
+class GateNoResoluble(Exception):
+    """El gate no puede resolverse ahora; el mensaje es apto para el usuario."""
+
+
+def esperar_cierre_de_pausa(task_id: str, segundos: float = 2.0) -> None:
+    """Margen breve para que el worker que pausó la tarea cierre su job antes de resolver el gate."""
+    from . import cola
+
+    try:
+        if db.obtener(task_id)["status"] != "esperando_aprobacion":
+            return
+    except KeyError:
+        return
+    fin = time.monotonic() + segundos
+    while time.monotonic() < fin and cola.tiene_trabajo_activo(task_id):
+        time.sleep(0.02)
+
+
+def resolver_gate_humano(task_id: str, gate_id: str, decision: str, comentario: str = "") -> dict:
+    """Aplica la decisión humana sobre un gate emitido y pendiente (I16-3.1, I16-3.3).
+
+    Quien llama debe tener el candado de admisión y encolar la tarea si la
+    respuesta trae `reanudar=True`. Lanza `GateNoResoluble` cuando el gate no
+    fue emitido, es de un turno o ronda anterior, o la tarea sigue en vuelo.
+    """
+    from . import cola, motor
+
+    expirar_gates_vencidos(solo_tarea=task_id)
+    t = db.obtener(task_id)
+    pendiente = (t["flujo"].get("gates_pendientes") or {}).get(gate_id)
+    # Solo se resuelve un gate que fue emitido y sigue pendiente: aprobar por
+    # adelantado un gate_id futuro dejaba la decisión esperando al motor.
+    if not isinstance(pendiente, dict):
+        raise GateNoResoluble("Ese gate no está pendiente en esta tarea.")
+    if "turno" in pendiente and int(pendiente["turno"]) != db.turno_actual(t):
+        raise GateNoResoluble("Ese gate pertenece a un turno anterior.")
+    if "ronda" in pendiente and int(pendiente["ronda"]) != int(t["flujo"].get("ronda") or 0):
+        raise GateNoResoluble("Ese gate pertenece a una ronda anterior.")
+    # Con la tarea en vuelo, escribirla dejaba al worker sin poder guardar su resultado.
+    if t["status"] in ("pendiente", "ejecutando") or cola.tiene_trabajo_activo(task_id):
+        raise GateNoResoluble("La tarea sigue ejecutándose; resuelve el gate cuando quede en pausa.")
+    estaba_pausada = t["status"] == "esperando_aprobacion"
+    t["flujo"].setdefault("gates_resueltos", {})[gate_id] = {
+        "decision": decision, "comentario": comentario, "resolved_at": time.time(),
+    }
+    t["flujo"]["gates_pendientes"].pop(gate_id, None)
+    reanudar = estaba_pausada and decision == "aprobar"
+    try:
+        if reanudar:
+            db.actualizar(t, status="pendiente", stage="Aprobación humana concedida · Reanudando", error="")
+        elif estaba_pausada and "ronda" in pendiente:
+            # Rechazar un desempate de revisores es un veredicto humano: RECHAZADO,
+            # escrito en el dictamen y en revision.md.
+            motor.aplicar_decision_humana_consenso(t, "rechazar", comentario)
+            status_r, stage_r = db.TERMINALES["RECHAZADO"]
+            db.actualizar(t, status=status_r, stage=stage_r, error="", snapshot=True)
+        elif estaba_pausada:
+            # Rechazar una acción de alto impacto la detiene; no es un juicio sobre la entrega.
+            db.actualizar(
+                t,
+                status="bloqueada",
+                stage="Acción detenida por control humano (HITL)",
+                error=comentario or f"Gate {gate_id} rechazado por el operador humano.",
+            )
+        else:
+            db.actualizar(t)
+    except db.ConflictoEstado:
+        raise GateNoResoluble("La tarea cambió mientras se resolvía el gate; vuelve a intentarlo.") from None
+    ev = eventos.BUS.emitir(
+        task_id,
+        "GATE_RESOLVED",
+        {"gate_id": gate_id, "decision": decision, "comentario": comentario},
+        turno=db.turno_actual(t),
+        actor="usuario",
+    )
+    return {"id": task_id, "gate_id": gate_id, "decision": decision, "seq": ev["seq"], "reanudar": reanudar}
+
+
+def iniciar_vigilante_gates(intervalo_s: float = 300.0) -> threading.Event:
+    """Hilo que cierra periódicamente los gates vencidos; se detiene activando el evento devuelto."""
+    fin = threading.Event()
+
+    def _bucle():
+        while True:
+            try:
+                expirar_gates_vencidos()
+            except Exception:
+                logging.exception("No se pudieron revisar los gates HITL vencidos")
+            if fin.wait(timeout=intervalo_s):
+                return
+
+    threading.Thread(target=_bucle, name="or27-gates-hitl", daemon=True).start()
+    return fin
+
+
+def plazo_gate_segundos() -> float:
+    """Plazo de vencimiento de un gate HITL, leído del catálogo (`gobierno_hitl.gate_timeout_horas`)."""
+    from . import finops
+
+    try:
+        horas = float((finops.cargar_catalogo_precios().get("gobierno_hitl") or {}).get("gate_timeout_horas") or 0)
+    except (TypeError, ValueError):
+        horas = 0.0
+    return max(0.0, horas) * 3600.0
+
+
+def expirar_gates_vencidos(*, solo_tarea: str = "", ahora_ts: float | None = None) -> list[dict]:
+    """Cierra los gates HITL que superaron el plazo del catálogo (I16-3.3).
+
+    Un gate vencido no se aprueba ni se rechaza: se registra como `expirado` y
+    la tarea sale de `esperando_aprobacion` hacia `incierta`, de modo que no
+    queda una pausa indefinida y el usuario puede continuarla o reiniciarla.
+    """
+    plazo = plazo_gate_segundos()
+    if plazo <= 0:
+        return []
+    ahora = time.time() if ahora_ts is None else float(ahora_ts)
+    if solo_tarea:
+        ids = [solo_tarea]
+    else:
+        ids = [f["id"] for f in db.listar_tareas(limit=500, offset=0, status="esperando_aprobacion")]
+    cerrados = []
+    for tid in ids:
+        try:
+            t = db.obtener(tid)
+        except KeyError:
+            continue
+        if t["status"] != "esperando_aprobacion":
+            continue
+        pendientes = t["flujo"].get("gates_pendientes") or {}
+        vencidos = [
+            gid for gid, g in pendientes.items()
+            if isinstance(g, dict) and g.get("requested_at") and ahora - float(g["requested_at"]) > plazo
+        ]
+        if not vencidos:
+            continue
+        for gid in vencidos:
+            pendientes.pop(gid, None)
+            t["flujo"].setdefault("gates_resueltos", {})[gid] = {
+                "decision": "expirado",
+                "comentario": "Plazo de aprobación humana vencido.",
+                "resolved_at": ahora,
+            }
+        try:
+            if pendientes:
+                db.actualizar(t)
+            else:
+                db.actualizar(
+                    t,
+                    status="incierta",
+                    stage="Aprobación humana vencida",
+                    error="La aprobación humana no llegó dentro del plazo configurado; la tarea no se aprobó ni se rechazó.",
+                    snapshot=True,
+                )
+        except db.ConflictoEstado:
+            continue
+        for gid in vencidos:
+            eventos.BUS.emitir(
+                tid,
+                "GATE_RESOLVED",
+                {"gate_id": gid, "decision": "expirado", "comentario": "Plazo de aprobación humana vencido."},
+                turno=db.turno_actual(t),
+                actor="hitl_controller",
+            )
+            cerrados.append({"task_id": tid, "gate_id": gid})
+    return cerrados
 
 
 def purgar_retencion_local(*, dias_max: float = 90.0, dry_run: bool = True, ahora_ts: float | None = None) -> dict:

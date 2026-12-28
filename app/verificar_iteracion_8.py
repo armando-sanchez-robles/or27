@@ -408,7 +408,8 @@ class VerificarIteracion8OR27(unittest.TestCase):
             "archivos": [
                 {
                     "ruta": verificacion.NOMBRE_NODE,
-                    "contenido": "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('r1', () => { assert.ok(true); });\n",
+                    "contenido": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { sumar } from './calc.mjs';\n"
+                    "test('r1', () => { assert.equal(sumar(1, 2), 3); assert.equal(sumar(0, 0), 0); assert.notEqual(sumar(1, 1), 3); });\n",
                 }
             ]
         }
