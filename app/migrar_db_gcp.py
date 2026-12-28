@@ -75,6 +75,144 @@ def migrar_sqlite_a_cloud_sql(db_path: Path | None = None) -> dict:
     return {"origen": str(ruta), "existe": True, "tablas": resumen}
 
 
+# --------------------------------------------------------------------------------------
+# Fusión segura SQLite -> Cloud SQL (I16 · decisión del usuario 28-dic-2026: Cloud SQL es la base vigente)
+# --------------------------------------------------------------------------------------
+TABLAS_CLAVE_NATURAL = ("turns", "snapshots", "snapshot_revisions", "decisions", "captures")
+TABLAS_SERIAL_POR_TAREA = {"events": "id", "messages": "id", "cost_ledger": "id", "event_log": "seq"}
+
+
+def _tipos_pg(pg, esquema: str, tabla: str) -> dict[str, str]:
+    filas = pg.execute(
+        "SELECT column_name AS c, data_type AS t, is_generated AS g FROM information_schema.columns "
+        "WHERE table_schema = %s AND table_name = %s",
+        (esquema, tabla),
+    ).fetchall()
+    return {f["c"]: f["t"] for f in filas if f["g"] != "ALWAYS"}
+
+
+def _insertar(pg, destino: str, columnas: list[str], tipos: dict[str, str], filas: list, conflicto: str = "") -> int:
+    if not filas:
+        return 0
+    ph = ", ".join("%s::jsonb" if tipos[c] == "jsonb" else "%s" for c in columnas)
+    sql = f"INSERT INTO {destino} ({', '.join(columnas)}) VALUES ({ph}) {conflicto}"
+    valores = []
+    for f in filas:
+        t = []
+        for c in columnas:
+            v = f[c]
+            if tipos[c] == "boolean" and v is not None:
+                v = bool(v)
+            elif tipos[c] == "jsonb" and not v:
+                v = "{}"
+            t.append(v)
+        valores.append(tuple(t))
+    # executemany de psycopg 3 agrupa los envíos; rowcount devuelve el total de filas realmente insertadas
+    with pg.cursor() as cur:
+        cur.executemany(sql, valores)
+        return max(0, cur.rowcount)
+
+
+def fusionar_sqlite_en_cloud_sql(db_path: Path | None = None, mem_path: Path | None = None, *, aplicar: bool = False) -> dict:
+    """Añade a Cloud SQL lo que solo existe en SQLite, sin pisar ni duplicar lo ya presente.
+
+    - Tablas con clave natural: `ON CONFLICT DO NOTHING`.
+    - Tablas con identificador serial (`events`, `messages`, `cost_ledger`, `event_log`): solo se copian las filas de
+      tareas que no tienen ninguna fila en esa tabla de destino, y el identificador lo asigna PostgreSQL. Así un `id`
+      local nunca choca con un `id` distinto del destino.
+    - `event_log` se copia tal cual (hashes incluidos, sin re-firmar): son cadenas heredadas que el verificador debe
+      reportar como legado, no como íntegras.
+    - `jobs` no se copia: es cola transitoria.
+    - Memoria: se copia el texto de los fragmentos sin vector (los vectores locales son de 384 dimensiones y el destino
+      usa 768); la búsqueda por texto funciona y los vectores quedan pendientes de regenerar.
+    Con `aplicar=False` ejecuta todo dentro de una transacción y la revierte (ensayo).
+    """
+    ruta = db_path or estado.DB
+    resumen: dict = {"origen": str(ruta), "aplicado": bool(aplicar), "tablas": {}, "memoria": {}}
+    src = sqlite3.connect(f"file:{ruta.as_posix()}?mode=ro", uri=True, timeout=30)
+    src.row_factory = sqlite3.Row
+
+    class _Ensayo(Exception):
+        pass
+
+    try:
+        try:
+            with postgres.conexion_pg() as pg:
+                with pg.transaction():
+                    existentes = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    # 1) tareas
+                    tipos = _tipos_pg(pg, "orquestador", "tasks")
+                    filas = src.execute("SELECT * FROM tasks").fetchall()
+                    cols = [c for c in filas[0].keys() if c in tipos] if filas else []
+                    n = _insertar(pg, "orquestador.tasks", cols, tipos, filas, "ON CONFLICT DO NOTHING")
+                    resumen["tablas"]["tasks"] = {"sqlite": len(filas), "insertadas": n}
+                    # 2) clave natural
+                    for tabla in TABLAS_CLAVE_NATURAL:
+                        if tabla not in existentes:
+                            continue
+                        tipos = _tipos_pg(pg, "orquestador", tabla)
+                        filas = src.execute(f"SELECT * FROM {tabla}").fetchall()
+                        cols = [c for c in filas[0].keys() if c in tipos] if filas else []
+                        n = _insertar(pg, f"orquestador.{tabla}", cols, tipos, filas, "ON CONFLICT DO NOTHING")
+                        resumen["tablas"][tabla] = {"sqlite": len(filas), "insertadas": n}
+                    # 3) serial por tarea
+                    for tabla, col_id in TABLAS_SERIAL_POR_TAREA.items():
+                        if tabla not in existentes:
+                            continue
+                        tipos = _tipos_pg(pg, "orquestador", tabla)
+                        en_destino = {r["task_id"] for r in pg.execute(f"SELECT DISTINCT task_id FROM orquestador.{tabla}").fetchall()}
+                        filas = [f for f in src.execute(f"SELECT * FROM {tabla} ORDER BY {col_id}").fetchall() if f["task_id"] not in en_destino]
+                        omitidas = 0
+                        if tabla == "event_log":
+                            # event_log tiene clave foránea a tasks: los eventos de pseudo-tareas de prueba no se copian
+                            tareas_pg = {r["id"] for r in pg.execute("SELECT id FROM orquestador.tasks").fetchall()}
+                            antes = len(filas)
+                            filas = [f for f in filas if f["task_id"] in tareas_pg]
+                            omitidas = antes - len(filas)
+                        cols = [c for c in filas[0].keys() if c in tipos and c != col_id] if filas else []
+                        n = _insertar(pg, f"orquestador.{tabla}", cols, tipos, filas)
+                        resumen["tablas"][tabla] = {
+                            "omitidas_sin_tarea": omitidas,
+                            "sqlite_solo_origen": len(filas),
+                            "insertadas": n,
+                            "tareas": len({f["task_id"] for f in filas}),
+                        }
+                    # 4) memoria (texto sin vector)
+                    if mem_path and Path(mem_path).is_file():
+                        mem = sqlite3.connect(f"file:{Path(mem_path).as_posix()}?mode=ro", uri=True, timeout=30)
+                        mem.row_factory = sqlite3.Row
+                        try:
+                            tipos = _tipos_pg(pg, "memoria", "chunks")
+                            filas = mem.execute("SELECT * FROM chunks").fetchall()
+                            cols = [c for c in filas[0].keys() if c in tipos and c != "id"] if filas else []
+                            filas_d = [{**dict(f), "modelo": ""} for f in filas]
+                            n = _insertar(pg, "memoria.chunks", cols, tipos, filas_d, "ON CONFLICT DO NOTHING")
+                            resumen["memoria"]["chunks"] = {"sqlite": len(filas), "insertadas": n, "vectores": "pendientes (768d)"}
+                        finally:
+                            mem.close()
+                    resumen["conteos_destino"] = {
+                        t: int(pg.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone()["n"])
+                        for t in (
+                            "orquestador.tasks", "orquestador.events", "orquestador.messages", "orquestador.turns",
+                            "orquestador.snapshots", "orquestador.snapshot_revisions", "orquestador.cost_ledger",
+                            "orquestador.event_log", "memoria.chunks",
+                        )
+                    }
+                    if not aplicar:
+                        raise _Ensayo()
+                for tabla_seq in SECUENCIAS_SERIAL:
+                    pg.execute(
+                        f"""SELECT setval(pg_get_serial_sequence('orquestador.{tabla_seq}', 'id'),
+                                COALESCE((SELECT MAX(id) FROM orquestador.{tabla_seq}), 1),
+                                EXISTS (SELECT 1 FROM orquestador.{tabla_seq}))"""
+                    )
+        except _Ensayo:
+            pass
+    finally:
+        src.close()
+    return resumen
+
+
 def verificar_integracion_real_gcp() -> dict:
     """Prueba real extremo a extremo: Cloud SQL IAM + append-only + pgvector 768 + gemini-embedding-001 + GCS SHA-256."""
     import psycopg.errors
@@ -155,6 +293,10 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Migración y verificación real de Cloud SQL + pgvector + GCS en GCP.")
     parser.add_argument("--aplicar-esquema", action="store_true", help="Aplica schema_postgres.sql como propietario IAM.")
     parser.add_argument("--migrar", action="store_true", help="Copia datos/orquestador.sqlite a Cloud SQL.")
+    parser.add_argument("--fusionar", action="store_true", help="Ensayo de fusión segura SQLite -> Cloud SQL (no escribe sin --aplicar).")
+    parser.add_argument("--aplicar", action="store_true", help="Con --fusionar: confirma la transacción.")
+    parser.add_argument("--origen", default="", help="Ruta de orquestador.sqlite de origen.")
+    parser.add_argument("--origen-memoria", default="", help="Ruta de memoria.sqlite de origen.")
     parser.add_argument("--verificar-real", action="store_true", help="Ejecuta prueba real E2E contra Cloud SQL, Vertex y GCS.")
     args = parser.parse_args(argv)
     salida = {}
@@ -163,6 +305,12 @@ def main(argv=None) -> int:
             salida["esquema"] = postgres.aplicar_esquema_admin_gcp()
         if args.migrar:
             salida["migracion"] = migrar_sqlite_a_cloud_sql()
+        if args.fusionar:
+            salida["fusion"] = fusionar_sqlite_en_cloud_sql(
+                Path(args.origen) if args.origen else None,
+                Path(args.origen_memoria) if args.origen_memoria else None,
+                aplicar=args.aplicar,
+            )
         if args.verificar_real:
             salida["verificacion_real"] = verificar_integracion_real_gcp()
     finally:

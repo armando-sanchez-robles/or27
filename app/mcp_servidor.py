@@ -1818,6 +1818,10 @@ def main(argv: list[str] | None = None) -> int:
     if "--estado" in args:
         sys.stdout.write(json.dumps(estado_servidor_mcp(), ensure_ascii=False, indent=2) + "\n")
         return 0
+    # Punto de entrada real: aplica la configuración operativa local (p. ej. base vigente en Cloud SQL).
+    from app import config_operativa
+
+    config_operativa.aplicar_en_punto_de_entrada()
     if "--acp" in args:
         return servir_mcp_stdio(modo_acp=True)
     # Modo predeterminado: servidor MCP stdio

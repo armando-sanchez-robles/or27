@@ -1,7 +1,7 @@
 ﻿param(
     [switch]$Reload,
-    [ValidateSet("postgres", "sqlite")]
-    [string]$Backend = "postgres",
+    [ValidateSet("", "postgres", "sqlite")]
+    [string]$Backend = "",
     [switch]$SqliteGcsSync
 )
 
@@ -9,6 +9,15 @@ $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
 
 $env:PYTHONUTF8 = "1"
+if (-not $Backend) {
+    # Sin -Backend explícito manda la configuración operativa local (base vigente); si no existe, Cloud SQL.
+    $Backend = (python -X utf8 -B -m app.config_operativa valor --clave db_backend)
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "No se pudo leer la configuración operativa de OR27 (código $LASTEXITCODE)."
+        exit 1
+    }
+    if (-not $Backend) { $Backend = "postgres" }
+}
 $env:OR27_DB_BACKEND = $Backend
 $env:OR27_MOTOR_PRUEBAS = "gcp"
 
