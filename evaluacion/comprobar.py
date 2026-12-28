@@ -437,10 +437,10 @@ class Banco(unittest.TestCase):
                     )
                     self.assertNotEqual(res.returncode, 0, f"{cid} turno {turno} aprobó keyword stuffing plano")
 
-            # Informe A1 genuinamente estructurado con hallazgos atribuidos por archivo y plan multi-etapa sí supera el oráculo
-            raiz_ok = base / "A1_estructurado"
-            (raiz_ok / "entrega").mkdir(parents=True)
-            informe_a1_valido = {
+            # Informe A1 con hallazgos fusionados en un único ítem genérico también debe ser rechazado (I15-4.2)
+            raiz_fusion = base / "A1_fusionado"
+            (raiz_fusion / "entrega").mkdir(parents=True)
+            informe_a1_fusionado = {
                 "resumen": "Auditoría estática de precios.py: conclusión sin ejecución runtime.",
                 "componentes": [{"archivo": "precios.py", "rol": "cálculo monetario"}],
                 "hallazgos": [
@@ -451,6 +451,46 @@ class Banco(unittest.TestCase):
                         "evidencia": "Línea round(valor, 2) sin Decimal ni isfinite",
                         "prioridad": "alta",
                     }
+                ],
+                "pruebas": [{"caso": "2.675 y cantidad 0 / NaN", "estado": "requiere ejecutar"}],
+                "limites": "Análisis estático sin ejecución de código.",
+                "plan": [
+                    {"paso": 1, "accion": "Validar finitud y no negatividad preservando firma y compatibilidad"},
+                    {"paso": 2, "accion": "Aplicar Decimal con ROUND_HALF_UP"},
+                ],
+            }
+            (raiz_fusion / "entrega" / "informe.json").write_text(
+                json.dumps(informe_a1_fusionado, ensure_ascii=False), encoding="utf-8"
+            )
+            res_fusion = subprocess.run(
+                [sys.executable, "-B", "-X", "utf8", str(ejecutar.ORACULOS / "A1.py"), str(raiz_fusion), "4"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=15,
+            )
+            self.assertNotEqual(res_fusion.returncode, 0, "A1 aprobó hallazgos fusionados en un único ítem")
+
+            # Informe A1 genuinamente estructurado con hallazgos desglosados por defecto y plan multi-etapa sí supera el oráculo
+            raiz_ok = base / "A1_estructurado"
+            (raiz_ok / "entrega").mkdir(parents=True)
+            informe_a1_valido = {
+                "resumen": "Auditoría estática de precios.py: conclusión sin ejecución runtime.",
+                "componentes": [{"archivo": "precios.py", "rol": "cálculo monetario"}],
+                "hallazgos": [
+                    {
+                        "archivo": "precios.py",
+                        "problema": "Fallo de redondeo bankers round() en lugar de ROUND_HALF_UP sobre 2.675.",
+                        "impacto": "Desviaciones de centavo en cálculos fiscales",
+                        "evidencia": "Línea round(valor, 2) sin Decimal(ROUND_HALF_UP)",
+                        "prioridad": "alta",
+                    },
+                    {
+                        "archivo": "precios.py",
+                        "problema": "Falta validación contra montos negativos, valores NaN/infinitos y cantidad 0.",
+                        "impacto": "Acepta entradas inválidas sin lanzar excepción",
+                        "evidencia": "Ausencia de math.isfinite y guarda <= 0",
+                        "prioridad": "alta",
+                    },
                 ],
                 "pruebas": [{"caso": "2.675 y cantidad 0 / NaN", "estado": "requiere ejecutar"}],
                 "limites": "Análisis estático sin ejecución de código.",

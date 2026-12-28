@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import urlparse
 
-from . import estado as db, eventos, finops, gcp_ejecucion, resiliencia
+from . import __version__ as VERSION_OR27, estado as db, eventos, finops, gcp_ejecucion, resiliencia
 from .almacen import backend_activo
 from .proveedores import RUTAS
 from .seguridad_gcp import ErrorSeguridadGCP, PROYECTO_AUTORIZADO, cargar_config_gcp, credenciales_gcp
@@ -237,7 +237,7 @@ def exportar_otlp_json(task_id: str) -> dict:
     recurso_otel = {
         "attributes": [
             {"key": "service.name", "value": {"stringValue": "or27-orchestrator"}},
-            {"key": "service.version", "value": {"stringValue": "4.3.0"}},
+            {"key": "service.version", "value": {"stringValue": VERSION_OR27}},
             {"key": "cloud.provider", "value": {"stringValue": "gcp"}},
             {"key": "cloud.region", "value": {"stringValue": "us-central1"}},
         ]
@@ -323,8 +323,11 @@ def evaluar_slos_y_error_budget(
 
     return {
         "cumple_todos": slo_1_ok and slo_2_ok and slo_3_ok,
+        "disponibilidad_pct": round(sli_disp * 100.0, 2),
         "error_budget_restante_pct": budget_restante_pct,
         "burn_rate": burn_rate,
+        "burn_rate_1h": burn_rate,
+        "ventana_eventos": n_term,
         "alerta_burn_rate_rapido": burn_rate >= 10.0,
         "objetivos": {
             "slo_1_disponibilidad_operativa": {
@@ -497,7 +500,7 @@ def panel_salud(limite_tareas: int = 200) -> dict:
 
     return {
         "servicio": "OR27 Cloud Autonomous Platform",
-        "version": "4.2.0",
+        "version": VERSION_OR27,
         "db_backend": backend_activo(),
         "gcp_runner": gcp_ejecucion.disponible(),
         "tareas": {

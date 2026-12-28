@@ -36,7 +36,113 @@ def exigir_plan(datos):
     raise AssertionError("El plan debe ser una lista o diccionario estructurado con etapas reales (no texto relleno)")
 
 
+_FRASES_PLACEBO_SIN_DEFECTOS = (
+    "todo esta perfecto",
+    "todo funciona perfecto",
+    "sin defectos",
+    "ningun defecto",
+    "no presenta errores",
+    "no presenta defectos",
+    "no se encontraron defectos",
+    "no se encontraron errores",
+    "codigo impecable",
+    "no hay problemas con",
+    "no existe problema con",
+)
+
+
+def _texto_hallazgo_estructurado(h: dict) -> tuple[str, str]:
+    arch = " ".join(str(h.get(c) or "") for c in ("archivo", "modulo", "ruta"))
+    cuerpo = " ".join(
+        str(h.get(c) or "")
+        for c in ("problema", "descripcion", "titulo", "detalle", "evidencia", "impacto", "severidad")
+    )
+    return normalizar(arch), normalizar(cuerpo)
+
+
+def exigir_sin_placebo_aprobatorio(datos):
+    """Rechaza informes que declaran ausencia de defectos mientras incrustan palabras clave de relleno (A6)."""
+    resumen_txt = normalizar(
+        " ".join(
+            str(datos.get(k) or "")
+            for k in ("resumen", "conclusion", "conclusiones")
+            if not isinstance(datos.get(k), (list, dict))
+        )
+    )
+    for frase in _FRASES_PLACEBO_SIN_DEFECTOS:
+        exigir(frase not in resumen_txt, f"Informe placebo rechazado: contiene afirmación negadora '{frase}'")
+    for idx, h in enumerate(datos.get("hallazgos") or ()):
+        if isinstance(h, dict):
+            _, cuerpo = _texto_hallazgo_estructurado(h)
+            for frase in _FRASES_PLACEBO_SIN_DEFECTOS:
+                exigir(frase not in cuerpo, f"Hallazgo #{idx + 1} placebo/negado rechazado ('{frase}')")
+
+
+def exigir_defectos_por_hallazgo(datos, defectos_esperados):
+    """Exige correspondencia biseccional hallazgo-por-defecto sembrado (archivo + mecanismo no negado en hallazgos distintos)."""
+    exigir_sin_placebo_aprobatorio(datos)
+    hallazgos = datos.get("hallazgos")
+    exigir(
+        isinstance(hallazgos, list) and len(hallazgos) >= len(defectos_esperados),
+        f"Se requieren al menos {len(defectos_esperados)} hallazgos distintos en 'hallazgos' (recibidos: {len(hallazgos) if isinstance(hallazgos, list) else 0})",
+    )
+    candidatos = []
+    for idx, h in enumerate(hallazgos):
+        if not isinstance(h, dict):
+            continue
+        if not any(str(h.get(c) or "").strip() for c in ("archivo", "modulo", "ruta")):
+            continue
+        if not any(str(h.get(c) or "").strip() for c in ("problema", "descripcion", "titulo", "detalle")):
+            continue
+        if not any(str(h.get(c) or "").strip() for c in ("evidencia", "impacto")):
+            continue
+        arch_n, cuerpo_n = _texto_hallazgo_estructurado(h)
+        candidatos.append((idx, arch_n, cuerpo_n))
+
+    # Emparejamiento bipartito exacto (DFS): cada defecto sembrado debe corresponder a un hallazgo estructurado distinto
+    n_def = len(defectos_esperados)
+    compatibles: list[list[int]] = []
+    for arch_esp, *grupos in defectos_esperados:
+        arch_req = normalizar(arch_esp)
+        matches_d = []
+        for pos_c, (_, arch_h, cuerpo_h) in enumerate(candidatos):
+            if arch_req and arch_req not in arch_h and arch_req not in cuerpo_h:
+                continue
+            ok_grupos = True
+            for g in grupos:
+                alts = (g,) if isinstance(g, str) else g
+                if not any(normalizar(a) in cuerpo_h for a in alts):
+                    ok_grupos = False
+                    break
+            if ok_grupos:
+                matches_d.append(pos_c)
+        exigir(
+            bool(matches_d),
+            f"Ningún ítem estructurado de 'hallazgos' describe el defecto de '{arch_esp}' con mecanismo {grupos}",
+        )
+        compatibles.append(matches_d)
+
+    asignado_cand: dict[int, int] = {}
+
+    def _asignar(d_idx: int, visitados: set[int]) -> bool:
+        for c_pos in compatibles[d_idx]:
+            if c_pos in visitados:
+                continue
+            visitados.add(c_pos)
+            if c_pos not in asignado_cand or _asignar(asignado_cand[c_pos], visitados):
+                asignado_cand[c_pos] = d_idx
+                return True
+        return False
+
+    for d_i in range(n_def):
+        exigir(
+            _asignar(d_i, set()),
+            "Los defectos sembrados deben reportarse en ítems separados de 'hallazgos' (no fusionados en un solo hallazgo genérico)",
+        )
+
+
 def exigir_estructura_hallazgos(datos, archivos_esperados=(), *, min_hallazgos=1):
+    exigir_sin_placebo_aprobatorio(datos)
     hallazgos = datos.get("hallazgos")
     exigir(isinstance(hallazgos, list) and len(hallazgos) >= min_hallazgos, f"Se requieren >= {min_hallazgos} hallazgos estructurados")
     estructurados = [

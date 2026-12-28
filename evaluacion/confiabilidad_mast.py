@@ -264,6 +264,8 @@ def main() -> int:
     ])
     estabilidad = evaluar_pass_hat_k_sobre_corridas_y_fixtures(k=3)
     resumen = {
+        "tipo_evidencia": "simulacion_determinista_resiliencia_arnes",
+        "alcance": "Inyección determinista de fallas del arnés con respuestas simuladas ($0 CI); consultar corridas_historicas_disco para resultados empíricos con modelos reales.",
         "simulacion_caos": caos,
         "precision_g0": comp,
         "estabilidad_motor_pass_hat_k": estabilidad,

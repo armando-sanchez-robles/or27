@@ -60,6 +60,7 @@ suites_offline = [
     "app.verificar_blender_estudio",
     "app.verificar_memoria_episodica_funes",
     "app.verificar_iteracion_14",
+    "app.verificar_iteracion_15_adversaria",
     "evaluacion.verificar_azure",
 ]
 

@@ -1,6 +1,27 @@
 "use strict";
 
-const $ = id => document.getElementById(id);
+const _HAS_DOM = typeof document !== "undefined" && typeof window !== "undefined";
+const _NOOP_EL = new Proxy(
+  {
+    style: {},
+    dataset: {},
+    classList: {add() {}, remove() {}, toggle() {}},
+    children: [],
+    options: [],
+    files: []
+  },
+  {
+    get(target, prop) {
+      if (prop in target) return target[prop];
+      return () => _NOOP_EL;
+    },
+    set(target, prop, val) {
+      target[prop] = val;
+      return true;
+    }
+  }
+);
+const $ = id => (_HAS_DOM ? document.getElementById(id) : _NOOP_EL);
 const node = (tag, css, value) => {
   const el = document.createElement(tag);
   if (css) el.className = css;
@@ -432,7 +453,7 @@ function loadList() {
 
 function setActiveTab(tabName) {
   activeTab = tabName;
-  for (const btn of document.querySelectorAll(".wsTab")) {
+  for (const btn of (_HAS_DOM ? document.querySelectorAll(".wsTab") : [])) {
     const isSel = btn.dataset.tab === tabName;
     btn.classList.toggle("active", isSel);
     btn.setAttribute("aria-selected", String(isSel));
@@ -441,14 +462,14 @@ function setActiveTab(tabName) {
     $("tab-" + pane).hidden = pane !== tabName;
   }
 }
-for (const btn of document.querySelectorAll(".wsTab")) {
+for (const btn of (_HAS_DOM ? document.querySelectorAll(".wsTab") : [])) {
   btn.onclick = () => setActiveTab(btn.dataset.tab);
 }
 
-for (const chip of document.querySelectorAll(".filterChip")) {
+for (const chip of (_HAS_DOM ? document.querySelectorAll(".filterChip") : [])) {
   chip.onclick = () => {
     consoleFilter = chip.dataset.stream;
-    for (const c of document.querySelectorAll(".filterChip")) c.classList.toggle("active", c === chip);
+    for (const c of (_HAS_DOM ? document.querySelectorAll(".filterChip") : [])) c.classList.toggle("active", c === chip);
     renderConsole();
   };
 }
@@ -558,14 +579,21 @@ async function resolveGate(gateId, decision) {
   }
 }
 
-function ingestOR27Event(ev) {
-  if (!ev || typeof ev !== "object") return;
+function shouldIngestEventSeq(ev, seenSet, currentMaxSeq) {
+  if (!ev || typeof ev !== "object") return {ingest: false, nextMaxSeq: currentMaxSeq};
   const seqNum = Number(ev.seq || 0);
   if (Number.isInteger(seqNum) && seqNum > 0) {
-    if (sseSeenSeqs.has(seqNum)) return;
-    sseSeenSeqs.add(seqNum);
-    if (seqNum > sseLastSeq) sseLastSeq = seqNum;
+    if (seenSet.has(seqNum)) return {ingest: false, nextMaxSeq: currentMaxSeq};
+    seenSet.add(seqNum);
+    return {ingest: true, nextMaxSeq: seqNum > currentMaxSeq ? seqNum : currentMaxSeq};
   }
+  return {ingest: true, nextMaxSeq: currentMaxSeq};
+}
+
+function ingestOR27Event(ev) {
+  const dedup = shouldIngestEventSeq(ev, sseSeenSeqs, sseLastSeq);
+  if (!dedup.ingest) return;
+  sseLastSeq = dedup.nextMaxSeq;
   const type = ev.event_type;
   const p = ev.payload || {};
   const ts = ev.created ? fmtTime.format(new Date(ev.created * 1000)) : "";
@@ -668,22 +696,53 @@ function closeSSE() {
   $("sseStatus").hidden = true;
 }
 
+async function loadEventHistoryPaginated(tid, maxPages = 10, pageSize = 500) {
+  let pagesLoaded = 0;
+  let hasMore = false;
+  while (pagesLoaded < maxPages) {
+    const batch = await api(`tareas/${encodeURIComponent(tid)}/eventos?after=${sseLastSeq}&limit=${pageSize}`);
+    if (selected !== tid || !Array.isArray(batch) || !batch.length) {
+      hasMore = false;
+      break;
+    }
+    const prevSeq = sseLastSeq;
+    for (const ev of batch) ingestOR27Event(ev);
+    pagesLoaded++;
+    if (batch.length < pageSize || sseLastSeq <= prevSeq) {
+      hasMore = false;
+      break;
+    }
+    hasMore = true;
+  }
+  return hasMore;
+}
+
 async function connectSSE(tid) {
   if (sseTaskId === tid && eventSource) return;
   closeSSE();
   sseTaskId = tid;
 
-  // Cargar historial de event_log primero para tareas terminadas o reconexión limpia
+  // Cargar historial paginado de event_log para no truncar silenciosamente tareas con >500 eventos (E12)
+  let remainingPages = false;
   try {
-    const hist = await api(`tareas/${encodeURIComponent(tid)}/eventos?after=${sseLastSeq}`);
+    remainingPages = await loadEventHistoryPaginated(tid, 10, 500);
     if (selected !== tid) return;
-    for (const ev of hist) ingestOR27Event(ev);
   } catch (_) {}
 
   if (!task || !running(task)) {
     $("sseStatus").hidden = false;
-    $("sseStatus").className = "pill ok";
-    label("sseStatus", `EventLog · #${sseLastSeq}`);
+    $("sseStatus").className = "pill " + (remainingPages ? "wait" : "ok");
+    label("sseStatus", remainingPages ? `EventLog · #${sseLastSeq} (clic para cargar más)` : `EventLog · #${sseLastSeq}`);
+    if (remainingPages) {
+      $("sseStatus").onclick = async () => {
+        const stillMore = await loadEventHistoryPaginated(tid, 10, 500).catch(() => false);
+        $("sseStatus").className = "pill " + (stillMore ? "wait" : "ok");
+        label("sseStatus", stillMore ? `EventLog · #${sseLastSeq} (clic para cargar más)` : `EventLog · #${sseLastSeq}`);
+        if (!stillMore) $("sseStatus").onclick = null;
+      };
+    } else {
+      $("sseStatus").onclick = null;
+    }
     return;
   }
 
@@ -2071,7 +2130,7 @@ $("guideCollapseAllBtn").onclick = () => {
   for (const d of $("guideCategoriesList").querySelectorAll("details.guideCategoryCard")) d.open = false;
 };
 
-const mobile = matchMedia("(max-width: 900px)");
+const mobile = _HAS_DOM && typeof matchMedia === "function" ? matchMedia("(max-width: 900px)") : {matches: false};
 function toggleMenu(show) {
   $("sidebar").classList.toggle("open", show);
   $("menu").setAttribute("aria-expanded", String(show));
@@ -2083,9 +2142,11 @@ function toggleMenu(show) {
 $("menu").onclick = () => toggleMenu(true);
 $("close").onclick = $("shade").onclick = () => toggleMenu(false);
 mobile.onchange = () => toggleMenu(false);
-document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && !$("shade").hidden) toggleMenu(false);
-});
+if (_HAS_DOM) {
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !$("shade").hidden) toggleMenu(false);
+  });
+}
 $("skip").onclick = event => {
   event.preventDefault();
   $("main").focus();
@@ -2190,11 +2251,29 @@ function route() {
   refresh();
 }
 
+function syncCanonicalLanesSelect(selectEl, carrilesCanonicos, etiquetasUi) {
+  if (!selectEl || !Array.isArray(carrilesCanonicos) || !carrilesCanonicos.length) return false;
+  const labels = etiquetasUi && typeof etiquetasUi === "object" ? etiquetasUi : {};
+  const prevVal = selectEl.value || "auto";
+  const opts = carrilesCanonicos.map(lane => {
+    const opt = _HAS_DOM ? new Option(labels[lane] || lane, lane) : {value: lane, textContent: labels[lane] || lane};
+    return opt;
+  });
+  if (typeof selectEl.replaceChildren === "function") {
+    selectEl.replaceChildren(...opts);
+  } else {
+    selectEl.options = opts;
+  }
+  selectEl.value = carrilesCanonicos.includes(prevVal) ? prevVal : "auto";
+  return true;
+}
+
 function loadComposer() {
   const activeRoute = routeId;
   api("capacidades").then(data => {
     if (routeId !== activeRoute) return;
     capabilities = data;
+    syncCanonicalLanesSelect($("carrilSelect"), data.carriles_canonicos, data.etiquetas_carriles_ui);
     const motors = [
       data.ejecutar?.disponible && data.ejecutar.motor,
       data.imagen?.disponible && data.imagen.motor,
@@ -2408,9 +2487,53 @@ $("edit").onclick = () => {
   location.hash = "#nueva";
 };
 
-/* ==========================================================================
-   Vista Gobierno (#gobierno · Virtual Keys, Merkle SHA-256, SLOs, GEPA, ACP)
-   ========================================================================== */
+function formatGovKpiSlo(saludSettled) {
+  if (!saludSettled || saludSettled.status !== "fulfilled" || !saludSettled.value) {
+    return "No disponible (error HTTP)";
+  }
+  const slo = saludSettled.value.slos || {};
+  if (Number(slo.ventana_eventos ?? -1) === 0) {
+    return "Sin muestra (0 tareas)";
+  }
+  const rawSli = slo.objetivos?.slo_1_disponibilidad_operativa?.sli;
+  const pctNum = slo.disponibilidad_pct != null
+    ? Number(slo.disponibilidad_pct)
+    : (rawSli != null ? Number(rawSli) * 100 : NaN);
+  if (!Number.isFinite(pctNum)) {
+    return "No disponible (sin métrica SLO)";
+  }
+  const burnVal = slo.burn_rate_1h ?? slo.burn_rate;
+  const burnTxt = burnVal != null && Number.isFinite(Number(burnVal))
+    ? ` · Burn ${Number(burnVal).toFixed(2)}x`
+    : "";
+  return `${pctNum.toFixed(1)}%${burnTxt}`;
+}
+
+function formatGovKpiActiveKeys(clavesSettled) {
+  if (!clavesSettled || clavesSettled.status !== "fulfilled" || !clavesSettled.value) {
+    return "No disponible (error HTTP)";
+  }
+  const listaK = clavesSettled.value.claves || [];
+  const activas = listaK.filter(x => x.status === "active" || x.status === "rotating_grace" || x.status === "rotating").length;
+  return `${activas} activas (${listaK.length} total)`;
+}
+
+function formatGovKpiProtocols(mcpSettled) {
+  if (!mcpSettled || mcpSettled.status !== "fulfilled" || !mcpSettled.value) {
+    return "No disponible (error HTTP)";
+  }
+  const m = mcpSettled.value;
+  return `MCP (${m.total_herramientas || 12} tools) + ${m.acp_disponible ? "ACP v1" : "HTTP"}`;
+}
+
+function formatGovKpiGcpKeys(gcpKeysSettled) {
+  if (!gcpKeysSettled || gcpKeysSettled.status !== "fulfilled" || !gcpKeysSettled.value) {
+    return "No disponible (error HTTP)";
+  }
+  const gk = gcpKeysSettled.value;
+  const hall = gk.claves_con_riesgo != null ? Number(gk.claves_con_riesgo) : (gk.hallazgos || []).length;
+  return hall === 0 ? "0 riesgos detectados" : `${hall} alertas IAM`;
+}
 let govInitialized = false;
 
 function renderGovKeysTable(claves) {
@@ -2596,39 +2719,31 @@ async function loadGovernance() {
     api("salud"),
     api("gobierno/claves"),
     api("gobierno/auditoria" + (outcome ? `?outcome=${encodeURIComponent(outcome)}` : "")),
-    api("mcp"),
+    api("mcp/estado"),
     api("gobierno/gcp-api-keys")
   ]);
 
-  if (saludRes.status === "fulfilled") {
-    const slo = saludRes.value.slos || {};
-    const disp = slo.disponibilidad_pct != null ? `${Number(slo.disponibilidad_pct).toFixed(1)}%` : "100%";
-    const burn = slo.burn_rate_1h != null ? ` · Burn ${Number(slo.burn_rate_1h).toFixed(2)}x` : " · Saludable";
-    label("govKpiSlo", disp + burn);
-  }
+  label("govKpiSlo", formatGovKpiSlo(saludRes));
+  label("govKpiActiveKeys", formatGovKpiActiveKeys(clavesRes));
   if (clavesRes.status === "fulfilled") {
-    const listaK = clavesRes.value.claves || [];
-    const activas = listaK.filter(x => x.status === "active" || x.status === "rotating_grace" || x.status === "rotating").length;
-    label("govKpiActiveKeys", `${activas} activas (${listaK.length} total)`);
-    renderGovKeysTable(listaK);
-  }
-  if (mcpRes.status === "fulfilled") {
-    const m = mcpRes.value;
-    label("govKpiProtocols", `MCP (${m.total_herramientas || 12} tools) + ${m.acp_disponible ? "ACP v1" : "HTTP"}`);
-  }
-  if (gcpKeysRes.status === "fulfilled") {
-    const gk = gcpKeysRes.value;
-    const hall = gk.claves_con_riesgo != null ? Number(gk.claves_con_riesgo) : (gk.hallazgos || []).length;
-    label("govKpiGcpKeys", hall === 0 ? "0 riesgos detectados" : `${hall} alertas IAM`);
+    renderGovKeysTable(clavesRes.value.claves || []);
   } else {
-    label("govKpiGcpKeys", "Protegido IAM");
+    $("govKeysTableWrap").replaceChildren(
+      node("p", "notice", "No disponible: no se pudo consultar /api/gobierno/claves (" + (clavesRes.reason?.message || "error HTTP") + ").")
+    );
   }
+  label("govKpiProtocols", formatGovKpiProtocols(mcpRes));
+  label("govKpiGcpKeys", formatGovKpiGcpKeys(gcpKeysRes));
   if (audRes.status === "fulfilled") {
     renderGovAuditTable(
       audRes.value.virtual_keys_audit?.eventos ||
       audRes.value.eventos_locales ||
       audRes.value.eventos ||
       []
+    );
+  } else {
+    $("govAuditTableWrap").replaceChildren(
+      node("p", "notice", "No disponible: no se pudo consultar /api/gobierno/auditoria (" + (audRes.reason?.message || "error HTTP") + ").")
     );
   }
 
@@ -2646,10 +2761,26 @@ async function loadGovernance() {
   }
 }
 
-window.addEventListener("hashchange", route);
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) clearTimeout(timer);
-  else refresh();
-});
-ensureSession();
-route();
+globalThis.OR27_UI_PURE = {
+  classifyFile,
+  humanSize,
+  isImageIntent,
+  durationText,
+  computeUnifiedDiff,
+  shouldIngestEventSeq,
+  formatGovKpiSlo,
+  formatGovKpiActiveKeys,
+  formatGovKpiProtocols,
+  formatGovKpiGcpKeys,
+  syncCanonicalLanesSelect
+};
+
+if (_HAS_DOM) {
+  window.addEventListener("hashchange", route);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearTimeout(timer);
+    else refresh();
+  });
+  ensureSession();
+  route();
+}

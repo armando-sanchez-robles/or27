@@ -153,12 +153,14 @@ def inspeccionar_html_dom_y_webgl(html: str, *, exigir_webgl_3d: bool = False) -
             # Advertencia no bloqueante si Three.js se carga en bundle externo, registrada en telemetría
             pass
     return {
+        "aprobado": len(errores) == 0,
         "tiene_title": parser.tiene_title,
         "tiene_landmark_accesible": parser.tiene_main_o_h1,
         "tiene_canvas": parser.tiene_canvas,
         "inicializa_webgl": usa_webgl,
         "inputs_detectados": parser.inputs_total,
         "errores_dom": errores,
+        "errores": errores,
     }
 
 

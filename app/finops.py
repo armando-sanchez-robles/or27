@@ -1926,8 +1926,10 @@ def resumen_tablero_finops(*, tenant_id: str = "", limite_tareas: int = 25, ahor
     }
 
 
-def inspeccionar_modo_autenticacion_vibe(*, home_dir: Path | None = None) -> dict:
+def inspeccionar_modo_autenticacion_vibe(*, home_dir: Path | None = None, ignorar_hermeticidad: bool = False) -> dict:
     """Inspecciona whoami_cache.json de Mistral Vibe sin leer ni exponer llaves API ni correos."""
+    if home_dir is None and not ignorar_hermeticidad and (os.getenv("OR27_TEST_HERMETIC") or "").strip() == "1":
+        return {"detectado": False, "mechanism": "hermetic_test", "has_paid_vibe_entitlement": True}
     base = Path(home_dir) if home_dir is not None else Path.home()
     ruta = base / ".vibe" / "whoami_cache.json"
     if not ruta.is_file():
@@ -2393,3 +2395,68 @@ def generar_showback_focus(
         "columnas": columnas,
         "filas": registros_focus,
     }
+
+
+def auditar_suscripciones_locales() -> dict:
+    """Inspecciona de forma segura (0 llaves/PII) los CLIs detectados en el host y el entitlement real de Mistral Vibe."""
+    from . import proveedores
+
+    cat = cargar_catalogo_precios()
+    vibe_real = inspeccionar_modo_autenticacion_vibe(ignorar_hermeticidad=True)
+    clis_binarios: dict[str, dict] = {}
+    for r in proveedores.RUTAS.values():
+        if r.cli not in clis_binarios:
+            clis_binarios[r.cli] = {
+                "cli": r.cli,
+                "version_esperada": r.version,
+                "detectado": bool(r.binario),
+                "perfiles": 0,
+            }
+        clis_binarios[r.cli]["perfiles"] += 1
+
+    subs_rep = []
+    vistos = set()
+    for s in cat.get("suscripciones_planas") or ():
+        if not isinstance(s, dict) or not s.get("id") or s["id"] in vistos:
+            continue
+        vistos.add(s["id"])
+        cli_s = str(s.get("cli") or "")
+        item_s = {
+            "id": s["id"],
+            "nombre": s.get("nombre") or s["id"],
+            "cli": cli_s,
+            "costo_mensual_declarado_usd": float(s.get("costo_mensual_declarado_usd") or 0.0),
+            "binario_detectado": bool(clis_binarios.get(cli_s, {}).get("detectado")),
+        }
+        if s["id"] == "mistral_vibe":
+            item_s["entitlement_host"] = vibe_real
+            item_s["tarificacion_efectiva_host"] = (
+                "mistral_vibe_suscripcion_plana"
+                if vibe_real.get("has_paid_vibe_entitlement")
+                else "mistral_api_key_payg"
+            )
+        subs_rep.append(item_s)
+
+    return {
+        "catalogo_version": cat["version_catalogo"],
+        "suscripciones": subs_rep,
+        "clis": list(sorted(clis_binarios.values(), key=lambda x: x["cli"])),
+        "mistral_vibe_host": vibe_real,
+    }
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Utilidad FinOps FOCUS 1.1 de OR27.")
+    parser.add_argument(
+        "--auditar-suscripciones",
+        action="store_true",
+        help="Inspecciona el estado real de los CLIs locales y el entitlement de Mistral Vibe sin exponer credenciales.",
+    )
+    args_cli = parser.parse_args()
+    if args_cli.auditar_suscripciones:
+        print(json.dumps(auditar_suscripciones_locales(), ensure_ascii=False, indent=2))
+    else:
+        cat_ok = cargar_catalogo_precios()
+        print(json.dumps({"ok": True, "version_catalogo": cat_ok["version_catalogo"]}, ensure_ascii=False))

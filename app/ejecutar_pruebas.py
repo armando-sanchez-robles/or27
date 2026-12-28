@@ -67,6 +67,7 @@ SUITES_OFFLINE: tuple[tuple[str, list[str]], ...] = (
     ("app.verificar_blender_estudio", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_blender_estudio"]),
     ("app.verificar_memoria_episodica_funes", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_memoria_episodica_funes"]),
     ("app.verificar_iteracion_14", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_iteracion_14"]),
+    ("app.verificar_iteracion_15_adversaria", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_iteracion_15_adversaria"]),
     ("evaluacion.verificar_azure", [sys.executable, "-X", "utf8", "-B", "-m", "evaluacion.verificar_azure"]),
 )
 
@@ -79,18 +80,58 @@ SUITES_INTEGRACION: tuple[tuple[str, list[str]], ...] = (
 
 _RE_RAN = re.compile(r"Ran\s+(\d+)\s+tests?\s+in\s+[\d.]+s")
 _RE_SKIPPED = re.compile(r"skipped=(\d+)")
+_VARS_CREDENCIALES_PURGAR_OFFLINE = (
+    "MISTRAL_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GROQ_API_KEY",
+    "CEREBRAS_API_KEY",
+    "COHERE_API_KEY",
+    "CO_API_KEY",
+    "TAVILY_API_KEY",
+    "E2B_API_KEY",
+    "WOLFRAM_APP_ID",
+    "DEEPGRAM_API_KEY",
+    "TIINGO_API_KEY",
+    "FRED_API_KEY",
+    "NVIDIA_API_KEY",
+    "OR27_REQUIRE_AUTH",
+    "OR27_ADMIN_TOKEN",
+    "OR27_SQLITE_GCS_SYNC",
+    "OR27_DATA_DIR",
+    "OR27_SUBAGENTE_INTERNO",
+    "OR27_ANTI_RECURSION_HMAC",
+)
 
 
-def _extraer_conteos(stdout: str, stderr: str, rc: int) -> tuple[int, int]:
+def _extraer_conteos(stdout: str, stderr: str, rc: int) -> tuple[int, int, bool]:
     combinado = f"{stderr}\n{stdout}"
     m_ran = _RE_RAN.findall(combinado)
     if m_ran:
         ejecutados = sum(int(x) for x in m_ran)
+        tiene_ran = True
     else:
-        ejecutados = 1 if rc == 0 else 0
+        ejecutados = 0
+        tiene_ran = False
     m_skip = _RE_SKIPPED.findall(combinado)
     omitidos = sum(int(x) for x in m_skip) if m_skip else 0
-    return ejecutados, omitidos
+    return ejecutados, omitidos, tiene_ran
+
+
+def _higienizar_entorno_offline(base_env: dict[str, str], sub_tmp: Path, cli_cache_path: str = "") -> dict[str, str]:
+    """ Construye un entorno determinista y hermético para suites offline (E12)."""
+    env = dict(base_env)
+    for k_del in _VARS_CREDENCIALES_PURGAR_OFFLINE:
+        env.pop(k_del, None)
+    env["OR27_TEST_HERMETIC"] = "1"
+    env["OR27_DB_BACKEND"] = "sqlite"
+    env["OR27_DISABLE_PREVIEW_LISTENER"] = "1"
+    env["TEMP"] = str(sub_tmp)
+    env["TMP"] = str(sub_tmp)
+    env["TMPDIR"] = str(sub_tmp)
+    if cli_cache_path:
+        env["OR27_CLI_PROBE_CACHE"] = cli_cache_path
+    return env
 
 
 def _precalentar_cache_clis(raiz_tmp: Path) -> str:
@@ -115,15 +156,19 @@ def _ejecutar_una_suite(
     raiz_tmp: Path,
     timeout_s: int,
     cli_cache_path: str = "",
+    perfil: str = "offline",
 ) -> dict:
     sub_tmp = raiz_tmp / f"s_{idx:03d}"
     sub_tmp.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ)
-    env["TEMP"] = str(sub_tmp)
-    env["TMP"] = str(sub_tmp)
-    env["TMPDIR"] = str(sub_tmp)
-    if cli_cache_path:
-        env["OR27_CLI_PROBE_CACHE"] = cli_cache_path
+    if perfil == "offline":
+        env = _higienizar_entorno_offline(os.environ, sub_tmp, cli_cache_path)
+    else:
+        env = dict(os.environ)
+        env["TEMP"] = str(sub_tmp)
+        env["TMP"] = str(sub_tmp)
+        env["TMPDIR"] = str(sub_tmp)
+        if cli_cache_path:
+            env["OR27_CLI_PROBE_CACHE"] = cli_cache_path
     inicio = time.monotonic()
     try:
         res = subprocess.run(
@@ -141,7 +186,17 @@ def _ejecutar_una_suite(
         out = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
         err = f"TIMEOUT tras {timeout_s}s"
     dt = time.monotonic() - inicio
-    ejecutados, omitidos = _extraer_conteos(out, err, rc)
+    ejecutados, omitidos, tiene_ran = _extraer_conteos(out, err, rc)
+    es_unittest = "-m" in cmd
+    if rc == 0:
+        if es_unittest and (not tiene_ran or ejecutados < 1):
+            rc = 2
+            err = f"{err}\nFAIL_CLOSED_RUNNER: La suite unittest {nombre!r} no reportó 'Ran N tests' con N >= 1."
+        elif not es_unittest and ejecutados == 0:
+            ejecutados = 1
+        if perfil == "offline" and ejecutados > 0 and omitidos >= ejecutados:
+            rc = 3
+            err = f"{err}\nFAIL_CLOSED_RUNNER: La suite offline {nombre!r} omitió el 100% de sus pruebas ({omitidos}/{ejecutados})."
     return {
         "idx": idx,
         "nombre": nombre,
@@ -208,6 +263,12 @@ def main(argv: list[str] | None = None) -> int:
         default=360,
         help="Timeout máximo por suite en segundos (default: 360).",
     )
+    parser.add_argument(
+        "--timeout-global",
+        type=int,
+        default=1800,
+        help="Timeout global máximo para toda la corrida en segundos (default: 1800).",
+    )
     args = parser.parse_args(argv)
     workers = 1 if args.secuencial else max(1, min(args.workers, 12))
     suites = seleccionar_suites(args.perfil, args.filtro)
@@ -217,12 +278,14 @@ def main(argv: list[str] | None = None) -> int:
 
     resultados: list[dict] = []
     inicio_total = time.monotonic()
+    plazo_global = max(30, int(args.timeout_global))
     with tempfile.TemporaryDirectory(prefix="or27_runner_") as master_tmp:
         raiz_tmp = Path(master_tmp)
         cli_cache = _precalentar_cache_clis(raiz_tmp)
         if workers == 1:
             for idx, (nombre, cmd) in enumerate(suites):
-                r = _ejecutar_una_suite(idx, nombre, cmd, raiz_tmp, args.timeout, cli_cache)
+                restante_g = max(5, int(plazo_global - (time.monotonic() - inicio_total)))
+                r = _ejecutar_una_suite(idx, nombre, cmd, raiz_tmp, min(args.timeout, restante_g), cli_cache, args.perfil)
                 resultados.append(r)
                 estado = "OK" if r["rc"] == 0 else "FALLO"
                 nota_skip = f", {r['skipped']} skipped" if r["skipped"] else ""
@@ -233,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 futuros = {
-                    pool.submit(_ejecutar_una_suite, idx, nombre, cmd, raiz_tmp, args.timeout, cli_cache): idx
+                    pool.submit(_ejecutar_una_suite, idx, nombre, cmd, raiz_tmp, args.timeout, cli_cache, args.perfil): idx
                     for idx, (nombre, cmd) in enumerate(suites)
                 }
                 for fut in as_completed(futuros):
@@ -245,8 +308,15 @@ def main(argv: list[str] | None = None) -> int:
                         f"[{estado:5}] {r['nombre']:<42} ({r['tests']:>3} tests{nota_skip}, {r['dt']:5.2f}s)",
                         flush=True,
                     )
+                    if (time.monotonic() - inicio_total) > plazo_global:
+                        for f_pend in futuros:
+                            f_pend.cancel()
+                        break
 
     resultados.sort(key=lambda x: x["idx"])
+    if len(resultados) < len(suites):
+        print(f"\nTIMEOUT GLOBAL excedido ({plazo_global}s): completadas {len(resultados)}/{len(suites)} suites.", flush=True)
+        return 1
     fallos = [r for r in resultados if r["rc"] != 0]
     total_tests = sum(r["tests"] for r in resultados)
     total_skipped = sum(r["skipped"] for r in resultados)

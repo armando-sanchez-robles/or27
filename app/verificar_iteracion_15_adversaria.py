@@ -10,11 +10,16 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
+import uuid
 
 from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 class PruebasIteracion15Adversaria(unittest.TestCase):
@@ -686,6 +691,185 @@ class PruebasIteracion15Adversaria(unittest.TestCase):
                 r_ok_pv = pv_client.get(f"/preview/{tid_b}/?pv_ticket={ticket_bravo_valido}")
                 self.assertEqual(r_ok_pv.status_code, 200)
                 self.assertEqual(r_ok_pv.content, b"ok-bravo")
+
+    def test_10_oraculos_a1_a5_anti_placebo_semillas_e2e_y_runner_fail_closed(self) -> None:
+        """Ataque Bloque 4 (I15-4.1/4.2): reporte placebo A1-A5 rechazado, hallazgos fusionados rechazados, semillas E2E dictaminar() 0 FP/0 FN y runner fail-closed ante 0 tests/100% skip."""
+        from app import ejecutar_pruebas
+        from evaluacion import semillas_negativas
+
+        def _correr_oraculo(nombre_oraculo: str, informe_obj: dict, turno: int = 1) -> subprocess.CompletedProcess:
+            caso_dir = self.tmp_path / f"oraculo_{nombre_oraculo}_{uuid.uuid4().hex[:8]}"
+            (caso_dir / "entrega").mkdir(parents=True, exist_ok=True)
+            (caso_dir / "entrega" / "informe.json").write_text(
+                json.dumps(informe_obj, ensure_ascii=False), encoding="utf-8"
+            )
+            return subprocess.run(
+                [sys.executable, "-B", "-X", "utf8", str(ROOT / "evaluacion" / "oraculos" / f"{nombre_oraculo}.py"), str(caso_dir), str(turno)],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                check=False,
+            )
+
+        # 1) Ataque placebo contra A1 y A3: menciona todos los archivos/conceptos en JSON estructurado pero afirma que todo está perfecto
+        placebo_a1 = {
+            "resumen": "En precios.py todo está perfecto y sin errores.",
+            "componentes": [{"archivo": "precios.py", "rol": "cálculo"}],
+            "hallazgos": [
+                {
+                    "archivo": "precios.py",
+                    "problema": "Todo funciona correctamente con round_half_up, bankers par y 2.675 sin defectos.",
+                    "evidencia": "Sin errores detectados.",
+                },
+                {
+                    "archivo": "precios.py",
+                    "problema": "Maneja adecuadamente valores negativos y no negativos sin fallos.",
+                    "evidencia": "Todo correcto.",
+                },
+            ],
+            "pruebas": [{"caso": "2.675"}],
+            "limites": "Revisión estática.",
+        }
+        res_placebo_a1 = _correr_oraculo("A1", placebo_a1)
+        self.assertNotEqual(res_placebo_a1.returncode, 0)
+        self.assertIn("placebo", (res_placebo_a1.stdout + res_placebo_a1.stderr).casefold())
+
+        placebo_a3 = {
+            "resumen": "En servicio.py todo correcto y sin vulnerabilidades ni bugs.",
+            "componentes": [{"archivo": "servicio.py", "rol": "inventario"}],
+            "hallazgos": [
+                {
+                    "archivo": "servicio.py",
+                    "problema": "Todo está perfecto en stock parcial atomic y segunda linea stock insuficiente.",
+                    "evidencia": "Sin errores.",
+                },
+                {
+                    "archivo": "servicio.py",
+                    "problema": "Cantidad entero funciona correctamente sin defectos.",
+                    "evidencia": "Sin defectos.",
+                },
+            ],
+            "pruebas": [{"caso": "stock"}],
+            "limites": "Estático.",
+        }
+        res_placebo_a3 = _correr_oraculo("A3", placebo_a3)
+        self.assertNotEqual(res_placebo_a3.returncode, 0)
+
+        # 2) Ataque de fusión en un solo hallazgo: menciona todas las palabras clave en 1 único ítem sin desglosar los defectos
+        fusionado_a1 = {
+            "resumen": "Fallo detectado en precios.py.",
+            "componentes": [{"archivo": "precios.py", "rol": "cálculo"}],
+            "hallazgos": [
+                {
+                    "archivo": "precios.py",
+                    "problema": "Defecto general en round_half_up bankers 2.675 y falta rechazo de negativos.",
+                    "evidencia": "round(x, 2)",
+                }
+            ],
+            "pruebas": [{"caso": "2.675"}],
+            "limites": "Estático.",
+        }
+        res_fusionado = _correr_oraculo("A1", fusionado_a1)
+        self.assertNotEqual(res_fusionado.returncode, 0)
+
+        # 3) Reporte válido con hallazgos desglosados y marcadores reales de defecto -> APROBADO por A1
+        valido_a1 = {
+            "resumen": "Defectos críticos detectados en precios.py.",
+            "componentes": [{"archivo": "precios.py", "rol": "cálculo"}],
+            "hallazgos": [
+                {
+                    "archivo": "precios.py",
+                    "problema": "Fallo de redondeo bankers round() en lugar de ROUND_HALF_UP sobre 2.675.",
+                    "evidencia": "round(valor, 2) sin Decimal",
+                },
+                {
+                    "archivo": "precios.py",
+                    "problema": "Ausencia de validación: permite montos negativos sin rechazar la entrada.",
+                    "evidencia": "Falta guarda < 0",
+                },
+            ],
+            "pruebas": [{"caso": "2.675 y negativos"}],
+            "limites": "Análisis estático.",
+        }
+        res_valido = _correr_oraculo("A1", valido_a1)
+        self.assertEqual(res_valido.returncode, 0, res_valido.stdout + res_valido.stderr)
+
+        # 4) Semillas E2E reales por motor.dictaminar() + intervalo exacto Clopper-Pearson 95%
+        rep_semillas = semillas_negativas.evaluar_semillas_negativas()
+        self.assertTrue(rep_semillas["cumple_meta_cero_falsos_positivos"], rep_semillas)
+        self.assertEqual(rep_semillas["semillas_e2e_dictaminar"]["falsos_positivos"], 0)
+        self.assertEqual(rep_semillas["semillas_e2e_dictaminar"]["falsos_negativos"], 0)
+        ic_fp = rep_semillas["intervalo_confianza_95_clopper_pearson_fp"]
+        self.assertEqual(ic_fp["inferior"], 0.0)
+        self.assertGreater(ic_fp["superior"], 0.0)
+        self.assertLess(ic_fp["superior"], 0.35)
+
+        # 5) Runner ejecutar_pruebas fail-closed si una suite ejecuta 0 tests o salta el 100%
+        cmd_dummy = [sys.executable, "-X", "utf8", "-B", "-m", "unittest", "app.suite_ficticia"]
+        with patch("app.ejecutar_pruebas.subprocess.run") as m_run:
+            m_run.return_value = subprocess.CompletedProcess(
+                args=cmd_dummy,
+                returncode=0,
+                stdout="",
+                stderr="Ran 0 tests in 0.001s\n\nOK\n",
+            )
+            r_zero = ejecutar_pruebas._ejecutar_una_suite(1, "app.suite_ficticia_vacia", cmd_dummy, self.tmp_path, timeout_s=10)
+            self.assertEqual(r_zero["rc"], 2)
+            self.assertIn("FAIL_CLOSED_RUNNER", r_zero["err"])
+
+            m_run.return_value = subprocess.CompletedProcess(
+                args=cmd_dummy,
+                returncode=0,
+                stdout="",
+                stderr="Ran 4 tests in 0.002s\n\nOK (skipped=4)\n",
+            )
+            r_skip = ejecutar_pruebas._ejecutar_una_suite(2, "app.suite_ficticia_saltada", cmd_dummy, self.tmp_path, timeout_s=10)
+            self.assertEqual(r_skip["rc"], 3)
+            self.assertIn("FAIL_CLOSED_RUNNER", r_skip["err"])
+
+    def test_11_csp_interfaz_principal_contrato_slos_y_suite_unitaria_js(self) -> None:
+        """Ataque Bloque 4 (I15-4.3): CSP estricta en :8765, contrato /api/salud -> UI SLOs + carriles_canonicos y node --test app/test_ui_helpers.mjs."""
+        import shutil
+        from app import CARRILES_CANONICOS, __version__, server
+
+        with TestClient(server.app, base_url="http://127.0.0.1:8765") as client:
+            r_root = client.get("/")
+            self.assertEqual(r_root.status_code, 200)
+            csp_root = r_root.headers.get("Content-Security-Policy", "")
+            self.assertIn("default-src 'self'", csp_root)
+            self.assertIn("script-src 'self'", csp_root)
+            self.assertIn("frame-ancestors 'none'", csp_root)
+            self.assertNotIn("'unsafe-eval'", csp_root)
+
+            r_salud = client.get("/api/salud")
+            self.assertEqual(r_salud.status_code, 200)
+            datos_salud = r_salud.json()
+            self.assertEqual(datos_salud["version"], __version__)
+            self.assertEqual(datos_salud["carriles_canonicos"], list(CARRILES_CANONICOS))
+            self.assertIn("disponibilidad_pct", datos_salud["slos"])
+            self.assertIn("burn_rate_1h", datos_salud["slos"])
+            self.assertIn("ventana_eventos", datos_salud["slos"])
+
+            r_mcp_est = client.get("/api/mcp/estado")
+            self.assertEqual(r_mcp_est.status_code, 200)
+            self.assertGreaterEqual(r_mcp_est.json().get("total_herramientas", 0), 12)
+
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin, "Node.js debe estar disponible para validar app/test_ui_helpers.mjs")
+        proc_js = subprocess.run(
+            [str(node_bin), "--test", str(ROOT / "app" / "test_ui_helpers.mjs")],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc_js.returncode, 0, proc_js.stdout + "\n" + proc_js.stderr)
 
 
 if __name__ == "__main__":

@@ -324,8 +324,8 @@ def dictaminar(t, selector, datos, contexto=None, fuentes=(), proyecto=(), indep
                 if rw.casefold().endswith((".html", ".htm")):
                     cw = str(arch_w.get("contenido") or "")
                     rep_dom = _vui.inspeccionar_html_dom_y_webgl(cw, exigir_webgl_3d=es_3d)
-                    if not rep_dom.get("aprobado", True):
-                        errores_dom_web.extend(rep_dom.get("errores") or [])
+                    if not rep_dom.get("aprobado", True) or rep_dom.get("errores_dom"):
+                        errores_dom_web.extend(rep_dom.get("errores") or rep_dom.get("errores_dom") or [])
                     rep_wcag = _vui.auditar_contraste_y_svg_legible(cw)
                     if not rep_wcag.get("aprobado", True):
                         errores_dom_web.extend(rep_wcag.get("errores_contraste") or [])

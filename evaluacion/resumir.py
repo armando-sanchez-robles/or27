@@ -15,7 +15,16 @@ def consolidar(raiz):
             casos[caso["id"]] = caso
     ordenados = [casos[k] for k in sorted(casos)]
     turnos = [t for c in ordenados for t in c["turnos"]]
+    es_corrida_unica = len(ejecuciones) == 1
+    tipo_consolidacion = (
+        "corrida_unica_congelada_sin_seleccion"
+        if es_corrida_unica
+        else "consolidado_historico_multicorrida_con_seleccion_reciente"
+    )
     resumen = {
+        "tipo_consolidacion": tipo_consolidacion,
+        "apto_como_benchmark_sin_seleccion": es_corrida_unica,
+        "total_ejecuciones_combinadas": len(ejecuciones),
         "casos": len(ordenados),
         "casos_funcionales": sum(c["exito_funcional"] for c in ordenados),
         "continuidad_completa": sum(c["continuidad"] for c in ordenados),
@@ -25,7 +34,7 @@ def consolidar(raiz):
         "costo_conocido": round(sum(t.get("costo_conocido", 0) for t in turnos), 6),
         "costo_desconocido": any(t.get("costo_desconocido") for t in turnos),
     }
-    return {"ejecuciones": ejecuciones, "resumen": resumen, "casos": ordenados}
+    return {"tipo_consolidacion": tipo_consolidacion, "ejecuciones": ejecuciones, "resumen": resumen, "casos": ordenados}
 
 
 def main():
@@ -38,7 +47,17 @@ def main():
     destino = args.resultados / "consolidado.json"
     destino.write_text(json.dumps(datos, ensure_ascii=False, indent=2), encoding="utf-8")
     r = datos["resumen"]
-    lineas = ["# Resultado consolidado OR27", "", f"- Casos funcionales: {r['casos_funcionales']}/{r['casos']}",
+    titulo_md = (
+        "# Resultado de Corrida Única Congelada (Sin Selección) · OR27"
+        if r["apto_como_benchmark_sin_seleccion"]
+        else "# Consolidado Histórico Multi-Corrida (Última Ejecución por Caso · NO citar como pass@k sin selección)"
+    )
+    aviso_md = (
+        f"> Tipo de evidencia: `corrida_unica_congelada_sin_seleccion` ({datos['ejecuciones'][0] if datos['ejecuciones'] else 'sin_corrida'})."
+        if r["apto_como_benchmark_sin_seleccion"]
+        else f"> ADVERTENCIA METODOLÓGICA (A6): Este archivo combina {len(datos['ejecuciones'])} corridas distintas tomando la última aparición de cada caso. Para métricas científicas sin cherry-picking consulta el `resumen.md` individual de una corrida completa congelada."
+    )
+    lineas = [titulo_md, "", aviso_md, "", f"- Casos funcionales: {r['casos_funcionales']}/{r['casos']}",
               f"- Continuidad completa: {r['continuidad_completa']}/{r['casos']}",
               f"- Aprobación interna: {r['aprobados_por_or27']}/{r['casos']}",
               f"- Turnos superados: {r['turnos_superados']}/{r['turnos']}",

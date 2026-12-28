@@ -399,11 +399,25 @@ class VerificarFederacionFrontera(unittest.TestCase):
                 output_tokens=10_000,
                 cache_read_tokens=20_000,
                 costo_reportado_proveedor_usd=rep_cost,
+                vibe_tiene_suscripcion=True if cli_id == "vibe" else None,
             )
             self.assertEqual(calc["modalidad_cobertura"], esp_cob, (cli_id, mod))
             self.assertEqual(calc["desembolso_neto_usd"], 0.0, (cli_id, mod))
             self.assertGreater(calc["api_equivalente_usd"], 0.0, (cli_id, mod))
             self.assertAlmostEqual(calc["ahorro_ultra_usd"], calc["api_equivalente_usd"], places=6)
+
+        # Rama opuesta explícita y hermética (E12): cuando Mistral Vibe opera por API Key sin entitlement plano -> PAYG
+        calc_vibe_payg = finops.calcular_costo_operacion(
+            proveedor_cli="vibe",
+            modelo="mistral-large-4-0",
+            familia="mistral",
+            input_tokens=50_000,
+            output_tokens=10_000,
+            vibe_tiene_suscripcion=False,
+        )
+        self.assertEqual(calc_vibe_payg["modalidad_cobertura"], "mistral_api_key_payg")
+        self.assertGreater(calc_vibe_payg["desembolso_neto_usd"], 0.0)
+        self.assertAlmostEqual(calc_vibe_payg["desembolso_neto_usd"], calc_vibe_payg["api_equivalente_usd"], places=6)
 
         # Normalización exacta de cached_input_tokens (Mistral Vibe) y cache.read (OpenCode)
         toks_vibe = finops.extraer_tokens_dict_uso({"input_tokens": 500, "output_tokens": 120, "cached_input_tokens": 2048})

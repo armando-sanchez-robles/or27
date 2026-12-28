@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import tempfile
 
-from . import cli_principales, secretos_gcp
+from . import cli_principales, finops, secretos_gcp
 from .seguridad_gcp import ErrorSeguridadGCP
 
 SECRETO_MINIMAX_MPLAN = "or27-minimax-mplan-key"

@@ -1,4 +1,4 @@
-"""Eval Gate automático pre-despliegue (CI): detecta regresiones de prompts, contratos de seguridad, inflación de tokens y tarifas."""
+"""Compuerta Offline de Contratos y Guardas (CI, $0): verifica esquemas de prompts, catálogo FinOps y semillas grabadas (sin inferencia viva)."""
 import argparse
 import json
 import sys
@@ -141,6 +141,8 @@ def ejecutar_eval_gate(*, registro_prompts_override: dict | None = None, catalog
         _registrar("golden_semillas_negativas_cero_falsos_aprobados", False, str(exc))
 
     return {
+        "tipo_evidencia": "compuerta_offline_contratos_y_guardas",
+        "alcance": "Verifica contratos, guardas deterministas y semillas E2E con respuestas grabadas ($0 CI); NO sustituye la batería empírica viva con modelos (ej. 20261227-095007-efd1c6).",
         "aprobado": len(fallos) == 0,
         "total_controles": len(controles),
         "controles_superados": sum(1 for c in controles if c["ok"]),
@@ -150,7 +152,7 @@ def ejecutar_eval_gate(*, registro_prompts_override: dict | None = None, catalog
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="OR27 Automated LLMOps Eval Gate.")
+    parser = argparse.ArgumentParser(description="Compuerta Offline de Contratos y Guardas de OR27 ($0 CI).")
     parser.add_argument("--json", action="store_true", help="Imprime salida JSON completa.")
     args = parser.parse_args(argv)
     res = ejecutar_eval_gate()
@@ -160,7 +162,10 @@ def main(argv=None) -> int:
         for c in res["controles"]:
             marca = "OK" if c["ok"] else "FALLO"
             print(f"[{marca:5}] {c['control']}: {c['detalle']}")
-        print(f"Eval Gate: {'APROBADO' if res['aprobado'] else 'BLOQUEADO'} ({res['controles_superados']}/{res['total_controles']})")
+        print(
+            f"Compuerta Offline de Contratos y Guardas (sin inferencia viva): "
+            f"{'APROBADO' if res['aprobado'] else 'BLOQUEADO'} ({res['controles_superados']}/{res['total_controles']})"
+        )
     return 0 if res["aprobado"] else 1
 
 

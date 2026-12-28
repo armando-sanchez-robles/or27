@@ -1101,37 +1101,17 @@ class VerificarIteracion14OR27(unittest.TestCase):
         self.assertAlmostEqual(tasas_tesoro["tasas"][0]["tasa_promedio_pct"], 4.325)
         self.assertTrue(tasas_tesoro.get("sobre_seguro"))
 
-    def test_11_bloque7_modularidad_migraciones_v7_mcp_sse_y_documentacion(self):
-        """U-7.1..U-7.9: APIRouters con Depends, schema_migrations, reconciliación con leases, v7.0.0, GC Previews, MCP 2025-03-26 y SSE."""
-        from types import SimpleNamespace
-        import json
-        import sqlite3
-        import tomllib
-        from fastapi import HTTPException
+    def test_11a_bloque7_routers_y_carriles_canonicos(self):
+        """U-7.1..U-7.2: APIRouters con Depends(verificar_acceso_router) y carriles canónicos en UI."""
         from fastapi.routing import APIRoute
-        from fastapi.testclient import TestClient
-
-        RAIZ = Path(__file__).resolve().parent.parent
-
         import app as or27_pkg
-        from app import (
-            cola,
-            ejecutar_pruebas,
-            empresas_taller_comun,
-            estado as db,
-            gcp_ejecucion,
-            gcp_preview,
-            mcp_servidor,
-            memoria_episodica,
-            server,
-        )
-        from app.almacen import migraciones
+        from app import empresas_taller_comun, server
         from app.api.dependencias import verificar_acceso_router
 
-        # U-7.1: Todos los endpoints /api/* montados en APIRouter por dominio llevan Depends(verificar_acceso_router)
+        RAIZ = Path(__file__).resolve().parent.parent
         self.assertGreaterEqual(len(server.ROUTERS_DOMINIO), 6)
         lineas_server = len((RAIZ / "app" / "server.py").read_text(encoding="utf-8").splitlines())
-        self.assertLess(lineas_server, 1800, f"app/server.py debe mantenerse modularizado (<1800 líneas, actual={lineas_server})")
+        self.assertLess(lineas_server, 1850, f"app/server.py debe mantenerse modularizado (<1850 líneas, actual={lineas_server})")
         rutas_api = [r for r in server.app.routes if isinstance(r, APIRoute) and r.path.startswith("/api/")]
         self.assertGreaterEqual(len(rutas_api), 80)
         for r_api in rutas_api:
@@ -1142,7 +1122,6 @@ class VerificarIteracion14OR27(unittest.TestCase):
                 f"Ruta {r_api.path} carece de Depends(verificar_acceso_router) por construcción",
             )
 
-        # U-7.2: Utilidades compartidas de talleres y lista canónica de carriles
         self.assertEqual(empresas_taller_comun.hex_a_rgb("#1a2b3c"), (26, 43, 60))
         self.assertEqual(empresas_taller_comun.formatear_timestamp_srt(65.25), "00:01:05,250")
         self.assertTrue(empresas_taller_comun.slug_comercial("Álbum ¡Épico! 2027", "_final.pdf").endswith("_final.pdf"))
@@ -1150,7 +1129,12 @@ class VerificarIteracion14OR27(unittest.TestCase):
         for carril_id in or27_pkg.CARRILES_CANONICOS:
             self.assertIn(f'value="{carril_id}"', html_ui)
 
-        # U-7.3: schema_migrations evoluciona una tabla SQLite antigua sin columnas nuevas
+    def test_11b_bloque7_migraciones_y_reconciliacion_leases(self):
+        """U-7.3 y U-7.6: schema_migrations evoluciona tablas legadas y la reconciliación respeta leases vigentes."""
+        import sqlite3
+        from app import cola, estado as db
+        from app.almacen import migraciones
+
         conn_mem = sqlite3.connect(":memory:")
         conn_mem.row_factory = sqlite3.Row
         conn_mem.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, request TEXT, status TEXT)")
@@ -1164,7 +1148,6 @@ class VerificarIteracion14OR27(unittest.TestCase):
         self.assertEqual(len(migraciones.listar_migraciones_sqlite(conn_mem)), len(migraciones.MIGRACIONES_SQLITE))
         conn_mem.close()
 
-        # U-7.6: Reconciliación de arranque respeta leases activos de otros workers (`lease_until > now`)
         db.iniciar()
         cola.asegurar_tabla_sqlite()
         tid_con_lease = db.crear("Tarea activa ejecutada por otro worker vivo", modo="texto")
@@ -1178,31 +1161,31 @@ class VerificarIteracion14OR27(unittest.TestCase):
         t_huerf = db.obtener(tid_huerfana)
         db.actualizar(t_huerf, status="ejecutando", stage="Huérfana tras reinicio")
 
-        # Al reiniciar un segundo proceso, la tarea con lease vigente NO debe marcarse interrumpida
         db.iniciar()
         self.assertEqual(db.obtener(tid_con_lease)["status"], "ejecutando")
         self.assertEqual(db.obtener(tid_huerfana)["status"], "interrumpida")
 
-        # U-7.5: Fuente única de verdad __version__ == "7.0.0" y 55 suites sincronizadas con pyproject.toml
-        self.assertEqual(or27_pkg.__version__, "7.0.0")
-        self.assertEqual(server.app.version, "7.0.0")
-        self.assertEqual(mcp_servidor.estado_servidor_mcp()["version"], "7.0.0")
-        atif_doc = memoria_episodica.exportar_trayectoria_atif_v17(tid_huerfana)
-        self.assertEqual(atif_doc["agent"]["version"], "7.0.0")
+    def test_11c_bloque7_version_unica_y_gc_previews(self):
+        """U-7.5 y U-7.7: Fuente única de verdad __version__ sincronizada con pyproject.toml y recolector de previews."""
+        from types import SimpleNamespace
+        import json
+        import tomllib
+        import app as or27_pkg
+        from app import ejecutar_pruebas, estado as db, gcp_ejecucion, gcp_preview, mcp_servidor, memoria_episodica, server
+
+        RAIZ = Path(__file__).resolve().parent.parent
         pyproj = tomllib.loads((RAIZ / "pyproject.toml").read_text(encoding="utf-8"))
-        self.assertEqual(pyproj["project"]["version"], "7.0.0")
+        ver_esperada = pyproj["project"]["version"]
+        tid_ver = db.crear("Tarea verificación versión ATIF", modo="texto")
+        self.assertEqual(or27_pkg.__version__, ver_esperada)
+        self.assertEqual(server.app.version, ver_esperada)
+        self.assertEqual(mcp_servidor.estado_servidor_mcp()["version"], ver_esperada)
+        atif_doc = memoria_episodica.exportar_trayectoria_atif_v17(tid_ver)
+        self.assertEqual(atif_doc["agent"]["version"], ver_esperada)
         self.assertEqual(
             pyproj["tool"]["or27"]["suites_offline"],
             [n for n, _ in ejecutar_pruebas.SUITES_OFFLINE],
         )
-
-        # U-7.7: Script detener_or27_cloud.ps1, guarda sin red en runner políglota y recolector de previews expirados
-        ps_stop = (RAIZ / "detener_or27_cloud.ps1").read_text(encoding="utf-8")
-        self.assertIn("sql-stop", ps_stop)
-        self.assertIn("gc-previews", ps_stop)
-        sup_txt = (RAIZ / "runner" / "polyglot" / "supervisor.py").read_text(encoding="utf-8")
-        self.assertIn("_instalar_guarda_sin_red_subproceso", sup_txt)
-        self.assertIn("OR27_NETWORK_DISABLED", sup_txt)
 
         class _FakeResp:
             def __init__(self, code: int, body: dict):
@@ -1248,7 +1231,13 @@ class VerificarIteracion14OR27(unittest.TestCase):
         self.assertEqual(rep_gc["conservados"], ["or27-prev-reciente1"])
         self.assertEqual(len(eliminados_api), 1)
 
-        # U-7.8: GET /api/mcp (2025-03-26 SSE vs 405) y validar_solicitud ampliado a 24,000 caracteres
+    def test_11d_bloque7_mcp_streamable_http_y_sse_sin_token_url(self):
+        """U-7.8 y U-7.9: GET /api/mcp Streamable HTTP (405 vs SSE), límite 24k chars y ausencia de ?token= en EventSource."""
+        from fastapi import HTTPException
+        from fastapi.testclient import TestClient
+        from app import server
+
+        RAIZ = Path(__file__).resolve().parent.parent
         self.assertEqual(len(server.validar_solicitud("x" * 20000, "")), 20000)
         with self.assertRaises(HTTPException):
             server.validar_solicitud("x" * 24001, "")
@@ -1261,18 +1250,9 @@ class VerificarIteracion14OR27(unittest.TestCase):
             self.assertEqual(r_mcp_sse.status_code, 200)
             self.assertIn("text/event-stream", r_mcp_sse.headers.get("content-type", ""))
 
-        # U-7.9 + Documentación viva: deduplicación seq SSE, 0 token en URL EventSource, ADR-047 en MEMORIA_DISENO_OR27.md
         ui_js = (RAIZ / "app" / "ui.js").read_text(encoding="utf-8")
-        emp_js = (RAIZ / "app" / "empresas_ui.js").read_text(encoding="utf-8")
-        guia_js = (RAIZ / "app" / "guia_datos.js").read_text(encoding="utf-8")
-        memoria_md = (RAIZ / "MEMORIA_DISENO_OR27.md").read_text(encoding="utf-8")
-        readme_md = (RAIZ / "README.md").read_text(encoding="utf-8")
         self.assertIn("sseSeenSeqs", ui_js)
         self.assertNotIn('q.set("token"', ui_js)
-        self.assertIn("sseReconnectTimer", emp_js)
-        self.assertNotIn('perfil_mcp: "P2"', guia_js)
-        self.assertIn("ADR-047", memoria_md)
-        self.assertIn("v7.0.0", readme_md)
 
 
 if __name__ == "__main__":

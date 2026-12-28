@@ -9,6 +9,8 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from .. import (
+    CARRILES_CANONICOS,
+    ETIQUETAS_CARRILES_UI,
     audio,
     blender_estudio,
     cerebras_integracion,
@@ -73,6 +75,8 @@ def salud():
     return {
         **observabilidad.panel_salud(),
         "estrategias": estrategias.REGISTRO.listar(),
+        "carriles_canonicos": list(CARRILES_CANONICOS),
+        "etiquetas_carriles_ui": dict(ETIQUETAS_CARRILES_UI),
     }
 
 
@@ -183,6 +187,8 @@ def capacidades():
         memoria_episodica=memoria_episodica.estado_memoria_episodica(),
         mcp_or27=mcp_servidor.estado_servidor_mcp(),
         conectores_cero_cuenta=finanzas_publicas.estado_proveedores_cero_cuenta(),
+        carriles_canonicos=list(CARRILES_CANONICOS),
+        etiquetas_carriles_ui=dict(ETIQUETAS_CARRILES_UI),
         preview_origin=f"http://127.0.0.1:{gcp_preview.puerto_preview_local()}",
         cloud=_srv._resumen_cloud_y_telemetria(),
     )

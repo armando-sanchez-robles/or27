@@ -226,6 +226,19 @@ _ORIGENES_PREVIEW_PERMITIDOS = frozenset({
     "http://testserver",
 })
 
+CSP_INTERFAZ_PRINCIPAL = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "media-src 'self' data: blob:; "
+    "connect-src 'self'; "
+    "frame-src 'self' http://127.0.0.1:* http://localhost:*; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
+
 
 @preview_app.middleware("http")
 async def middleware_preview_aislado(request: Request, call_next):
@@ -541,6 +554,9 @@ async def local(request: Request, call_next):
     if es_preview:
         response.headers["Content-Security-Policy"] = gcp_preview.CSP_SANDBOX_PREVIEW
         response.headers["Referrer-Policy"] = "no-referrer"
+    else:
+        response.headers.setdefault("Content-Security-Policy", CSP_INTERFAZ_PRINCIPAL)
+        response.headers.setdefault("Referrer-Policy", "same-origin")
     if (
         ruta_req in ("/", "/api/sesion")
         and request.state.virtual_key is None
