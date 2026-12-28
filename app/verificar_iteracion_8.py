@@ -530,8 +530,10 @@ class VerificarIteracion8OR27(unittest.TestCase):
             cid = resp.json()["id"]
 
             # Esperar a que el DespachadorDurable procese el job `ejecutar_corrida_empresa`
+            # Plazo monotónico holgado: con la batería en paralelo el worker tarda más que los 8 s fijos originales
             final = None
-            for _ in range(100):
+            limite = time.monotonic() + 45.0
+            while time.monotonic() < limite:
                 r_det = client.get(f"/api/empresas/corridas/{cid}")
                 self.assertEqual(r_det.status_code, 200)
                 det = r_det.json()

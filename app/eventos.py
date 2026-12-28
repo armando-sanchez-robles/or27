@@ -101,44 +101,9 @@ def asegurar_tabla_sqlite(*, forzar: bool = False) -> None:
             migraciones.aplicar_migraciones_sqlite(conn)
             conn.execute("CREATE INDEX IF NOT EXISTS event_log_task_seq ON event_log(task_id, seq)")
 
-            # I15-1.1: Resellar de una sola vez filas históricas sin HMAC antes de activar los triggers append-only
-            pend_hist = conn.execute(
-                "SELECT DISTINCT task_id FROM event_log WHERE entry_hash = '' OR orden_tarea = 0"
-            ).fetchall()
-            if pend_hist:
-                conn.execute("DROP TRIGGER IF EXISTS event_log_no_update")
-                for row_t in pend_hist:
-                    tid_h = str(row_t["task_id"])
-                    filas_h = conn.execute(
-                        "SELECT seq, task_id, turno, event_type, actor, payload, created FROM event_log WHERE task_id = ? ORDER BY seq ASC",
-                        (tid_h,),
-                    ).fetchall()
-                    prev_h = cumplimiento.HASH_GENESIS
-                    ultimo_seq_h = 0
-                    for idx_h, fh in enumerate(filas_h, 1):
-                        seq_h = int(fh["seq"])
-                        canon_h = cumplimiento.payload_canonico_json(fh["payload"])
-                        eh = cumplimiento.calcular_hash_evento_auditoria(
-                            task_id=tid_h,
-                            turno=int(fh["turno"] or 1),
-                            event_type=str(fh["event_type"]),
-                            actor=str(fh["actor"] or ""),
-                            payload_canonico=canon_h,
-                            prev_hash=prev_h,
-                            created=float(fh["created"]),
-                            orden_tarea=idx_h,
-                            seq=seq_h,
-                        )
-                        conn.execute(
-                            "UPDATE event_log SET prev_hash = ?, entry_hash = ?, orden_tarea = ? WHERE seq = ?",
-                            (prev_h, eh, idx_h, seq_h),
-                        )
-                        prev_h = eh
-                        ultimo_seq_h = seq_h
-                    if ultimo_seq_h > 0:
-                        cumplimiento.registrar_ancla_externa_event_log(
-                            tid_h, last_seq=ultimo_seq_h, count=len(filas_h), tip_hash=prev_h
-                        )
+            # I16-1.1: el arranque nunca firma filas existentes ni desactiva triggers. Una fila sin sello válido es
+            # corrupción que el verificador reporta; el legado se sella de forma explícita y sin reescribir filas con
+            # `python -m app.cumplimiento sellar-legado`.
 
             # Triggers de inmutabilidad append-only contra UPDATE/DELETE en event_log
             conn.execute(

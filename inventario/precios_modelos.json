@@ -128,6 +128,15 @@
   "estimacion_tokens": {
     "bytes_utf8_por_token": 3.8
   },
+  "ancla_auditoria_gcs": {
+    "descripcion": "Punto de control externo de la cadena de auditoria (I16-1.2, ADR-050). Opt-in por configuracion operativa.",
+    "bucket_prefijo": "or27-auditoria",
+    "prefijo": "audit-anchors",
+    "retencion_dias": 30,
+    "intervalo_minimo_s": 300,
+    "fuente": "https://cloud.google.com/storage/docs/bucket-lock",
+    "fecha": "2026-12-28"
+  },
   "infraestructura": {
     "cloud_run_vcpu_segundo_usd": 0.000024,
     "cloud_run_gib_segundo_usd": 0.0000025,

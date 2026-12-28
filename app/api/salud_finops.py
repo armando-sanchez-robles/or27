@@ -70,10 +70,21 @@ def sesion():
     return {"csrf_token": _srv.token_csrf_actual(), "telemetria": _srv._resumen_cloud_y_telemetria()}
 
 
+def _salud_auditoria() -> dict:
+    """Custodia de la llave y retraso del ancla externa (I16-1.2/1.3). Sin red ni lecturas de la cadena."""
+    from .. import ancla_remota, cumplimiento
+
+    try:
+        return {"proteccion_llave": cumplimiento.proteccion_llave_auditoria(), "ancla_remota": ancla_remota.estado_salud()}
+    except Exception as exc:
+        return {"error": type(exc).__name__}
+
+
 @router.get("/api/salud")
 def salud():
     return {
         **observabilidad.panel_salud(),
+        "auditoria": _salud_auditoria(),
         "estrategias": estrategias.REGISTRO.listar(),
         "carriles_canonicos": list(CARRILES_CANONICOS),
         "etiquetas_carriles_ui": dict(ETIQUETAS_CARRILES_UI),

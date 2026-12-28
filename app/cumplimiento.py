@@ -110,10 +110,19 @@ def _obtener_clave_hmac_auditoria() -> bytes:
                         pass
                 _AUDIT_KEY_CACHE[alcance] = nueva
                 return nueva
-            except Exception:
-                pass
+            except Exception as exc:
+                # I16-1.3: un fallo de DPAPI detiene la operación. Antes se caía en silencio a una llave en claro.
+                raise RuntimeError(
+                    "No se pudo custodiar la llave de auditoría con Windows DPAPI. "
+                    "Define OR27_AUDIT_HMAC_KEY o repara el acceso a %LOCALAPPDATA%\\OR27\\seguridad."
+                ) from exc
 
-        # Entornos Linux/CI sin DPAPI ni OR27_AUDIT_HMAC_KEY: llave fuera del repo (~/.local/share/or27) o aleatoria en RAM
+        # I16-1.3: fuera de Windows la llave en archivo exige opt-in explícito (OR27_AUDIT_KEY_MODE=archivo)
+        if (os.getenv("OR27_AUDIT_KEY_MODE") or "").strip().casefold() != "archivo":
+            raise RuntimeError(
+                "Sin DPAPI ni OR27_AUDIT_HMAC_KEY no hay custodia para la llave de auditoría. "
+                "Define OR27_AUDIT_HMAC_KEY (recomendado) u OR27_AUDIT_KEY_MODE=archivo para aceptar una llave en archivo."
+            )
         xdg_base = Path(os.getenv("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "or27" / "seguridad"
         ruta_xdg = xdg_base / "audit-hmac.key"
         try:
@@ -136,10 +145,19 @@ def _obtener_clave_hmac_auditoria() -> bytes:
                     pass
             _AUDIT_KEY_CACHE[alcance] = nueva
             return nueva
-        except OSError:
-            efimera = secrets.token_bytes(32)
-            _AUDIT_KEY_CACHE[alcance] = efimera
-            return efimera
+        except OSError as exc:
+            raise RuntimeError("No se pudo persistir la llave de auditoría en archivo.") from exc
+
+
+def proteccion_llave_auditoria() -> str:
+    """Cómo se custodia la llave en este proceso, para exponerlo en salud: entorno, dpapi, archivo o temporal."""
+    if (os.getenv("OR27_AUDIT_HMAC_KEY") or "").strip():
+        return "entorno"
+    if not es_postgres() and _es_almacen_temporal_prueba(db.DB.resolve()):
+        return "temporal"
+    if os.name == "nt" and os.getenv("LOCALAPPDATA"):
+        return "dpapi"
+    return "archivo"
 
 
 def _ruta_anclas_auditoria() -> Path:
@@ -154,57 +172,250 @@ def _ruta_anclas_auditoria() -> Path:
     return base / "audit-anchors.json"
 
 
-def _firmar_ancla_externa(task_id: str, last_seq: int, count: int, tip_hash: str) -> str:
-    material = f"anchor-v1|{task_id}|{int(last_seq)}|{int(count)}|{tip_hash}"
+ANCLAS_VERSION = 2
+
+
+def _mac(material: str) -> str:
     return hmac.new(_obtener_clave_hmac_auditoria(), material.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def _firmar_ancla_externa(task_id: str, last_seq: int, count: int, tip_hash: str, n: int = 0) -> str:
+    return _mac(f"anchor-v2|{task_id}|{int(last_seq)}|{int(count)}|{tip_hash}|{int(n)}")
+
+
+def _raiz_documento_anclas(doc: dict) -> str:
+    """MAC de todo el documento: quitar, retroceder o alterar cualquier entrada cambia la raíz."""
+    cuerpo = {
+        "v": ANCLAS_VERSION,
+        "n": int(doc.get("n") or 0),
+        "legado_corte": doc.get("legado_corte"),
+        "anclas": {t: [a.get("n"), a.get("last_seq"), a.get("count"), a.get("tip_hash")] for t, a in (doc.get("anclas") or {}).items()},
+        "legado": {t: [x.get("hasta_seq"), x.get("filas"), x.get("digest"), x.get("sellado")] for t, x in (doc.get("legado") or {}).items()},
+    }
+    return _mac("anchors-root-v2|" + json.dumps(cuerpo, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+
+
+def _ruta_marca_anclas() -> Path:
+    return _ruta_anclas_auditoria().with_suffix(".hwm")
+
+
+class _CandadoArchivo:
+    """Exclusión entre procesos para el documento de anclas (servidor, workers y MCP escriben el mismo archivo)."""
+
+    def __init__(self, ruta: Path, espera_s: float = 10.0, caduca_s: float = 30.0):
+        self.ruta, self.espera_s, self.caduca_s, self.fd = ruta.with_suffix(".lock"), espera_s, caduca_s, None
+
+    def __enter__(self):
+        limite = time.monotonic() + self.espera_s
+        self.ruta.parent.mkdir(parents=True, exist_ok=True)
+        while True:
+            try:
+                self.fd = os.open(self.ruta, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - self.ruta.stat().st_mtime > self.caduca_s:
+                        self.ruta.unlink(missing_ok=True)
+                        continue
+                except OSError:
+                    pass
+                if time.monotonic() > limite:
+                    raise TimeoutError(f"No se obtuvo el candado de anclas de auditoría: {self.ruta}")
+                time.sleep(0.01)
+
+    def __exit__(self, *exc):
+        try:
+            if self.fd is not None:
+                os.close(self.fd)
+            self.ruta.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+
+def _documento_vacio() -> dict:
+    return {"v": ANCLAS_VERSION, "n": 0, "legado_corte": None, "anclas": {}, "legado": {}}
+
+
+def _leer_documento_anclas() -> tuple[dict, str]:
+    """Devuelve (documento, estado). Estado: "ok", "ausente", o el motivo por el que no es confiable."""
+    ruta, marca = _ruta_anclas_auditoria(), _ruta_marca_anclas()
+    if not ruta.is_file():
+        # Si queda la marca, el documento existió y fue borrado
+        return _documento_vacio(), ("ANCLAS_BORRADAS" if marca.is_file() else "ausente")
+    try:
+        doc = json.loads(ruta.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return _documento_vacio(), "ANCLAS_ILEGIBLES"
+    if not isinstance(doc, dict) or doc.get("v") != ANCLAS_VERSION or not isinstance(doc.get("anclas"), dict):
+        return _documento_vacio(), "ANCLAS_FORMATO_NO_RECONOCIDO"
+    if not hmac.compare_digest(str(doc.get("raiz") or ""), _raiz_documento_anclas(doc)):
+        return _documento_vacio(), "ANCLAS_ADULTERADAS"
+    try:
+        hwm = json.loads(marca.read_text(encoding="utf-8"))
+        n_marca = int(hwm.get("n"))
+        mac_ok = hmac.compare_digest(str(hwm.get("mac") or ""), _mac(f"anchors-hwm-v2|{n_marca}"))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return _documento_vacio(), "MARCA_DE_ANCLAS_AUSENTE_O_ILEGIBLE"
+    if not mac_ok:
+        return _documento_vacio(), "MARCA_DE_ANCLAS_ADULTERADA"
+    if int(doc.get("n") or 0) < n_marca:
+        return _documento_vacio(), "ANCLAS_RETROCEDIDAS"
+    return doc, "ok"
+
+
+def _guardar_documento_anclas(doc: dict) -> None:
+    ruta, marca = _ruta_anclas_auditoria(), _ruta_marca_anclas()
+    doc["v"] = ANCLAS_VERSION
+    doc["raiz"] = _raiz_documento_anclas(doc)
+    for destino, contenido in (
+        (ruta, json.dumps(doc, ensure_ascii=False, separators=(",", ":"))),
+        (marca, json.dumps({"n": int(doc["n"]), "mac": _mac(f"anchors-hwm-v2|{int(doc['n'])}")})),
+    ):
+        tmp = destino.with_suffix(destino.suffix + ".tmp")
+        tmp.write_text(contenido, encoding="utf-8")
+        os.replace(tmp, destino)
+
+
+def _mutar_documento_anclas(mutacion) -> None:
+    ruta = _ruta_anclas_auditoria()
+    with _ANCHOR_LOCK, _CandadoArchivo(ruta):
+        doc, estado_doc = _leer_documento_anclas()
+        if estado_doc not in ("ok", "ausente"):
+            # No se "repara" escribiendo encima un documento que no es confiable: la verificación debe seguir fallando
+            return
+        if mutacion(doc) is False:
+            return
+        doc["n"] = int(doc.get("n") or 0) + 1
+        _guardar_documento_anclas(doc)
+    if (os.getenv("OR27_AUDIT_ANCLA_REMOTA") or "").strip():
+        from . import ancla_remota
+
+        ancla_remota.programar_publicacion()
+
+
 def registrar_ancla_externa_event_log(task_id: str, *, last_seq: int, count: int, tip_hash: str) -> None:
-    """Persiste fuera de la tabla `event_log` el último hash, seq y conteo firmados para detectar borrado/truncamiento final (I15-1.1)."""
+    """Persiste fuera de `event_log` la punta firmada de cada cadena para detectar borrado, truncamiento y retroceso."""
     if not task_id or int(last_seq) <= 0 or not tip_hash:
         return
-    mac = _firmar_ancla_externa(task_id, last_seq, count, tip_hash)
-    ruta = _ruta_anclas_auditoria()
-    with _ANCHOR_LOCK:
-        try:
-            ruta.parent.mkdir(parents=True, exist_ok=True)
-            actual = json.loads(ruta.read_text(encoding="utf-8")) if ruta.is_file() else {}
-            if not isinstance(actual, dict):
-                actual = {}
-        except (OSError, ValueError):
-            actual = {}
-        prev = actual.get(task_id)
+
+    def _mut(doc: dict):
+        prev = doc["anclas"].get(task_id)
         if isinstance(prev, dict) and int(prev.get("count") or 0) > int(count):
-            return
-        actual[task_id] = {
+            return False
+        n_nuevo = int(doc.get("n") or 0) + 1
+        doc["anclas"][task_id] = {
             "last_seq": int(last_seq),
             "count": int(count),
             "tip_hash": str(tip_hash),
-            "anchor_mac": mac,
+            "n": n_nuevo,
+            "anchor_mac": _firmar_ancla_externa(task_id, last_seq, count, tip_hash, n_nuevo),
             "updated": round(time.time(), 6),
         }
-        tmp = ruta.with_suffix(".tmp")
-        try:
-            tmp.write_text(json.dumps(actual, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-            os.replace(tmp, ruta)
-        except OSError:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
+
+    try:
+        _mutar_documento_anclas(_mut)
+    except (OSError, TimeoutError):
+        # El evento ya está en la cadena; un ancla atrasada se reporta como tal al verificar, nunca como íntegra
+        pass
 
 
 def obtener_ancla_externa_event_log(task_id: str) -> dict | None:
-    ruta = _ruta_anclas_auditoria()
-    with _ANCHOR_LOCK:
-        if not ruta.is_file():
-            return None
-        try:
-            datos = json.loads(ruta.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-    item = datos.get(task_id) if isinstance(datos, dict) else None
+    doc, estado_doc = _leer_documento_anclas()
+    if estado_doc != "ok":
+        return None
+    item = doc["anclas"].get(task_id)
     return dict(item) if isinstance(item, dict) else None
+
+
+def _digest_filas_legado(filas: list[dict]) -> str:
+    h = hashlib.sha256()
+    for f in filas:
+        h.update(
+            json.dumps(
+                [int(f["seq"]), str(f["task_id"]), int(f.get("turno") or 1), str(f["event_type"]), str(f.get("actor") or ""),
+                 payload_canonico_json(f.get("payload")), str(f.get("prev_hash") or ""), str(f.get("entry_hash") or ""),
+                 round(float(f["created"]), 6) if f.get("created") is not None else None],
+                ensure_ascii=False, separators=(",", ":"),
+            ).encode("utf-8")
+        )
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def _filas_event_log(task_id: str) -> list[dict]:
+    consulta = "SELECT seq, task_id, turno, event_type, actor, payload, prev_hash, entry_hash, created FROM {} WHERE task_id = {} ORDER BY seq ASC"
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            return [dict(r) for r in conn.execute(consulta.format("orquestador.event_log", "%s"), (task_id,)).fetchall()]
+    with db.conexion() as conn:
+        return [dict(r) for r in conn.execute(consulta.format("event_log", "?"), (task_id,)).fetchall()]
+
+
+def sellar_legado_event_log(task_ids: list[str] | None = None, *, confirmar: bool = False) -> dict:
+    """Sella, sin reescribir ninguna fila, los eventos heredados que no verifican con la llave vigente (I16-1.1).
+
+    Guarda fuera de la tabla un resumen firmado de las filas tal como están hoy. Desde ese momento cualquier cambio en
+    ellas se detecta, pero **no certifica nada anterior al sellado**: el verificador lo reporta como legado.
+    Es de un solo uso por instalación: la primera ejecución confirmada sella todo lo que no verifica en ese momento y
+    cierra el legado. Después, una cadena que no verifica es corrupción y no puede "sellarse" para blanquearla.
+    """
+    eventos.asegurar_tabla_sqlite()
+    if task_ids is None:
+        if es_postgres():
+            from .almacen import postgres
+
+            with postgres.conexion_pg() as conn:
+                task_ids = [r["task_id"] for r in conn.execute("SELECT DISTINCT task_id FROM orquestador.event_log ORDER BY 1").fetchall()]
+        else:
+            with db.conexion() as conn:
+                task_ids = [r["task_id"] for r in conn.execute("SELECT DISTINCT task_id FROM event_log ORDER BY 1").fetchall()]
+    doc_prev, estado_doc = _leer_documento_anclas()
+    if estado_doc not in ("ok", "ausente"):
+        raise RuntimeError(f"El documento de anclas no es confiable ({estado_doc}); no se sella nada.")
+    corte = doc_prev.get("legado_corte")
+    ahora = round(time.time(), 6)
+    candidatas, omitidas = {}, {}
+    for tid in task_ids:
+        if tid in (doc_prev.get("legado") or {}):
+            omitidas[tid] = "YA_SELLADA"
+            continue
+        if corte is not None:
+            # El sellado de legado es único por instalación: después del corte, una cadena que no verifica es corrupción
+            omitidas[tid] = "LEGADO_CERRADO"
+            continue
+        if verificar_integridad_event_log(tid)["integro"]:
+            omitidas[tid] = "INTEGRA_SIN_NECESIDAD_DE_SELLO"
+            continue
+        filas = _filas_event_log(tid)
+        if not filas:
+            omitidas[tid] = "SIN_EVENTOS"
+            continue
+        candidatas[tid] = {
+            "hasta_seq": int(filas[-1]["seq"]),
+            "filas": len(filas),
+            "digest": _digest_filas_legado(filas),
+            "sellado": ahora,
+        }
+    resumen = {"candidatas": {t: c["filas"] for t, c in candidatas.items()}, "omitidas": omitidas, "aplicado": False,
+               "legado_corte": corte}
+    if not confirmar or not candidatas:
+        return resumen
+
+    def _mut(doc: dict):
+        if doc.get("legado_corte") is not None:
+            return False
+        doc["legado_corte"] = ahora
+        for tid, sello in candidatas.items():
+            doc["legado"].setdefault(tid, sello)
+
+    _mutar_documento_anclas(_mut)
+    doc_post, estado_post = _leer_documento_anclas()
+    resumen["aplicado"] = estado_post == "ok" and all(t in doc_post["legado"] for t in candidatas)
+    resumen["legado_corte"] = doc_post.get("legado_corte")
+    return resumen
 
 
 def calcular_hash_evento_auditoria(
@@ -243,38 +454,41 @@ def payload_canonico_json(payload: dict | str | None) -> str:
 
 
 def verificar_integridad_event_log(task_id: str) -> dict:
-    """Verifica matemáticamente que ningún evento de decisión de agentes fue alterado, borrado ni reordenado."""
+    """Verifica que ningún evento fue alterado, borrado ni reordenado, y dice desde cuándo vale esa garantía."""
     eventos.asegurar_tabla_sqlite()
-    if es_postgres():
-        from .almacen import postgres
-
-        with postgres.conexion_pg() as conn:
-            filas = [
-                dict(r)
-                for r in conn.execute(
-                    """SELECT seq, task_id, turno, event_type, actor, payload, prev_hash, entry_hash, created
-                       FROM orquestador.event_log WHERE task_id = %s ORDER BY seq ASC""",
-                    (task_id,),
-                ).fetchall()
-            ]
-    else:
-        with db.conexion() as conn:
-            filas = [
-                dict(r)
-                for r in conn.execute(
-                    """SELECT seq, task_id, turno, event_type, actor, payload, prev_hash, entry_hash, created
-                       FROM event_log WHERE task_id = ? ORDER BY seq ASC""",
-                    (task_id,),
-                ).fetchall()
-            ]
+    filas = _filas_event_log(task_id)
+    doc_anclas, estado_anclas = _leer_documento_anclas()
 
     prev_esperado = HASH_GENESIS
     eventos_encadenados = 0
     eventos_legado_sin_hash = 0
     corrupciones: list[dict] = []
     ultimo_seq = 0
+    hashes_por_orden: list[str] = []
 
-    for f in filas:
+    # I16-1.1: tramo heredado sellado (las filas no se re-firman; se comparan contra el resumen firmado al sellar)
+    sello = (doc_anclas.get("legado") or {}).get(task_id) if estado_anclas == "ok" else None
+    legado_info = None
+    if sello:
+        filas_leg = [f for f in filas if int(f["seq"]) <= int(sello["hasta_seq"])]
+        if len(filas_leg) != int(sello["filas"]) or not hmac.compare_digest(_digest_filas_legado(filas_leg), str(sello["digest"])):
+            corrupciones.append({"seq": int(sello["hasta_seq"]), "event_type": "AUDIT_LEGACY_SEAL", "motivo": "LEGADO_SELLADO_ADULTERADO",
+                                 "filas_esperadas": int(sello["filas"]), "filas_encontradas": len(filas_leg)})
+        con_hash = [str(f.get("entry_hash") or "") for f in filas_leg if str(f.get("entry_hash") or "")]
+        hashes_por_orden = list(con_hash)
+        eventos_encadenados = len(con_hash)
+        prev_esperado = con_hash[-1] if con_hash else HASH_GENESIS
+        ultimo_seq = int(sello["hasta_seq"])
+        eventos_legado_sin_hash = len(filas_leg) - len(con_hash)
+        legado_info = {"filas": int(sello["filas"]), "hasta_seq": int(sello["hasta_seq"]), "sellado": sello.get("sellado")}
+        filas_a_verificar = [f for f in filas if int(f["seq"]) > int(sello["hasta_seq"])]
+    else:
+        filas_a_verificar = filas
+    encadenados_propios = 0
+
+    for f in filas_a_verificar:
+        if corrupciones:
+            break
         seq_actual = int(f["seq"])
         if seq_actual <= ultimo_seq:
             corrupciones.append(
@@ -348,45 +562,55 @@ def verificar_integridad_event_log(task_id: str) -> dict:
             )
             break
         prev_esperado = e_hash
+        hashes_por_orden.append(e_hash)
+        encadenados_propios += 1
 
     # I15-1.1: Comprobar ancla externa firmada para detectar borrado/truncamiento de los últimos N eventos
-    ancla = obtener_ancla_externa_event_log(task_id)
+    # I16-1.2: el ancla ausente, borrada, adulterada o retrocedida es un fallo; nunca equivale a íntegro
     ancla_verificada = False
-    if ancla is not None and not corrupciones:
-        mac_esp = _firmar_ancla_externa(
-            task_id,
-            int(ancla.get("last_seq") or 0),
-            int(ancla.get("count") or 0),
-            str(ancla.get("tip_hash") or ""),
-        )
-        if not hmac.compare_digest(str(ancla.get("anchor_mac") or ""), mac_esp):
-            corrupciones.append(
-                {
-                    "seq": ultimo_seq,
-                    "event_type": "AUDIT_ANCHOR",
-                    "motivo": "ANCLA_EXTERNA_ADULTERADA",
-                }
-            )
-        elif (
-            eventos_encadenados < int(ancla.get("count") or 0)
-            or ultimo_seq < int(ancla.get("last_seq") or 0)
-            or prev_esperado != str(ancla.get("tip_hash") or "")
-        ):
-            corrupciones.append(
-                {
-                    "seq": ultimo_seq,
-                    "event_type": "AUDIT_ANCHOR",
-                    "motivo": "TRUNCAMIENTO_DETECTADO_CONTRA_ANCLA_EXTERNA",
-                    "eventos_esperados": int(ancla.get("count") or 0),
-                    "eventos_encontrados": eventos_encadenados,
-                    "last_seq_esperado": int(ancla.get("last_seq") or 0),
-                    "last_seq_encontrado": ultimo_seq,
-                    "tip_hash_esperado": str(ancla.get("tip_hash") or ""),
-                    "tip_hash_encontrado": prev_esperado,
-                }
-            )
+    ancla_atrasada = False
+    if not corrupciones:
+        if estado_anclas not in ("ok", "ausente"):
+            corrupciones.append({"seq": ultimo_seq, "event_type": "AUDIT_ANCHOR", "motivo": estado_anclas})
         else:
-            ancla_verificada = True
+            ancla = (doc_anclas.get("anclas") or {}).get(task_id) if estado_anclas == "ok" else None
+            if ancla is None:
+                if encadenados_propios > 0:
+                    corrupciones.append({"seq": ultimo_seq, "event_type": "AUDIT_ANCHOR", "motivo": "ANCLA_EXTERNA_AUSENTE"})
+            else:
+                n_ancla, cuenta, seq_ancla = int(ancla.get("n") or 0), int(ancla.get("count") or 0), int(ancla.get("last_seq") or 0)
+                tip_ancla = str(ancla.get("tip_hash") or "")
+                mac_esp = _firmar_ancla_externa(task_id, seq_ancla, cuenta, tip_ancla, n_ancla)
+                if not hmac.compare_digest(str(ancla.get("anchor_mac") or ""), mac_esp):
+                    corrupciones.append({"seq": ultimo_seq, "event_type": "AUDIT_ANCHOR", "motivo": "ANCLA_EXTERNA_ADULTERADA"})
+                elif eventos_encadenados < cuenta or ultimo_seq < seq_ancla:
+                    corrupciones.append(
+                        {
+                            "seq": ultimo_seq,
+                            "event_type": "AUDIT_ANCHOR",
+                            "motivo": "TRUNCAMIENTO_DETECTADO_CONTRA_ANCLA_EXTERNA",
+                            "eventos_esperados": cuenta,
+                            "eventos_encontrados": eventos_encadenados,
+                            "last_seq_esperado": seq_ancla,
+                            "last_seq_encontrado": ultimo_seq,
+                            "tip_hash_esperado": tip_ancla,
+                            "tip_hash_encontrado": prev_esperado,
+                        }
+                    )
+                elif eventos_encadenados == cuenta:
+                    if prev_esperado == tip_ancla:
+                        ancla_verificada = True
+                    else:
+                        corrupciones.append({"seq": ultimo_seq, "event_type": "AUDIT_ANCHOR",
+                                             "motivo": "PUNTA_DISTINTA_DE_ANCLA_EXTERNA",
+                                             "tip_hash_esperado": tip_ancla, "tip_hash_encontrado": prev_esperado})
+                elif 0 < cuenta <= len(hashes_por_orden) and hashes_por_orden[cuenta - 1] == tip_ancla:
+                    # La cadena (firmada con la llave) va por delante del ancla: escritura de ancla fallida o en curso
+                    ancla_atrasada = True
+                else:
+                    corrupciones.append({"seq": ultimo_seq, "event_type": "AUDIT_ANCHOR",
+                                         "motivo": "PUNTA_DISTINTA_DE_ANCLA_EXTERNA",
+                                         "tip_hash_esperado": tip_ancla, "tip_hash_encontrado": prev_esperado})
 
     return {
         "task_id": task_id,
@@ -395,9 +619,65 @@ def verificar_integridad_event_log(task_id: str) -> dict:
         "eventos_encadenados_sha256": eventos_encadenados,
         "eventos_legado_sin_hash": eventos_legado_sin_hash,
         "ancla_externa_verificada": ancla_verificada,
+        "ancla_atrasada": ancla_atrasada,
+        "legado_sellado": legado_info,
+        "garantia": (
+            "sin_garantia" if corrupciones else
+            ("desde_el_sellado_de_legado" if legado_info else "desde_el_primer_evento")
+        ),
         "tip_hash": prev_esperado if eventos_encadenados > 0 else "",
         "corrupciones": corrupciones,
     }
+
+
+def _main_auditoria(argv=None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Auditoría de event_log de OR27.")
+    parser.add_argument("operacion", choices=("verificar", "sellar-legado", "anclar-remoto"))
+    parser.add_argument("--tarea", action="append", default=None, help="Identificador de tarea (repetible). Por defecto, todas.")
+    parser.add_argument("--confirmar", action="store_true", help="Con sellar-legado: aplica el sellado (sin esto es un ensayo).")
+    args = parser.parse_args(argv)
+    from . import config_operativa
+
+    config_operativa.aplicar_en_punto_de_entrada()
+    try:
+        if args.operacion == "sellar-legado":
+            salida = sellar_legado_event_log(args.tarea, confirmar=args.confirmar)
+        elif args.operacion == "anclar-remoto":
+            from . import ancla_remota
+
+            salida = ancla_remota.publicar() if ancla_remota.activa() else {"publicado": False, "motivo": "desactivada"}
+        else:
+            if args.tarea:
+                tids = args.tarea
+            elif es_postgres():
+                from .almacen import postgres
+
+                with postgres.conexion_pg() as conn:
+                    tids = [r["task_id"] for r in conn.execute("SELECT DISTINCT task_id FROM orquestador.event_log ORDER BY 1").fetchall()]
+            else:
+                eventos.asegurar_tabla_sqlite()
+                with db.conexion() as conn:
+                    tids = [r["task_id"] for r in conn.execute("SELECT DISTINCT task_id FROM event_log ORDER BY 1").fetchall()]
+            res = [verificar_integridad_event_log(t) for t in tids]
+            salida = {
+                "proteccion_llave": proteccion_llave_auditoria(),
+                "tareas": len(res),
+                "integras": sum(1 for r in res if r["integro"]),
+                "por_garantia": {g: sum(1 for r in res if r["garantia"] == g) for g in sorted({r["garantia"] for r in res})},
+                "no_integras": {r["task_id"]: [c.get("motivo", "HASH_NO_COINCIDE") for c in r["corrupciones"]] for r in res if not r["integro"]},
+            }
+            from . import ancla_remota
+
+            salida["ancla_remota"] = ancla_remota.verificar()
+    finally:
+        if es_postgres():
+            from .almacen import postgres
+
+            postgres.cerrar_pool()
+    print(json.dumps(salida, ensure_ascii=False, indent=2))
+    return 0
 
 
 def ruta_cumple_residencia_regional(ruta, strict_region: str = "") -> bool:
@@ -524,3 +804,7 @@ def auditar_ciclo_vida_modelos(*, dias_alerta_preventiva: int = 60, ahora_ts: fl
         "dias_alerta_preventiva": int(dias_alerta_preventiva),
         "alertas_deprecacion": alertas,
     }
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main_auditoria())

@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # I16-1.3: en los runners no hay DPAPI; se acepta de forma explícita una llave de auditoría efímera en archivo
+  OR27_AUDIT_KEY_MODE: archivo
+
 jobs:
   verify-windows-and-linux:
     strategy:
