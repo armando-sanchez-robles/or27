@@ -1,8 +1,8 @@
 """Compuerta determinista `G2-Sec` (Capacidad 7.2.1 + SCA Google `OSV.dev`): SAST OWASP Top 10, OpenAPI y CVEs.
 
-Ejecuta fail-fast (0 tokens, antes del revisor LLM) sobre Python, JS/TS/HTML, SQL, esquemas
-`openapi.json`/`swagger.json` y manifiestos de dependencias (`requirements.txt`, `package.json`, lockfiles,
-`go.mod`, `Cargo.toml` vía Google `OSV.dev` costo-$0), con soporte opcional para `semgrep --json` local.
+Defensa estática en profundidad fail-fast (0 tokens, antes del revisor LLM; complementaria a la frontera real de contenedor
+sin privilegios) sobre Python, JS/TS/HTML, SQL, esquemas `openapi.json`/`swagger.json` y manifiestos de dependencias
+(`requirements.txt`, `package.json`, lockfiles, `go.mod`, `Cargo.toml` vía Google `OSV.dev` costo-$0).
 """
 import ast
 import json
@@ -21,7 +21,13 @@ _PATRONES_SECRETO_CODIGO = (
     ("SEC-SECRET-PRIVATE-KEY", "CRITICAL", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
     ("SEC-SECRET-GCP-KEY", "CRITICAL", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("SEC-SECRET-OPENAI-KEY", "CRITICAL", re.compile(r"\bsk-(?:proj-|cp-)?[A-Za-z0-9_-]{24,}\b")),
-    ("SEC-SECRET-GITHUB-PAT", "CRITICAL", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b")),
+    ("SEC-SECRET-GITHUB-PAT", "CRITICAL", re.compile(r"\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,120})\b")),
+    ("SEC-SECRET-HF-TOKEN", "CRITICAL", re.compile(r"\bhf_[A-Za-z0-9]{28,80}\b")),
+    ("SEC-SECRET-SLACK-TOKEN", "CRITICAL", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{16,120}\b")),
+    ("SEC-SECRET-STRIPE-LIVE", "CRITICAL", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{20,120}\b")),
+    ("SEC-SECRET-GITLAB-PAT", "CRITICAL", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,80}\b")),
+    ("SEC-SECRET-NPM-TOKEN", "CRITICAL", re.compile(r"\bnpm_[A-Za-z0-9]{24,80}\b")),
+    ("SEC-SECRET-GOOGLE-OAUTH", "CRITICAL", re.compile(r"\bya29\.[A-Za-z0-9._-]{24,512}\b")),
     ("SEC-SECRET-AWS-AKIA", "CRITICAL", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("SEC-SECRET-MODAL-TOKEN", "CRITICAL", re.compile(r"\ba[ks]-[A-Za-z0-9]{20,32}\b")),
     ("SEC-SECRET-NEON-KEY", "CRITICAL", re.compile(r"\bnapi_[A-Za-z0-9]{32,120}\b")),
@@ -56,8 +62,35 @@ def _escanear_python_ast(ruta: str, contenido: str) -> list[dict]:
     hallazgos: list[dict] = []
     try:
         arbol = ast.parse(contenido, filename=ruta)
-    except SyntaxError:
+    except SyntaxError as exc:
+        hallazgos.append(
+            _hallazgo(
+                "SEC-PY-SYNTAX-ERROR-FAIL-CLOSED",
+                "HIGH",
+                ruta,
+                f"SyntaxError impide auditar el AST Python de forma segura (fail-closed): {exc.msg}",
+                getattr(exc, "lineno", 1),
+                "CWE-20",
+            )
+        )
         return hallazgos
+
+    alias_os_exec: set[str] = set()
+    for nodo in ast.walk(arbol):
+        if isinstance(nodo, ast.ImportFrom) and nodo.module in ("os", "posix", "nt"):
+            for alias in nodo.names:
+                if alias.name in ("system", "popen", "execl", "execle", "execlp", "execv", "execve", "execvp", "spawnl", "spawnv"):
+                    alias_os_exec.add(alias.asname or alias.name)
+                    hallazgos.append(
+                        _hallazgo(
+                            "SEC-PY-OS-EXEC-IMPORT",
+                            "HIGH",
+                            ruta,
+                            f"Importación directa de primitiva de ejecución `{nodo.module}.{alias.name}`.",
+                            getattr(nodo, "lineno", 1),
+                            "CWE-78",
+                        )
+                    )
 
     for nodo in ast.walk(arbol):
         if isinstance(nodo, ast.Call):
@@ -69,8 +102,20 @@ def _escanear_python_ast(ruta: str, contenido: str) -> list[dict]:
                 base = fn.value.id if isinstance(fn.value, ast.Name) else ""
                 nombre_fn = f"{base}.{fn.attr}" if base else fn.attr
 
+            # 0) Ejecución/importación dinámica arbitraria (eval / exec / __import__) (CWE-95)
+            if nombre_fn in ("eval", "exec", "builtins.eval", "builtins.exec"):
+                hallazgos.append(
+                    _hallazgo("SEC-PY-DYNAMIC-EVAL-EXEC", "HIGH", ruta, f"Uso de `{nombre_fn}(...)` permite ejecución arbitraria de código.", getattr(nodo, "lineno", 1), "CWE-95")
+                )
+            elif nombre_fn in ("__import__", "builtins.__import__", "importlib.import_module") and nodo.args:
+                arg_mod = nodo.args[0]
+                if not isinstance(arg_mod, ast.Constant) or str(arg_mod.value) in ("os", "subprocess", "posix", "nt", "ctypes", "pty"):
+                    hallazgos.append(
+                        _hallazgo("SEC-PY-DYNAMIC-IMPORT", "HIGH", ruta, f"Importación dinámica riesgosa vía `{nombre_fn}`.", getattr(nodo, "lineno", 1), "CWE-95")
+                    )
+
             # 1) Deserialización insegura (CWE-502)
-            if nombre_fn in ("pickle.loads", "pickle.load", "marshal.loads", "marshal.load"):
+            elif nombre_fn in ("pickle.loads", "pickle.load", "marshal.loads", "marshal.load"):
                 hallazgos.append(
                     _hallazgo("SEC-PY-UNSAFE-DESERIALIZATION", "HIGH", ruta, f"Uso inseguro de {nombre_fn} (RCE por deserialización).", getattr(nodo, "lineno", 1), "CWE-502")
                 )
@@ -83,8 +128,8 @@ def _escanear_python_ast(ruta: str, contenido: str) -> list[dict]:
                         _hallazgo("SEC-PY-YAML-UNSAFE-LOAD", "HIGH", ruta, "yaml.load sin SafeLoader permite ejecución arbitraria.", getattr(nodo, "lineno", 1), "CWE-502")
                     )
 
-            # 2) Ejecución de comandos con shell=True u os.system (CWE-78)
-            elif nombre_fn == "os.system":
+            # 2) Ejecución de comandos con shell=True u os.system / alias importados (CWE-78)
+            elif nombre_fn in ("os.system", "os.popen", "posix.system", "nt.system") or nombre_fn in alias_os_exec:
                 hallazgos.append(
                     _hallazgo("SEC-PY-OS-SYSTEM", "HIGH", ruta, "os.system expone a inyección de comandos; usa subprocess con lista de argumentos.", getattr(nodo, "lineno", 1), "CWE-78")
                 )
@@ -153,9 +198,13 @@ def _escanear_js_html(ruta: str, contenido: str) -> list[dict]:
             hallazgos.append(
                 _hallazgo("SEC-JS-EVAL", "HIGH", ruta, "Uso de eval() en JavaScript/TypeScript.", num, "CWE-95")
             )
-        if re.search(r"\bnew\s+Function\s*\(", linea):
+        if re.search(r"\b(?:new\s+)?Function\s*\(", linea):
             hallazgos.append(
-                _hallazgo("SEC-JS-NEW-FUNCTION", "HIGH", ruta, "Uso de new Function(...) equivalente a eval dinámico.", num, "CWE-95")
+                _hallazgo("SEC-JS-NEW-FUNCTION", "HIGH", ruta, "Uso de Function(...) / new Function(...) equivalente a eval dinámico.", num, "CWE-95")
+            )
+        if re.search(r"\b(?:window|globalThis|self|global)\s*\[\s*(?:[^\]'\"\s]+|['\"][^'\"]*['\"]\s*\+)", linea):
+            hallazgos.append(
+                _hallazgo("SEC-JS-DYNAMIC-GLOBAL-LOOKUP", "HIGH", ruta, "Indexación dinámica sobre objeto global (evasión potencial de eval).", num, "CWE-95")
             )
         if any(m_host in linea for m_host in ("169.254.169.254", "metadata.google.internal")):
             hallazgos.append(

@@ -113,8 +113,10 @@ def consultar_cuota_minimax(
             "motivo": "mmx_no_instalado",
             "en_guarda_preventiva": False,
         }
+    from .seguridad_azure import entorno_cli_suscripcion
+
     with tempfile.TemporaryDirectory(prefix="or27-mmx-quota-", ignore_cleanup_errors=True) as tmp:
-        env = preparar_entorno_mmx(dict(os.environ), Path(tmp), gestor=gestor)
+        env = preparar_entorno_mmx(entorno_cli_suscripcion("mmx", config_dir=Path(tmp) / "azure-clean"), Path(tmp), gestor=gestor)
         args = [*cmd_base, "quota", "show", "--non-interactive", "--no-color", "--output", "json"]
         ejecutor = runner or (
             lambda a, e: subprocess.run(a, stdin=subprocess.DEVNULL, capture_output=True, env=e, timeout=20, creationflags=_FLAGS)
@@ -291,10 +293,12 @@ def generar_clip_video_mmx(
     if not cmd_base:
         raise ErrorMiniMaxMultimodal("El ejecutable mmx (>= 1.0.19) no está disponible en el host.")
 
+    from .seguridad_azure import entorno_cli_suscripcion
+
     destino = Path(ruta_salida)
     destino.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="or27-mmx-clip-", ignore_cleanup_errors=True) as tmp:
-        env = preparar_entorno_mmx(dict(os.environ), Path(tmp), gestor=gestor)
+        env = preparar_entorno_mmx(entorno_cli_suscripcion("mmx", config_dir=Path(tmp) / "azure-clean"), Path(tmp), gestor=gestor)
         ejecutor = mmx_runner or (
             lambda a, e: subprocess.run(a, stdin=subprocess.DEVNULL, capture_output=True, env=e, timeout=600, creationflags=_FLAGS)
         )
@@ -342,9 +346,11 @@ def ejecutar_storyboard_multimedia(
     if requiere_mmx and not cmd_base:
         raise ErrorMiniMaxMultimodal("El ejecutable mmx (>= 1.0.19) no está disponible en el host.")
 
+    from .seguridad_azure import entorno_cli_suscripcion
+
     producidos: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="or27-mmx-studio-", ignore_cleanup_errors=True) as tmp:
-        env = preparar_entorno_mmx(dict(os.environ), Path(tmp), gestor=gestor)
+        env = preparar_entorno_mmx(entorno_cli_suscripcion("mmx", config_dir=Path(tmp) / "azure-clean"), Path(tmp), gestor=gestor)
         ejecutor = mmx_runner or (
             lambda a, e: subprocess.run(a, stdin=subprocess.DEVNULL, capture_output=True, env=e, timeout=600, creationflags=_FLAGS)
         )

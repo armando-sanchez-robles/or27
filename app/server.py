@@ -89,6 +89,8 @@ CSRF_COOKIE = "or27_csrf"
 CSRF_HEADER = "x-or27-token"
 ADMIN_HEADER = "x-or27-admin-token"
 _SESSION_CSRF = secrets.token_urlsafe(32)
+_CSRF_PREVIO = ""
+_CSRF_LOCK = threading.Lock()
 _REQUEST_VK_CTX: contextvars.ContextVar[dict | None] = contextvars.ContextVar("_REQUEST_VK_CTX", default=None)
 
 
@@ -96,11 +98,27 @@ def token_csrf_actual() -> str:
     semilla = (os.getenv("OR27_CSRF_SHARED_SECRET") or "").strip()
     if semilla:
         return hmac.new(semilla.encode("utf-8"), b"or27-csrf-multi-replica-v1", hashlib.sha256).hexdigest()
-    return _SESSION_CSRF
+    with _CSRF_LOCK:
+        return _SESSION_CSRF
+
+
+def rotar_token_csrf_sesion() -> str:
+    """Rota el token anti-CSRF de sesión local (I15-1.2)."""
+    global _SESSION_CSRF, _CSRF_PREVIO
+    with _CSRF_LOCK:
+        _CSRF_PREVIO = _SESSION_CSRF
+        _SESSION_CSRF = secrets.token_urlsafe(32)
+        return _SESSION_CSRF
 
 
 def _token_valido(recibido: str | None) -> bool:
-    return bool(recibido) and hmac.compare_digest(str(recibido), token_csrf_actual())
+    if not recibido:
+        return False
+    rec = str(recibido)
+    if hmac.compare_digest(rec, token_csrf_actual()):
+        return True
+    with _CSRF_LOCK:
+        return bool(_CSRF_PREVIO) and hmac.compare_digest(rec, _CSRF_PREVIO)
 
 
 def _token_admin_valido(request: Request) -> bool:
@@ -127,13 +145,55 @@ def _es_contexto_navegador(request: Request) -> bool:
 
 
 def _exigir_admin_local(request: Request | None = None) -> None:
-    """Bloquea que una Virtual API Key de tenant acceda a operaciones administrativas o resuelva gates HITL/CEO (U-1.8)."""
+    """Exige credencial administrativa positiva para `/api/gobierno/*`, `/api/finops/modo` y gates HITL/CEO (U-1.8 · I15-1.2).
+
+    - Rechaza siempre Virtual API Keys de tenant (`rol != 'admin'`).
+    - Rechaza siempre re-entradas desde subagentes en vuelo.
+    - Si `OR27_REQUIRE_AUTH=1` o `OR27_ADMIN_TOKEN` está definido: exige `X-OR27-Admin-Token` o Virtual Key `rol == 'admin'` (CSRF nunca otorga admin).
+    - En modo escritorio local sin `OR27_ADMIN_TOKEN`: exige sesión explícita (`X-OR27-Token` en mutaciones, o cookie/cabecera de sesión en lecturas), bloqueando llamadas crudas sin cabeceras.
+    """
     vk = getattr(request.state, "virtual_key", None) if request is not None else _REQUEST_VK_CTX.get()
-    if vk is not None and vk.get("rol", "tenant") != "admin":
+    if vk is not None:
+        if vk.get("rol", "tenant") == "admin":
+            return
         raise HTTPException(
             403,
-            "Operación reservada al operador administrador local: las Virtual API Keys de tenant no tienen rol admin.",
+            "Operación reservada al rol administrador: las Virtual API Keys de tenant no tienen rol admin.",
         )
+
+    if (
+        (request is not None and (request.headers.get("x-or27-subagent-internal") or "").strip() == "1")
+        or (os.getenv("OR27_SUBAGENTE_INTERNO") or "").strip() == "1"
+    ):
+        raise HTTPException(403, "Los subagentes internos no tienen autorización para operaciones de administrador ni HITL.")
+
+    if request is not None and (
+        bool(getattr(request.state, "admin_token_ok", False)) or _token_admin_valido(request)
+    ):
+        return
+
+    exige_credencial_fuerte = (
+        (os.getenv("OR27_REQUIRE_AUTH") or "").strip() == "1"
+        or bool((os.getenv("OR27_ADMIN_TOKEN") or "").strip())
+    )
+    if exige_credencial_fuerte:
+        raise HTTPException(
+            403 if request is not None and _token_valido(request.headers.get(CSRF_HEADER) or request.cookies.get(CSRF_COOKIE)) else 401,
+            "Se requiere credencial administrativa positiva (X-OR27-Admin-Token o Virtual API Key con rol admin).",
+        )
+
+    if request is not None:
+        es_mutacion = request.method in ("POST", "PUT", "DELETE", "PATCH")
+        tok_sesion = (
+            request.headers.get(CSRF_HEADER)
+            if es_mutacion
+            else (request.headers.get(CSRF_HEADER) or request.cookies.get(CSRF_COOKIE))
+        )
+        if not _token_valido(tok_sesion):
+            raise HTTPException(
+                403,
+                "Operación administrativa local requiere sesión activa verificada (X-OR27-Token).",
+            )
 
 
 def _exigir_acceso_tenant_objeto(flujo_o_meta: dict | None, vk: dict | None = None) -> None:
@@ -368,15 +428,19 @@ async def local(request: Request, call_next):
         return JSONResponse({"detail": "Credencial Authorization inválida o no reconocida."}, status_code=401)
 
     if (os.getenv("OR27_REQUIRE_AUTH") or "").strip() == "1" and ruta_req.startswith("/api/"):
-        tiene_csrf = _token_valido(request.headers.get(CSRF_HEADER) or request.cookies.get(CSRF_COOKIE))
-        if request.state.virtual_key is None and not request.state.admin_token_ok and not tiene_csrf:
+        if request.state.virtual_key is None and not request.state.admin_token_ok:
             return JSONResponse(
-                {"detail": "Autenticación requerida por OR27_REQUIRE_AUTH=1 (Virtual API Key, Admin Token o sesión CSRF)."},
+                {"detail": "Autenticación positiva requerida por OR27_REQUIRE_AUTH=1 (Virtual API Key o Admin Token)."},
                 status_code=401,
             )
 
     es_mutacion = request.method in ("POST", "PUT", "DELETE", "PATCH")
     es_stream = ruta_req.endswith("/stream")
+    if es_stream and "token" in request.query_params:
+        return JSONResponse(
+            {"detail": "El parámetro ?token= en URL está deshabilitado por seguridad; usa cookie HttpOnly o cabecera X-OR27-Token."},
+            status_code=403,
+        )
     if es_mutacion and origin and origin != str(request.base_url).rstrip("/"):
         return JSONResponse({"detail": "Usa la página local de OR27."}, status_code=403)
 
@@ -391,11 +455,7 @@ async def local(request: Request, call_next):
                 return JSONResponse({"detail": "Falta o es inválido el token anti-CSRF X-OR27-Token."}, status_code=403)
 
     if es_stream and _es_contexto_navegador(request):
-        tok = (
-            request.headers.get(CSRF_HEADER)
-            or request.cookies.get(CSRF_COOKIE)
-            or request.query_params.get("token")
-        )
+        tok = request.headers.get(CSRF_HEADER) or request.cookies.get(CSRF_COOKIE)
         if not _token_valido(tok):
             return JSONResponse({"detail": "Stream SSE requiere sesión local autenticada (CSRF)."}, status_code=403)
 
@@ -410,7 +470,11 @@ async def local(request: Request, call_next):
     if es_preview:
         response.headers["Content-Security-Policy"] = gcp_preview.CSP_SANDBOX_PREVIEW
         response.headers["Referrer-Policy"] = "no-referrer"
-    if ruta_req in ("/", "/api/sesion") and request.state.virtual_key is None:
+    if (
+        ruta_req in ("/", "/api/sesion")
+        and request.state.virtual_key is None
+        and ((os.getenv("OR27_REQUIRE_AUTH") or "").strip() != "1" or request.state.admin_token_ok)
+    ):
         response.set_cookie(
             CSRF_COOKIE,
             token_csrf_actual(),
@@ -626,6 +690,7 @@ def verificar_g2_ui_tarea(tid: str):
         exigir_webgl_3d=es_3d,
         usar_navegador_headless=True,
         guardar_captura_en=ruta_png,
+        expected_task_id=tid,
     )
     t["flujo"]["g2_ui"] = rep_ui
     db.actualizar(t)

@@ -1499,6 +1499,8 @@ def ejecutar_script_blender_headless(
         "--python",
         str(ruta_script),
     ]
+    from .seguridad_azure import entorno_sandbox_minimo
+
     t0 = time.monotonic()
     res = subprocess.run(
         cmd,
@@ -1508,7 +1510,7 @@ def ejecutar_script_blender_headless(
         encoding="utf-8",
         errors="replace",
         timeout=timeout_s,
-        env=proveedores.entorno_modelo(),
+        env=entorno_sandbox_minimo(config_dir=Path(directorio_trabajo) / "_azure_clean"),
     )
     dt = round(time.monotonic() - t0, 3)
     if res.returncode != 0:

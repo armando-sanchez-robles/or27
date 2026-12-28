@@ -42,7 +42,12 @@ def _decodificar_ruta_preview_estricta(ruta_cruda: str) -> str:
     return actual
 
 
-def validar_url_preview_segura(url: str, *, allow_ephemeral_loopback_port: bool = False) -> str:
+def validar_url_preview_segura(
+    url: str,
+    *,
+    allow_ephemeral_loopback_port: bool = False,
+    expected_task_id: str | None = None,
+) -> str:
     """Lista blanca anti-SSRF estricta: solo permite `http://127.0.0.1:{8766|8765}/preview/{id}/...`."""
     limpia = (url or "").strip()
     parsed = urllib.parse.urlsplit(limpia)
@@ -61,21 +66,30 @@ def validar_url_preview_segura(url: str, *, allow_ephemeral_loopback_port: bool 
     ruta_norm = _decodificar_ruta_preview_estricta(parsed.path or "")
     if ".." in ruta_norm or not _RUTA_PREVIEW_RE.fullmatch(ruta_norm):
         raise ErrorSeguridadPreviewUI(f"Ruta fuera del túnel /preview/{{id}}/ bloqueada en G2-UI: {parsed.path!r}")
+    if expected_task_id:
+        partes = ruta_norm.split("/")
+        tid_url = partes[2] if len(partes) >= 3 else ""
+        if tid_url != str(expected_task_id):
+            raise ErrorSeguridadPreviewUI(
+                f"Preview cruzado bloqueado en G2-UI: se esperaba /preview/{expected_task_id}/ y se recibió /preview/{tid_url}/."
+            )
     return limpia
 
 
 class _RedireccionSeguraPreviewUI(urllib.request.HTTPRedirectHandler):
     """Revalida cada salto HTTP 301/302/303/307/308 contra `validar_url_preview_segura` antes de seguirlo."""
 
-    def __init__(self, *, allow_ephemeral_loopback_port: bool = False):
+    def __init__(self, *, allow_ephemeral_loopback_port: bool = False, expected_task_id: str | None = None):
         super().__init__()
         self.allow_ephemeral_loopback_port = allow_ephemeral_loopback_port
+        self.expected_task_id = expected_task_id
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         destino_abs = urllib.parse.urljoin(req.full_url, newurl or "")
         validar_url_preview_segura(
             destino_abs,
             allow_ephemeral_loopback_port=self.allow_ephemeral_loopback_port,
+            expected_task_id=self.expected_task_id,
         )
         return super().redirect_request(req, fp, code, msg, headers, destino_abs)
 
@@ -222,10 +236,15 @@ def ejecutar_navegador_headless_g2_ui(
     *,
     exigir_webgl_3d: bool = False,
     allow_ephemeral_loopback_port: bool = False,
+    expected_task_id: str | None = None,
     timeout_ms: int = 12000,
 ) -> dict:
     """Abre `/preview/{id}/` en Chromium headless (Playwright) con bloqueo anti-SSRF en cada subpetición de red."""
-    validar_url_preview_segura(url_segura, allow_ephemeral_loopback_port=allow_ephemeral_loopback_port)
+    validar_url_preview_segura(
+        url_segura,
+        allow_ephemeral_loopback_port=allow_ephemeral_loopback_port,
+        expected_task_id=expected_task_id,
+    )
     from playwright.sync_api import sync_playwright
 
     console_errors: list[str] = []
@@ -251,7 +270,9 @@ def ejecutar_navegador_headless_g2_ui(
                     return
                 try:
                     validar_url_preview_segura(
-                        req_url, allow_ephemeral_loopback_port=allow_ephemeral_loopback_port
+                        req_url,
+                        allow_ephemeral_loopback_port=allow_ephemeral_loopback_port,
+                        expected_task_id=expected_task_id,
                     )
                     route.continue_()
                 except ErrorSeguridadPreviewUI:
@@ -298,11 +319,16 @@ def verificar_preview_ui(
     allow_ephemeral_loopback_port: bool = False,
     usar_navegador_headless: bool = False,
     guardar_captura_en: str | Path | None = None,
+    expected_task_id: str | None = None,
     browser_runner=None,
     vision_judge=None,
 ) -> dict:
     """Ejecuta la compuerta G2-UI contra el túnel `/preview/{id}/` garantizando anti-SSRF, contraste, 0 HTTP 5xx y 0 console.error."""
-    url_segura = validar_url_preview_segura(url_preview, allow_ephemeral_loopback_port=allow_ephemeral_loopback_port)
+    url_segura = validar_url_preview_segura(
+        url_preview,
+        allow_ephemeral_loopback_port=allow_ephemeral_loopback_port,
+        expected_task_id=expected_task_id,
+    )
     errores: list[str] = []
     console_errors: list[str] = []
     status_http = 0
@@ -318,6 +344,7 @@ def verificar_preview_ui(
                 url_segura,
                 exigir_webgl_3d=exigir_webgl_3d,
                 allow_ephemeral_loopback_port=allow_ephemeral_loopback_port,
+                expected_task_id=expected_task_id,
             )
             runner_efectivo = lambda _u, exigir_webgl_3d=False: res_auto
         except Exception:

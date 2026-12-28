@@ -428,34 +428,46 @@ def ejecutar_cloud_run_job(
                 vistos_logs: set[str] = set()
                 limite_espera = time.monotonic() + plazo_s + 120
                 estado_exec = "running"
-                while time.monotonic() < limite_espera:
-                    if task_id and cola.cancelacion_solicitada(task_id):
+                terminado_remoto = False
+                try:
+                    while time.monotonic() < limite_espera:
+                        if task_id and cola.cancelacion_solicitada(task_id):
+                            try:
+                                sesion.post(f"https://run.googleapis.com/v2/{exec_name}:cancel", json={}, timeout=15)
+                            except Exception:
+                                pass
+                            terminado_remoto = True
+                            eventos.BUS.emitir(
+                                task_id,
+                                "SANDBOX_STATE",
+                                {"state": "cancelado", "lane": "cloud_run_job", "execution": exec_short},
+                                turno=turno,
+                                actor="cloud-run",
+                            )
+                            raise cola.TrabajoCancelado("Ejecución en Cloud Run cancelada por el usuario.")
+
+                        _tail_cloud_logging(sesion, cfg.project_id, exec_short, vistos_logs, task_id, turno)
+                        resp_ex = sesion.get(f"https://run.googleapis.com/v2/{exec_name}", timeout=20)
+                        if resp_ex.status_code == 200:
+                            terminado, estado_exec = _ejecucion_terminada(resp_ex.json())
+                            if terminado:
+                                terminado_remoto = True
+                                break
+                        time.sleep(2.0)
+                    else:
                         try:
                             sesion.post(f"https://run.googleapis.com/v2/{exec_name}:cancel", json={}, timeout=15)
                         except Exception:
                             pass
-                        eventos.BUS.emitir(
-                            task_id,
-                            "SANDBOX_STATE",
-                            {"state": "cancelado", "lane": "cloud_run_job", "execution": exec_short},
-                            turno=turno,
-                            actor="cloud-run",
-                        )
-                        raise cola.TrabajoCancelado("Ejecución en Cloud Run cancelada por el usuario.")
-
-                    _tail_cloud_logging(sesion, cfg.project_id, exec_short, vistos_logs, task_id, turno)
-                    resp_ex = sesion.get(f"https://run.googleapis.com/v2/{exec_name}", timeout=20)
-                    if resp_ex.status_code == 200:
-                        terminado, estado_exec = _ejecucion_terminada(resp_ex.json())
-                        if terminado:
-                            break
-                    time.sleep(2.0)
-                else:
-                    try:
-                        sesion.post(f"https://run.googleapis.com/v2/{exec_name}:cancel", json={}, timeout=15)
-                    except Exception:
-                        pass
-                    return contratos.resultado("timeout", "La ejecución en Cloud Run superó el tiempo máximo.", motor="GCP Cloud Run")
+                        terminado_remoto = True
+                        return contratos.resultado("timeout", "La ejecución en Cloud Run superó el tiempo máximo.", motor="GCP Cloud Run")
+                finally:
+                    # I15-1.3 / E4: Si el sondeo aborta por excepción inesperada de red/cliente, cancelar la ejecución remota para no dejarla huérfana
+                    if not terminado_remoto:
+                        try:
+                            sesion.post(f"https://run.googleapis.com/v2/{exec_name}:cancel", json={}, timeout=10)
+                        except Exception:
+                            pass
 
                 _tail_cloud_logging(sesion, cfg.project_id, exec_short, vistos_logs, task_id, turno)
                 if task_id:

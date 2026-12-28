@@ -103,17 +103,17 @@ class VerificarFase4(unittest.TestCase):
         self.assertEqual(r_ok.status_code, 200, r_ok.text)
         tid = r_ok.json()["id"]
 
-        # 5. Stream SSE bloquea cross-site y token inválido
+        # 5. Stream SSE bloquea cross-site, rechaza ?token= en URL (E9) y exige cabecera o cookie HttpOnly
         self.client.cookies.clear()
-        r_sse_bad = self.client.get(
-            f"/api/tareas/{tid}/stream?token=invalido&once=1",
-            headers={"Sec-Fetch-Site": "same-origin"},
-        )
-        self.assertEqual(r_sse_bad.status_code, 403)
-
-        r_sse_ok = self.client.get(
+        r_sse_qs_tok = self.client.get(
             f"/api/tareas/{tid}/stream?token={tok}&once=1",
             headers={"Sec-Fetch-Site": "same-origin"},
+        )
+        self.assertEqual(r_sse_qs_tok.status_code, 403)
+
+        r_sse_ok = self.client.get(
+            f"/api/tareas/{tid}/stream?once=1",
+            headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": tok},
         )
         self.assertEqual(r_sse_ok.status_code, 200)
         self.assertIn("text/event-stream", r_sse_ok.headers["content-type"])

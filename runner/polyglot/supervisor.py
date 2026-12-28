@@ -58,17 +58,57 @@ def _subir_put(url: str, datos: bytes, content_type: str = "application/zip") ->
             raise RuntimeError(f"Error HTTP {resp.status} al subir artefactos a GCS.")
 
 
+def _activar_loopback_netns() -> None:
+    """Levanta la interfaz `lo` (127.0.0.1) dentro del nuevo namespace `CLONE_NEWNET` antes de soltar root."""
+    if os.name == "nt":
+        return
+    try:
+        import fcntl
+        import struct
+
+        SIOCSIFFLAGS = 0x8914
+        SIOCGIFFLAGS = 0x8913
+        IFF_UP = 0x1
+        IFF_RUNNING = 0x40
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock_lo:
+            ifreq = struct.pack("16sH14s", b"lo", 0, b"")
+            res = fcntl.ioctl(sock_lo.fileno(), SIOCGIFFLAGS, ifreq)
+            flags = struct.unpack("16sH14s", res)[1]
+            ifreq_up = struct.pack("16sH14s", b"lo", flags | IFF_UP | IFF_RUNNING, b"")
+            fcntl.ioctl(sock_lo.fileno(), SIOCSIFFLAGS, ifreq_up)
+    except Exception:
+        pass
+
+
+def _aislar_namespace_red_proceso_actual(*, exigir: bool = False) -> bool:
+    """Aplica `unshare(CLONE_NEWNET)` + activación de `lo` en Linux (I15-1.3)."""
+    if os.name == "nt" or os.geteuid() != 0:
+        return False
+    try:
+        libc_net = ctypes.CDLL("libc.so.6", use_errno=True)
+        rc_unshare = libc_net.unshare(CLONE_NEWNET)
+        if rc_unshare != 0:
+            if exigir:
+                err_n = ctypes.get_errno()
+                raise PermissionError(f"Kernel rechazó unshare(CLONE_NEWNET) (errno={err_n}).")
+            return False
+        _activar_loopback_netns()
+        return True
+    except PermissionError:
+        raise
+    except Exception as exc:
+        if exigir:
+            raise PermissionError(f"No se pudo aislar el namespace de red CLONE_NEWNET: {exc}") from exc
+        return False
+
+
 def _reducir_privilegios(*, aislar_red_kernel: bool = False):
     if os.name == "nt" or os.geteuid() != 0:
         return None
 
     def _preexec():
         if aislar_red_kernel:
-            try:
-                libc_net = ctypes.CDLL("libc.so.6")
-                libc_net.unshare(CLONE_NEWNET)
-            except Exception:
-                pass
+            _aislar_namespace_red_proceso_actual(exigir=False)
         os.setgroups([])
         os.setgid(GID_NOBODY)
         os.setuid(UID_NOBODY)
@@ -397,10 +437,22 @@ def main() -> int:
                 if arranque_web:
                     servidor, tmp_web, env_limpio, puerto_web = _iniciar_web(dir_work, env_limpio, dir_meta)
                 cmd = _construir_comando(spec, dir_work, dir_meta)
-                rc, salida_txt, timed_out = _ejecutar_streaming(cmd, dir_work, env_limpio, plazo)
+                rc, salida_txt, timed_out = _ejecutar_streaming(
+                    cmd,
+                    dir_work,
+                    env_limpio,
+                    plazo,
+                    aislar_red_kernel=red_deshabilitada and not arranque_web,
+                )
         else:
             cmd = _construir_comando(spec, dir_work, dir_meta)
-            rc, salida_txt, timed_out = _ejecutar_streaming(cmd, dir_work, env_limpio, plazo)
+            rc, salida_txt, timed_out = _ejecutar_streaming(
+                cmd,
+                dir_work,
+                env_limpio,
+                plazo,
+                aislar_red_kernel=red_deshabilitada,
+            )
     except contratos.ErrorEjecucion as exc:
         categoria_forzada = exc.categoria
         error_arranque = str(exc)

@@ -91,7 +91,16 @@ _PATRONES_SECRETOS_Y_TOKENS = (
     ("AUTH_TOKEN", re.compile(r"\bBasic\s+[A-Za-z0-9+/=]{20,}")),
     ("DB_DSN", re.compile(r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|redis|rediss|mongodb(?:\+srv)?|amqp|amqps)(?:\+[A-Za-z0-9_]+)?://[^\s'\"@:/]+:[^\s'\"@]+@[^\s'\"]+")),
     ("API_KEY", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("API_KEY", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,120}\b")),
     ("API_KEY", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b")),
+    ("API_KEY", re.compile(r"\bhf_[A-Za-z0-9]{28,80}\b")),
+    ("API_KEY", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{16,120}\b")),
+    ("API_KEY", re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,120}\b")),
+    ("AUTH_TOKEN", re.compile(r"\bya29\.[A-Za-z0-9._-]{24,512}\b")),
+    ("API_KEY", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,80}\b")),
+    ("API_KEY", re.compile(r"\bnpm_[A-Za-z0-9]{24,80}\b")),
+    ("API_KEY", re.compile(r"(?i)\baws_secret_access_key\s*[:=]\s*['\"]?[A-Za-z0-9/+=]{32,64}['\"]?")),
+    ("SECRET_ASSIGNMENT", re.compile(r"(?i)\b(?:password|passwd|pwd|client_secret)\s*[:=]\s*['\"]?[^\s'\",;]{6,120}['\"]?")),
     ("API_KEY", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{24,}\b")),
     ("API_KEY", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
@@ -101,11 +110,13 @@ _PATRONES_PII_ESTRUCTURADA = (
     ("CURP", re.compile(r"\b[A-Z][AEIOUX][A-Z]{2}\d{6}[HM][A-Z]{5}[A-Z0-9]\d\b")),
     ("RFC", re.compile(r"\b[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}\b")),
     ("SSN", re.compile(r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b")),
+    ("IBAN", re.compile(r"\b(?:ES|DE|FR|GB|IT|NL|BE|CH|PT|IE|AT|SE|NO|DK|FI|PL)\d{2}[A-Z0-9]{11,28}\b")),
     (
         "TELEFONO",
         re.compile(
             r"(?:(?<!\w)\+\d{1,3}[\s.-]?(?:\(\d{2,4}\)[\s.-]?|\d{2,4}[\s.-])\d{3,4}[\s.-]\d{4}\b"
-            r"|\(\d{2,3}\)\s*\d{3,4}[\s.-]\d{4}\b)"
+            r"|\(\d{2,3}\)\s*\d{3,4}[\s.-]\d{4}\b"
+            r"|\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b)"
         ),
     ),
 )

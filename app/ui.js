@@ -116,10 +116,10 @@ async function ensureSession() {
 async function api(path, options = {}) {
   const opts = {cache: "no-store", ...options};
   const headers = new Headers(opts.headers || {});
-  if (opts.method && opts.method !== "GET") {
+  if ((opts.method && opts.method !== "GET") || path.startsWith("gobierno/")) {
     await ensureSession();
-    if (csrfToken) headers.set("X-OR27-Token", csrfToken);
   }
+  if (csrfToken) headers.set("X-OR27-Token", csrfToken);
   opts.headers = headers;
 
   let response;

@@ -355,6 +355,8 @@ def drenar_spool() -> int:
                         if cur.fetchone() is None:
                             continue
                         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (tid_ev,))
+                        cur.execute("SELECT nextval(pg_get_serial_sequence('orquestador.event_log', 'seq')) AS next_seq")
+                        next_seq_ev = int((cur.fetchone() or {}).get("next_seq") or 0)
                         cur.execute(
                             """SELECT COUNT(*) AS n,
                                       (SELECT entry_hash FROM orquestador.event_log
@@ -381,12 +383,14 @@ def drenar_spool() -> int:
                             prev_hash=prev_h,
                             created=created_ev,
                             orden_tarea=orden_ev,
+                            seq=next_seq_ev if next_seq_ev > 0 else None,
                         )
                         cur.execute(
                             """INSERT INTO orquestador.event_log
-                               (task_id, turno, event_type, trace_id, parent_event_id, actor, payload, prev_hash, entry_hash, created)
-                               VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)""",
+                               (seq, task_id, turno, event_type, trace_id, parent_event_id, actor, payload, prev_hash, entry_hash, created)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)""",
                             (
+                                next_seq_ev,
                                 tid_ev,
                                 turno_ev,
                                 ev["event_type"],
@@ -399,6 +403,10 @@ def drenar_spool() -> int:
                                 created_ev,
                             ),
                         )
+                        if next_seq_ev > 0:
+                            cumplimiento.registrar_ancla_externa_event_log(
+                                tid_ev, last_seq=next_seq_ev, count=orden_ev, tip_hash=entry_h
+                            )
             archivo.unlink(missing_ok=True)
             return len(pendientes)
         except Exception as exc:

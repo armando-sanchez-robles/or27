@@ -616,7 +616,17 @@ def proxificar_peticion_preview(
     cabeceras_base: dict[str, str] = {}
     for k, v in (headers_entrantes or {}).items():
         kl = k.lower()
-        if kl in ("host", "connection", "content-length", "transfer-encoding", "accept-encoding", "x-or27-token"):
+        if kl in (
+            "host",
+            "connection",
+            "content-length",
+            "transfer-encoding",
+            "accept-encoding",
+            "x-or27-token",
+            "x-or27-admin-token",
+            "x-or27-virtual-key",
+            "x-or27-subagent-hmac",
+        ):
             continue
         if kl == "cookie":
             filtrada = _filtrar_cookie_entrante(v)

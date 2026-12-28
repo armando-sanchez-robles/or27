@@ -64,46 +64,102 @@ def construir_manifiesto_llamada(
     return salida
 
 
-def asegurar_tabla_sqlite() -> None:
+_SQLITE_EVENT_LOG_LISTO: set[str] = set()
+_SQLITE_DDL_LOCK = threading.Lock()
+
+
+def asegurar_tabla_sqlite(*, forzar: bool = False) -> None:
     if es_postgres():
         return
-    with db.conexion() as conn:
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS event_log (
-                seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                task_id TEXT NOT NULL,
-                turno INTEGER NOT NULL DEFAULT 1,
-                event_type TEXT NOT NULL,
-                trace_id TEXT NOT NULL DEFAULT '',
-                parent_event_id INTEGER,
-                actor TEXT NOT NULL DEFAULT '',
-                payload TEXT NOT NULL DEFAULT '{}',
-                prev_hash TEXT NOT NULL DEFAULT '',
-                entry_hash TEXT NOT NULL DEFAULT '',
-                created REAL NOT NULL
-            )"""
-        )
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(event_log)").fetchall()}
-        if "prev_hash" not in cols:
-            conn.execute("ALTER TABLE event_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''")
-        if "entry_hash" not in cols:
-            conn.execute("ALTER TABLE event_log ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''")
-        conn.execute("CREATE INDEX IF NOT EXISTS event_log_task_seq ON event_log(task_id, seq)")
-        # U-3.9: Triggers de inmutabilidad append-only contra UPDATE/DELETE en event_log
-        conn.execute(
-            """CREATE TRIGGER IF NOT EXISTS event_log_no_update
-               BEFORE UPDATE ON event_log
-               BEGIN
-                   SELECT RAISE(ABORT, 'event_log es append-only inmutable');
-               END"""
-        )
-        conn.execute(
-            """CREATE TRIGGER IF NOT EXISTS event_log_no_delete
-               BEFORE DELETE ON event_log
-               BEGIN
-                   SELECT RAISE(ABORT, 'event_log es append-only inmutable');
-               END"""
-        )
+    clave_db = str(db.DB.resolve())
+    if not forzar and clave_db in _SQLITE_EVENT_LOG_LISTO and db.DB.is_file():
+        return
+    with _SQLITE_DDL_LOCK:
+        if not forzar and clave_db in _SQLITE_EVENT_LOG_LISTO and db.DB.is_file():
+            return
+        from . import cumplimiento
+
+        with db.conexion() as conn:
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS event_log (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    turno INTEGER NOT NULL DEFAULT 1,
+                    event_type TEXT NOT NULL,
+                    trace_id TEXT NOT NULL DEFAULT '',
+                    parent_event_id INTEGER,
+                    actor TEXT NOT NULL DEFAULT '',
+                    payload TEXT NOT NULL DEFAULT '{}',
+                    prev_hash TEXT NOT NULL DEFAULT '',
+                    entry_hash TEXT NOT NULL DEFAULT '',
+                    orden_tarea INTEGER NOT NULL DEFAULT 0,
+                    created REAL NOT NULL
+                )"""
+            )
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(event_log)").fetchall()}
+            if "prev_hash" not in cols:
+                conn.execute("ALTER TABLE event_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''")
+            if "entry_hash" not in cols:
+                conn.execute("ALTER TABLE event_log ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''")
+            if "orden_tarea" not in cols:
+                conn.execute("ALTER TABLE event_log ADD COLUMN orden_tarea INTEGER NOT NULL DEFAULT 0")
+            conn.execute("CREATE INDEX IF NOT EXISTS event_log_task_seq ON event_log(task_id, seq)")
+
+            # I15-1.1: Resellar de una sola vez filas históricas sin HMAC antes de activar los triggers append-only
+            pend_hist = conn.execute(
+                "SELECT DISTINCT task_id FROM event_log WHERE entry_hash = '' OR orden_tarea = 0"
+            ).fetchall()
+            if pend_hist:
+                conn.execute("DROP TRIGGER IF EXISTS event_log_no_update")
+                for row_t in pend_hist:
+                    tid_h = str(row_t["task_id"])
+                    filas_h = conn.execute(
+                        "SELECT seq, task_id, turno, event_type, actor, payload, created FROM event_log WHERE task_id = ? ORDER BY seq ASC",
+                        (tid_h,),
+                    ).fetchall()
+                    prev_h = cumplimiento.HASH_GENESIS
+                    ultimo_seq_h = 0
+                    for idx_h, fh in enumerate(filas_h, 1):
+                        seq_h = int(fh["seq"])
+                        canon_h = cumplimiento.payload_canonico_json(fh["payload"])
+                        eh = cumplimiento.calcular_hash_evento_auditoria(
+                            task_id=tid_h,
+                            turno=int(fh["turno"] or 1),
+                            event_type=str(fh["event_type"]),
+                            actor=str(fh["actor"] or ""),
+                            payload_canonico=canon_h,
+                            prev_hash=prev_h,
+                            created=float(fh["created"]),
+                            orden_tarea=idx_h,
+                            seq=seq_h,
+                        )
+                        conn.execute(
+                            "UPDATE event_log SET prev_hash = ?, entry_hash = ?, orden_tarea = ? WHERE seq = ?",
+                            (prev_h, eh, idx_h, seq_h),
+                        )
+                        prev_h = eh
+                        ultimo_seq_h = seq_h
+                    if ultimo_seq_h > 0:
+                        cumplimiento.registrar_ancla_externa_event_log(
+                            tid_h, last_seq=ultimo_seq_h, count=len(filas_h), tip_hash=prev_h
+                        )
+
+            # Triggers de inmutabilidad append-only contra UPDATE/DELETE en event_log
+            conn.execute(
+                """CREATE TRIGGER IF NOT EXISTS event_log_no_update
+                   BEFORE UPDATE ON event_log
+                   BEGIN
+                       SELECT RAISE(ABORT, 'event_log es append-only inmutable');
+                   END"""
+            )
+            conn.execute(
+                """CREATE TRIGGER IF NOT EXISTS event_log_no_delete
+                   BEFORE DELETE ON event_log
+                   BEGIN
+                       SELECT RAISE(ABORT, 'event_log es append-only inmutable');
+                   END"""
+            )
+        _SQLITE_EVENT_LOG_LISTO.add(clave_db)
 
 
 def _sanitizar_valor_evento_dlp(valor):
@@ -146,6 +202,10 @@ class BusEventos:
                 try:
                     with postgres.conexion_pg() as conn:
                         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (tid,))
+                        next_row = conn.execute(
+                            "SELECT nextval(pg_get_serial_sequence('orquestador.event_log', 'seq')) AS next_seq"
+                        ).fetchone()
+                        seq = int((next_row or {}).get("next_seq") or 0)
                         stats_row = conn.execute(
                             """SELECT COUNT(*) AS n,
                                       (SELECT entry_hash FROM orquestador.event_log
@@ -166,13 +226,15 @@ class BusEventos:
                             prev_hash=prev_hash,
                             created=created,
                             orden_tarea=orden_ev,
+                            seq=seq if seq > 0 else None,
                         )
                         fila = conn.execute(
                             """INSERT INTO orquestador.event_log
-                               (task_id, turno, event_type, trace_id, parent_event_id, actor, payload, prev_hash, entry_hash, created)
-                               VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+                               (seq, task_id, turno, event_type, trace_id, parent_event_id, actor, payload, prev_hash, entry_hash, created)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
                                RETURNING seq""",
                             (
+                                seq,
                                 tid,
                                 turno_ev,
                                 evento["event_type"],
@@ -186,6 +248,9 @@ class BusEventos:
                             ),
                         ).fetchone()
                         seq = int(fila["seq"])
+                        cumplimiento.registrar_ancla_externa_event_log(
+                            tid, last_seq=seq, count=orden_ev, tip_hash=entry_hash
+                        )
                 except Exception:
                     prev_hash = ""
                     entry_hash = ""
@@ -198,16 +263,28 @@ class BusEventos:
                 try:
                     conn_imm.execute("PRAGMA busy_timeout = 30000")
                     conn_imm.execute("BEGIN IMMEDIATE")
-                    n_row = conn_imm.execute(
-                        "SELECT COUNT(*) AS n FROM event_log WHERE task_id = ? AND entry_hash <> ''",
-                        (tid,),
-                    ).fetchone()
                     prev_row = conn_imm.execute(
-                        "SELECT entry_hash FROM event_log WHERE task_id = ? AND entry_hash <> '' ORDER BY seq DESC LIMIT 1",
+                        "SELECT seq, entry_hash, orden_tarea FROM event_log WHERE task_id = ? AND entry_hash <> '' ORDER BY seq DESC LIMIT 1",
                         (tid,),
                     ).fetchone()
-                    orden_ev = int(n_row["n"] or 0) + 1
-                    prev_hash = str(prev_row["entry_hash"]) if prev_row and prev_row["entry_hash"] else cumplimiento.HASH_GENESIS
+                    if prev_row is not None and int(prev_row["orden_tarea"] or 0) > 0:
+                        orden_ev = int(prev_row["orden_tarea"]) + 1
+                        prev_hash = str(prev_row["entry_hash"])
+                    elif prev_row is not None:
+                        n_row = conn_imm.execute(
+                            "SELECT COUNT(*) AS n FROM event_log WHERE task_id = ? AND entry_hash <> ''",
+                            (tid,),
+                        ).fetchone()
+                        orden_ev = int(n_row["n"] or 0) + 1
+                        prev_hash = str(prev_row["entry_hash"])
+                    else:
+                        orden_ev = 1
+                        prev_hash = cumplimiento.HASH_GENESIS
+
+                    seq_row = conn_imm.execute(
+                        "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'event_log'), 0) AS s, COALESCE((SELECT MAX(seq) FROM event_log), 0) AS m"
+                    ).fetchone()
+                    seq = max(int(seq_row["s"] or 0), int(seq_row["m"] or 0)) + 1
                     entry_hash = cumplimiento.calcular_hash_evento_auditoria(
                         task_id=tid,
                         turno=turno_ev,
@@ -217,12 +294,14 @@ class BusEventos:
                         prev_hash=prev_hash,
                         created=created,
                         orden_tarea=orden_ev,
+                        seq=seq,
                     )
-                    cur = conn_imm.execute(
+                    conn_imm.execute(
                         """INSERT INTO event_log
-                           (task_id, turno, event_type, trace_id, parent_event_id, actor, payload, prev_hash, entry_hash, created)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                           (seq, task_id, turno, event_type, trace_id, parent_event_id, actor, payload, prev_hash, entry_hash, orden_tarea, created)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         (
+                            seq,
                             tid,
                             turno_ev,
                             evento["event_type"],
@@ -232,11 +311,14 @@ class BusEventos:
                             payload_canon,
                             prev_hash,
                             entry_hash,
+                            orden_ev,
                             created,
                         ),
                     )
-                    seq = int(cur.lastrowid)
                     conn_imm.execute("COMMIT")
+                    cumplimiento.registrar_ancla_externa_event_log(
+                        tid, last_seq=seq, count=orden_ev, tip_hash=entry_hash
+                    )
                 except Exception:
                     try:
                         conn_imm.execute("ROLLBACK")

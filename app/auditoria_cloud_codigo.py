@@ -120,14 +120,40 @@ def parsear_salida_motor_revision(motor: str, salida_texto: str) -> list[dict]:
     return hallazgos
 
 
+_NOMBRES_CONFIG_AGENTE_BLOQUEADOS = frozenset({
+    "claude.md",
+    "agents.md",
+    "gemini.md",
+    "cursorrules",
+    "opencode.json",
+    "opencode.jsonc",
+    "mcp.json",
+    ".mcp.json",
+})
+
+
+def _es_ruta_config_agente_peligrosa(ruta_norm: str) -> bool:
+    partes = [p for p in ruta_norm.split("/") if p]
+    if not partes:
+        return True
+    if any(seg.startswith(".") for seg in partes):
+        return True
+    return partes[-1].casefold() in _NOMBRES_CONFIG_AGENTE_BLOQUEADOS
+
+
 def preparar_worktree_redactado(archivos: list[dict], destino: Path) -> dict:
-    """Materializa los archivos en un directorio temporal aislado aplicando redacción L1 de secretos y PII."""
+    """Materializa los archivos en un directorio temporal aislado filtrando dotfiles/hooks de agentes y aplicando redacción DLP L1 (I15-1.4)."""
     destino.mkdir(parents=True, exist_ok=True)
+    preparados = 0
+    filtrados_seguridad = 0
     redactados = 0
     total_reemplazos = 0
     for item in archivos or ():
         ruta = str(item.get("ruta") or "").replace("\\", "/").lstrip("/")
         if not ruta or ".." in ruta.split("/"):
+            continue
+        if _es_ruta_config_agente_peligrosa(ruta):
+            filtrados_seguridad += 1
             continue
         raw = item.get("contenido", "")
         texto = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw or "")
@@ -139,7 +165,13 @@ def preparar_worktree_redactado(archivos: list[dict], destino: Path) -> dict:
         if archivo_dest.is_relative_to(destino.resolve()):
             archivo_dest.parent.mkdir(parents=True, exist_ok=True)
             archivo_dest.write_text(red["texto"], encoding="utf-8")
-    return {"archivos_preparados": len(archivos or ()), "archivos_redactados": redactados, "redacciones_l1": total_reemplazos}
+            preparados += 1
+    return {
+        "archivos_preparados": preparados,
+        "archivos_filtrados_seguridad": filtrados_seguridad,
+        "archivos_redactados": redactados,
+        "redacciones_l1": total_reemplazos,
+    }
 
 
 def fusionar_hallazgos_multilaboratorio(resultados_por_motor: dict[str, list[dict]]) -> list[dict]:
@@ -174,29 +206,40 @@ def fusionar_hallazgos_multilaboratorio(resultados_por_motor: dict[str, list[dic
 
 
 def _ejecutar_motor_live(motor: str, worktree: Path, timeout_s: float) -> tuple[bool, str]:
-    from .seguridad_azure import entorno_modelo
+    from .seguridad_azure import entorno_cli_suscripcion
 
-    env = entorno_modelo(config_dir=worktree / "azure-clean")
     if motor == "claude_ultrareview":
         cmd_base = proveedores.comando("claude", "2.1.332")
         if not cmd_base:
             return False, "claude_no_disponible"
-        args = [*cmd_base, "ultrareview", "--json", "--no-post", "--trust-workspace"]
+        env = entorno_cli_suscripcion("claude", config_dir=worktree / "azure-clean")
+        args = [
+            *cmd_base,
+            "ultrareview",
+            "--json",
+            "--no-post",
+            "--disallowedTools",
+            "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,TodoWrite",
+        ]
     elif motor == "codex_review":
         cmd_base = cli_principales.comando("codex", "0.177.4")
         if not cmd_base:
             return False, "codex_no_disponible"
-        args = [*cmd_base, "review", "--uncommitted"]
+        env = entorno_cli_suscripcion("codex", config_dir=worktree / "azure-clean")
+        args = [*cmd_base, "review", "--uncommitted", "--ignore-user-config", "--sandbox", "read-only", "-c", 'web_search="disabled"']
     elif motor == "qwen_review":
         cmd_base = proveedores.comando("qwen", "0.30.0")
         if not cmd_base:
             return False, "qwen_no_disponible"
-        args = [*cmd_base, "review", "run", "--json"]
+        env = entorno_cli_suscripcion("qwen", config_dir=worktree / "azure-clean")
+        args = [*cmd_base, "review", "run", "--json", "--approval-mode", "plan"]
     elif motor == "grok_security_auditor":
         cmd_base = cli_principales.comando("grok", "1.0.112")
         if not cmd_base:
             return False, "grok_no_disponible"
-        env = cli_principales.entorno_aislado_grok(env, worktree)
+        env = cli_principales.entorno_aislado_grok(
+            entorno_cli_suscripcion("grok", config_dir=worktree / "azure-clean"), worktree
+        )
         prompt_f = worktree / "_or27_grok_audit_prompt.txt"
         archivos_txt = []
         for p in sorted(worktree.rglob("*")):

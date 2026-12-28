@@ -34,13 +34,11 @@ def verificar_acceso_router(request: Request) -> dict | None:
                 raise HTTPException(exc.codigo_http, str(exc)) from exc
 
     if (os.getenv("OR27_REQUIRE_AUTH") or "").strip() == "1":
-        tiene_csrf = _srv._token_valido(
-            request.headers.get(_srv.CSRF_HEADER) or request.cookies.get(_srv.CSRF_COOKIE)
-        )
-        if vk is None and not admin_ok and not tiene_csrf:
+        # I15-1.2: El token CSRF jamás cuenta como credencial de autenticación bajo OR27_REQUIRE_AUTH=1
+        if vk is None and not admin_ok:
             raise HTTPException(
                 401,
-                "Autenticación requerida por OR27_REQUIRE_AUTH=1 (Virtual API Key, Admin Token o sesión CSRF).",
+                "Autenticación positiva requerida por OR27_REQUIRE_AUTH=1 (Virtual API Key o Admin Token; CSRF no es credencial).",
             )
 
     if request.method in ("POST", "PUT", "DELETE", "PATCH") and _srv._es_contexto_navegador(request):

@@ -336,7 +336,9 @@ class VerificarGobiernoClaves(unittest.TestCase):
                 self.assertNotIn("SecretoFalsoQueNoDebeQuedarEnLogs12345", volcado)
 
                 client = TestClient(server.app, base_url="http://127.0.0.1:8765")
-                r_aud = client.get("/api/gobierno/auditoria?outcome=deny")
+                self.assertEqual(client.get("/api/gobierno/auditoria?outcome=deny").status_code, 403)
+                tok_aud = client.get("/api/sesion").json()["csrf_token"]
+                r_aud = client.get("/api/gobierno/auditoria?outcome=deny", headers={"X-OR27-Token": tok_aud})
                 self.assertEqual(r_aud.status_code, 200)
                 self.assertEqual(r_aud.json()["virtual_keys_audit"]["total_eventos"], 2)
 
