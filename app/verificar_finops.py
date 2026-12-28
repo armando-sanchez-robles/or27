@@ -552,10 +552,10 @@ class VerificarFinOps(unittest.TestCase):
                     self.assertIn("ChargePeriodStart,CostCenterTenant,TaskId", texto_csv)
                     self.assertIn("'=SUM(1,2)-equipo", texto_csv, "El CSV debe neutralizar fórmulas Excel/Sheets")
 
-                    tok = client.get("/api/sesion").json()["csrf_token"]
+                    tok = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
                     r_modo = client.post(
                         "/api/finops/modo",
-                        headers={"X-OR27-Token": tok},
+                        headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": tok},
                         json={"modo_finops": "aplicacion_activa", "tarea_max_api_usd": 1.25},
                     )
                     self.assertEqual(r_modo.status_code, 200)

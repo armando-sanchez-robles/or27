@@ -260,8 +260,8 @@ class VerificarCoherenciaFlujoOR27(unittest.TestCase):
 
     def test_06_continuidad_multiturno_limpieza_flags_efimeros_y_guarda_pii_mensajes(self):
         with TestClient(server.app) as client:
-            csrf = client.get("/api/sesion").json()["csrf_token"]
-            hdrs = {server.CSRF_HEADER: csrf}
+            csrf = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
+            hdrs = {"Sec-Fetch-Site": "same-origin", server.CSRF_HEADER: csrf}
             with patch.object(server, "encolar", side_effect=lambda tid: {"id": tid}):
                 r1 = client.post(
                     "/api/tareas",

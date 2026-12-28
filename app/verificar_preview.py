@@ -166,7 +166,7 @@ class VerificarPreviewSandbox(unittest.TestCase):
 
     def test_03_endpoints_ciclo_vida_y_seguridad_csrf_preview(self):
         self.client.cookies.clear()
-        r_ses = self.client.get("/api/sesion")
+        r_ses = self.client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"})
         tok = r_ses.json()["csrf_token"]
 
         tid = db.crear("Construye app Full-Stack con FastAPI y SQLite")
@@ -241,7 +241,7 @@ class VerificarPreviewSandbox(unittest.TestCase):
 
         # En el origen aislado de preview (preview_app :8766), la app funciona con CSP sandbox opaco (sin allow-same-origin) y 0 endpoints /api/
         with TestClient(server.preview_app) as prev_client:
-            self.assertEqual(prev_client.get("/api/sesion").status_code, 404)
+            self.assertEqual(prev_client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).status_code, 404)
             with patch.object(
                 gcp_preview,
                 "proxificar_peticion_preview",

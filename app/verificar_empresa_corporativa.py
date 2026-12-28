@@ -267,8 +267,8 @@ class VerificarEmpresaCorporativaOR27(unittest.TestCase):
         from app import estado as db, server
 
         with TestClient(server.app) as client:
-            tok = client.get("/api/sesion").json()["csrf_token"]
-            hdrs = {"X-OR27-Token": tok}
+            tok = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
+            hdrs = {"Sec-Fetch-Site": "same-origin", "X-OR27-Token": tok}
 
             r_ep1 = client.post(
                 "/api/empresas/corridas",

@@ -254,10 +254,10 @@ class VerificarCohereIntegracion(unittest.TestCase):
 
     def test_09_endpoints_fastapi_cohere_con_csrf(self):
         client = TestClient(server.app)
-        ses = client.get("/api/sesion")
+        ses = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"})
         self.assertEqual(ses.status_code, 200)
         token = ses.json()["csrf_token"]
-        hdrs = {server.CSRF_HEADER: token}
+        hdrs = {"Sec-Fetch-Site": "same-origin", server.CSRF_HEADER: token}
 
         est = client.get("/api/cohere/estado")
         self.assertEqual(est.status_code, 200)

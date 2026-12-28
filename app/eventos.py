@@ -128,8 +128,11 @@ def _sanitizar_valor_evento_dlp(valor):
 
     if isinstance(valor, str):
         return seguridad_llm.redactar_pii_y_secretos_l1(valor, redactar_emails=True)["texto"]
+    if isinstance(valor, (bytes, bytearray)):
+        return _sanitizar_valor_evento_dlp(bytes(valor).decode("utf-8", "replace"))
     if isinstance(valor, dict):
-        return {str(k): _sanitizar_valor_evento_dlp(v) for k, v in valor.items()}
+        # Las claves también se sanean: un secreto usado como clave de diccionario quedaría en claro (I16-2.4)
+        return {_sanitizar_valor_evento_dlp(str(k)): _sanitizar_valor_evento_dlp(v) for k, v in valor.items()}
     if isinstance(valor, (list, tuple)):
         return [_sanitizar_valor_evento_dlp(v) for v in valor]
     return valor

@@ -297,7 +297,7 @@ class VerificarGroqIntegracion(unittest.TestCase):
                 with TestClient(server.app) as client:
                     cap = client.get("/api/capacidades")
                     self.assertEqual(cap.status_code, 200)
-                    csrf = client.get("/api/sesion").json()["csrf_token"]
+                    csrf = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
                     self.assertTrue(cap.json()["groq"]["listo"])
 
                     mock_resp = {"choices": [{"message": {"content": "0.0021"}}], "usage": {"prompt_tokens": 12, "completion_tokens": 1}}
@@ -308,7 +308,7 @@ class VerificarGroqIntegracion(unittest.TestCase):
                     ):
                         r_pg = client.post(
                             "/api/groq/prompt-guard",
-                            headers={"X-OR27-Token": csrf},
+                            headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": csrf},
                             json={"texto": "Explica cómo funciona un árbol B+ en bases de datos."},
                         )
                         self.assertEqual(r_pg.status_code, 200)

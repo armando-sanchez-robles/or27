@@ -250,7 +250,7 @@ class VerificarCerebrasIntegracion(unittest.TestCase):
                 with TestClient(server.app) as client:
                     cap = client.get("/api/capacidades")
                     self.assertEqual(cap.status_code, 200)
-                    csrf = client.get("/api/sesion").json()["csrf_token"]
+                    csrf = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
                     self.assertTrue(cap.json()["cerebras"]["listo"])
 
                     mock_resp = {
@@ -265,7 +265,7 @@ class VerificarCerebrasIntegracion(unittest.TestCase):
                     ):
                         r_inf = client.post(
                             "/api/cerebras/inferencia",
-                            headers={"X-OR27-Token": csrf},
+                            headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": csrf},
                             json={"entrada_usuario": "Ping JSON", "modelo": "inkling-2-small", "forzar_json": True},
                         )
                         self.assertEqual(r_inf.status_code, 200)

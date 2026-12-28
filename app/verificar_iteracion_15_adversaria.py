@@ -117,12 +117,12 @@ class PruebasIteracion15Adversaria(unittest.TestCase):
                 client.get("/")
                 r_bypass_csrf = client.post(
                     "/api/gobierno/claves",
-                    headers={"X-OR27-Token": tok_previo},
+                    headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": tok_previo},
                     cookies={"or27_csrf": tok_previo},
                     json={"nombre": "bypass-csrf", "tenant_id": "t1"},
                 )
                 self.assertIn(r_bypass_csrf.status_code, (401, 403), "CSRF jamás debe eludir OR27_REQUIRE_AUTH=1")
-                self.assertEqual(client.get("/api/sesion", headers={"X-OR27-Token": tok_previo}).status_code, 401)
+                self.assertEqual(client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": tok_previo}).status_code, 401)
 
                 # Con credencial positiva X-OR27-Admin-Token sí permite operar
                 r_admin_ok = client.post(
@@ -335,8 +335,8 @@ class PruebasIteracion15Adversaria(unittest.TestCase):
         self.assertIsNotNone(reclamado)
 
         with TestClient(server.app, base_url="http://127.0.0.1:8765") as client:
-            tok = client.get("/api/sesion").json()["csrf_token"]
-            hdr = {"X-OR27-Token": tok}
+            tok = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
+            hdr = {"Sec-Fetch-Site": "same-origin", "X-OR27-Token": tok}
             r_can = client.post(f"/api/tareas/{tid_c}/cancelar", headers=hdr)
             self.assertEqual(r_can.status_code, 200)
             # Aunque la tarea ya figura interrumpida, el worker lento sigue con lease vigente: reanudar debe rechazar 409

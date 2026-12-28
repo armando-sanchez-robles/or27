@@ -246,7 +246,7 @@ class VerificarModalIntegracion(unittest.TestCase):
                 with TestClient(server.app) as client:
                     cap = client.get("/api/capacidades")
                     self.assertEqual(cap.status_code, 200)
-                    csrf = client.get("/api/sesion").json()["csrf_token"]
+                    csrf = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
                     self.assertIn("modal", cap.json())
 
                     est = client.get("/api/modal/estado")
@@ -261,7 +261,7 @@ class VerificarModalIntegracion(unittest.TestCase):
                     ):
                         resp_exec = client.post(
                             "/api/modal/ejecutar",
-                            headers={"X-OR27-Token": csrf},
+                            headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": csrf},
                             json={"codigo": "print('CUDA OK')\n", "gpu": "L4"},
                         )
                         self.assertEqual(resp_exec.status_code, 200)
@@ -269,7 +269,7 @@ class VerificarModalIntegracion(unittest.TestCase):
 
                     resp_pii = client.post(
                         "/api/tareas/universal",
-                        headers={"X-OR27-Token": csrf},
+                        headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": csrf},
                         data={
                             "mensaje": "Procesa expediente de paciente@clinica-privada.mx",
                             "modo": "ejecutar",

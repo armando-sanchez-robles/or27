@@ -64,10 +64,21 @@ class CodeAgentEjecucionSolicitud(BaseModel):
 
 
 @router.get("/api/sesion")
-def sesion():
+def sesion(request: Request = None):
+    """Entrega la sesión local solo a la página de OR27 (o a quien presenta el token de administrador). I16-2.1.
+
+    Una llamada cruda, o cualquier petición con Virtual API Key, recibe `csrf_token` vacío: el endpoint sigue sirviendo
+    como sonda de disponibilidad, pero ya no es una vía para obtener sesión administrativa sin credencial.
+    """
     from .. import server as _srv
 
-    return {"csrf_token": _srv.token_csrf_actual(), "telemetria": _srv._resumen_cloud_y_telemetria()}
+    autorizado = request is not None and (
+        _srv._es_navegador_mismo_origen(request) or bool(getattr(request.state, "admin_token_ok", False))
+    )
+    return {
+        "csrf_token": _srv.token_csrf_actual() if autorizado else "",
+        "telemetria": _srv._resumen_cloud_y_telemetria(),
+    }
 
 
 def _salud_auditoria() -> dict:
@@ -96,7 +107,7 @@ def obtener_estado_code_agent():
     return code_agent.estado_code_agent()
 
 
-@router.post("/api/code-agent/ejecutar")
+@router.post("/api/code-agent/ejecutar", dependencies=[Depends(exigir_rol_admin)])
 def ejecutar_code_agent_endpoint(req: Request, body: CodeAgentEjecucionSolicitud):
     from .. import server as _srv
 
@@ -146,13 +157,22 @@ def finops_resumen(request: Request, tenant_id: str = "", limite_tareas: int = 2
 @router.post("/api/finops/modo", dependencies=[Depends(exigir_rol_admin)])
 def finops_actualizar_modo(request: Request, body: PoliticaFinOpsSolicitud):
     if body.restablecer:
-        return finops.restablecer_politica_finops()
-    return finops.configurar_politica_finops(
+        return _con_sesion_rotada(request, finops.restablecer_politica_finops())
+    return _con_sesion_rotada(request, finops.configurar_politica_finops(
         modo_finops=body.modo_finops,
         tarea_max_api_usd=body.tarea_max_api_usd,
         diario_proyecto_max_api_usd=body.diario_proyecto_max_api_usd,
         mensual_global_max_api_usd=body.mensual_global_max_api_usd,
-    )
+    ))
+
+
+def _con_sesion_rotada(request: Request, respuesta):
+    """Tras una operación administrativa sensible hecha con la sesión local, rota el token y entrega el nuevo (S12)."""
+    from .. import server as _srv
+
+    if isinstance(respuesta, dict) and _srv._es_navegador_mismo_origen(request):
+        respuesta = {**respuesta, "csrf_token": _srv.rotar_token_csrf_sesion()}
+    return respuesta
 
 
 @router.get("/api/finops/showback")

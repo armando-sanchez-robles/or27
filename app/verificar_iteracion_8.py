@@ -482,6 +482,9 @@ class VerificarIteracion8OR27(unittest.TestCase):
                     code_agent.validar_ast_code_agent(prohibido)
 
             with TestClient(server.app) as client:
+                # I16-2.1/2.6: estas rutas son administrativas; la prueba actúa como la página local con sesión
+                client.headers.update({"Sec-Fetch-Site": "same-origin"})
+                client.headers.update({"X-OR27-Token": client.get("/api/sesion").json()["csrf_token"]})
                 r_est = client.get("/api/code-agent/estado")
                 self.assertEqual(r_est.status_code, 200)
                 self.assertTrue(r_est.json()["ejecucion_host_deshabilitada"])
@@ -515,6 +518,9 @@ class VerificarIteracion8OR27(unittest.TestCase):
         self.assertGreaterEqual(len(olas_paralelas[0]), 2)
 
         with TestClient(server.app) as client:
+            # I16-2.1/2.6: estas rutas son administrativas; la prueba actúa como la página local con sesión
+            client.headers.update({"Sec-Fetch-Site": "same-origin"})
+            client.headers.update({"X-OR27-Token": client.get("/api/sesion").json()["csrf_token"]})
             self.assertTrue(cola.despachador_activo())
             resp = client.post(
                 "/api/empresas/corridas",
@@ -593,6 +599,9 @@ class VerificarIteracion8OR27(unittest.TestCase):
         self.assertEqual(ciclo["kaggle_benchmarks"]["desembolso_neto_usd"], 0.0)
 
         with TestClient(server.app) as client:
+            # I16-2.1/2.6: estas rutas son administrativas; la prueba actúa como la página local con sesión
+            client.headers.update({"Sec-Fetch-Site": "same-origin"})
+            client.headers.update({"X-OR27-Token": client.get("/api/sesion").json()["csrf_token"]})
             r_get = client.get("/api/evaluacion/gepa?plantilla_clave=corrector")
             self.assertEqual(r_get.status_code, 200)
             self.assertEqual(r_get.json()["plantilla_evaluada"], "corrector")
@@ -612,6 +621,9 @@ class VerificarIteracion8OR27(unittest.TestCase):
         from app import estado as db, mcp_servidor, server
 
         with TestClient(server.app) as client:
+            # I16-2.1/2.6: estas rutas son administrativas; la prueba actúa como la página local con sesión
+            client.headers.update({"Sec-Fetch-Site": "same-origin"})
+            client.headers.update({"X-OR27-Token": client.get("/api/sesion").json()["csrf_token"]})
             # 1) HTML / JS / CSS de la nueva vista #gobierno y paridad de IDs DOM
             html = client.get("/").text
             ui_js = client.get("/static/ui.js").text

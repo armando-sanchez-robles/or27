@@ -1,6 +1,6 @@
 # Índice de ADRs de OR27
 
-> Un archivo por decisión. Siguiente número libre: **`ADR-051`** (reservado para el cierre de la Iteración 16). Índice general: [MEMORIA_DISENO_OR27.md](../../../MEMORIA_DISENO_OR27.md).
+> Un archivo por decisión. Siguiente número libre: **`ADR-052`** (reservado para el cierre de la Iteración 16). Índice general: [MEMORIA_DISENO_OR27.md](../../../MEMORIA_DISENO_OR27.md).
 
 | ADR | Decisión |
 |---|---|
@@ -54,3 +54,4 @@
 | [ADR-048](ADR-048_endurecimiento_adversario_post_auditoria.md) | Endurecimiento Adversario Post-Auditoría v7.0, Persistencia SQLite en Google Cloud Storage fuera de OneDrive, Reserva SQL Transaccional F… |
 | [ADR-049](ADR-049_cloud_sql_como_base_vigente_y_configuracion_operativa.md) | Cloud SQL como única base vigente y configuración operativa local |
 | [ADR-050](ADR-050_auditoria_sellada_sin_resellado_y_ancla_remota_gcs.md) | Auditoría sellada sin resellado, legado de un solo uso y ancla remota en GCS |
+| [ADR-051](ADR-051_sesion_administrativa_positiva_y_fronteras_fail_closed.md) | Sesión administrativa solo para la página local, `#empresas` solo admin y fronteras que fallan cerrado |

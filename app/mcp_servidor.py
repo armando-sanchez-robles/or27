@@ -176,7 +176,8 @@ def _asegurar_backend_directo() -> None:
     clave = str(db.DB)
     if clave in _DBS_INICIALIZADAS and Path(db.DB).is_file():
         return
-    db.iniciar()
+    # I16-2.2: abrir el almacén desde una llamada MCP no reconcilia: las tareas en curso son del servidor, no del cliente
+    db.iniciar(reconciliar=False)
     memoria.iniciar()
     cola.asegurar_tabla_sqlite()
     eventos.asegurar_tabla_sqlite()

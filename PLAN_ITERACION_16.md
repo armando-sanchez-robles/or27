@@ -1,7 +1,7 @@
-# PLAN ITERACIÓN 16 · Cierre por Rutas Completas, Auditoría Realmente Sellada, Verdad de Referencia de la Evaluación y Una Sola Base (`OR27 v7.2.0` · `ADR-051` de cierre)
+# PLAN ITERACIÓN 16 · Cierre por Rutas Completas, Auditoría Realmente Sellada, Verdad de Referencia de la Evaluación y Una Sola Base (`OR27 v7.2.0` · `ADR-052` de cierre)
 
 **Fecha:** 28 de diciembre de 2026
-**Estado (28-dic, noche):** en ejecución. **Bloque 1 completo** (`ADR-050`): sin resellado, anclas v2, legado sellado sobre Cloud SQL (17 tareas, 240 eventos, 17/17 íntegras) y ancla remota en GCS con retención de 30 días. Vectores de memoria regenerados a 768 dimensiones. Siguiente: Bloque 2.
+**Estado (28-dic, noche):** en ejecución. **Bloques 1 y 2 completos** (`ADR-050`, `ADR-051`), con commit. Runner reconstruido y verificado en vivo. Vectores de memoria regenerados a 768 dimensiones. Siguiente: Bloque 3.
 **Origen:** Cobertura de [MEJORAS_REVISION_PROFUNDA_2026-12-28.md](MEJORAS_REVISION_PROFUNDA_2026-12-28.md) (bloques `S`, `N`, `F`, `P`, `V`, `O`, `D`). Costo incremental `$0.00` salvo el Bloque 7, que consume cuota de inferencia y requiere confirmación expresa.
 
 ---
@@ -234,7 +234,7 @@ Ver la tabla "Bloque 7 reescrito" en la Sección 4. Condición de entrada: Bloqu
 - Rebajar en README, `pyproject.toml`, `mcp_servidor.py` e `index.html` los términos a lo demostrado tras esta iteración: "evidencia de manipulación con HMAC y ancla" en lugar de "infalsificable"; "aislamiento por tenant en el núcleo" en lugar de "multi-tenant transversal" mientras `#empresas` siga fuera; "Zero-Trust" solo donde haya frontera probada.
 - Memoria viva: ya partida el 28-dic (decisión 6). Aquí solo se añade el lint que la mantiene coherente.
 - `herramientas/lint_coherencia.py` en CI: hashes existentes en `main`, enlaces, versión única, número de suites.
-- `ADR-051`, versión `7.2.0`, compuertas completas, push y CI remoto.
+- `ADR-052`, versión `7.2.0`, compuertas completas, push y CI remoto.
 
 ---
 
@@ -250,7 +250,7 @@ Ver la tabla "Bloque 7 reescrito" en la Sección 4. Condición de entrada: Bloqu
 | 5 | Operación | `chore(i16-operacion): base unica, sync con generacion, lock con hashes` | Medio; datos reales |
 | 6 | Evaluación y pruebas | `fix(i16-evaluacion): oraculos medidos, metricas honestas y suite #57` | Bajo |
 | 7 | Batería viva | `docs(i16-bateria): resultado comparativo` | Costo de cuota |
-| 8 | Documentación y cierre | `docs(v7.2.0): coherencia verificada por lint y ADR-051` | Bajo |
+| 8 | Documentación y cierre | `docs(v7.2.0): coherencia verificada por lint y ADR-052` | Bajo |
 
 Los bloques 4, 5 y 6 son independientes entre sí y pueden ir en paralelo en worktrees separados una vez cerrado el 3. El 1 y el 2 tocan `server.py` y `eventos.py` y van en serie.
 
@@ -261,7 +261,7 @@ Los bloques 4, 5 y 6 son independientes entre sí y pueden ir en paralelo en wor
 | 1 | Fuga entre tenants en `#empresas` (`S5`) | Exigir rol `admin` en todo `/api/empresas/*` desde `server.py`, sin descongelar `#empresas` | Nuevo ítem `I16-2.6` |
 | 2 | Autenticación por defecto | Endurecer el modo actual; `OR27_REQUIRE_AUTH` sigue opt-in | `I16-2.1` tal como está |
 | 3 | Ancla de auditoría | Además de la local, ancla en GCS con retención | `I16-1.2` ampliado (ver abajo) |
-| 4 | Base vigente | **Ninguna de las dos: Cloud SQL.** Hecho el 28-dic (`ADR-049`): fusión verificada, configuración operativa y copias SQLite archivadas | `I16-1.4` se ejecuta sobre Cloud SQL; `I16-5.1/5.2` se reducen a impedir SQLite accidental en operación; el `ADR` de cierre pasa a ser `ADR-051` (`ADR-050` documenta el Bloque 1) |
+| 4 | Base vigente | **Ninguna de las dos: Cloud SQL.** Hecho el 28-dic (`ADR-049`): fusión verificada, configuración operativa y copias SQLite archivadas | `I16-1.4` se ejecuta sobre Cloud SQL; `I16-5.1/5.2` se reducen a impedir SQLite accidental en operación; el `ADR` de cierre pasa a ser `ADR-052` (`ADR-050` documenta el Bloque 1 y `ADR-051` el Bloque 2) |
 | 5 | Batería viva | Empezar con una sencilla y endurecer por etapas | Bloque 7 reescrito como escalera |
 | 6 | Memoria viva | Índice + archivos temáticos | **Hecho** el 28-dic: `MEMORIA_DISENO_OR27.md` (índice), `docs/memoria/`, `AGENTS.md §1` |
 | 7 | Mistral Vibe | Suscripción de `$15/mes` confirmada | `I16-4.4`: el catálogo es correcto; se corrige la detección local |

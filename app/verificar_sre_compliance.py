@@ -198,12 +198,12 @@ class VerificarSRECompliance(unittest.TestCase):
                 self.assertEqual(db.obtener(tid_hitl)["status"], "esperando_aprobacion")
 
                 client = TestClient(server.app, base_url="http://127.0.0.1:8765")
-                tok = client.get("/api/sesion").json()["csrf_token"]
+                tok = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
                 encoladas = []
                 with patch.object(server, "encolar", side_effect=lambda x: encoladas.append(x) or {"id": x}):
                     r_gate = client.post(
                         f"/api/tareas/{tid_hitl}/gates/ampliar-presupuesto",
-                        headers={"X-OR27-Token": tok},
+                        headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": tok},
                         json={"decision": "aprobar", "comentario": "Autorizado por arquitecto"},
                     )
                 self.assertEqual(r_gate.status_code, 200)

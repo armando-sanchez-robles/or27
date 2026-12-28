@@ -60,7 +60,10 @@ def conexion():
         db.close()
 
 
-def iniciar():
+def iniciar(reconciliar: bool = True):
+    """Crea o migra el almacén. Con `reconciliar=True` (arranque del servidor) marca como interrumpidas las tareas
+    en curso sin trabajo vivo. Quien solo abre el almacén desde una petición o un cliente (MCP) debe pasar
+    `reconciliar=False`: no es dueño de las tareas en vuelo y no puede tocarlas (I16-2.2)."""
     try:
         from . import resiliencia
 
@@ -73,7 +76,7 @@ def iniciar():
         from .almacen import repositorio_pg
 
         interrupted_ids, faltantes, viejas_ids = repositorio_pg.iniciar_orquestador(TERMINALES)
-        for tid in interrupted_ids:
+        for tid in (interrupted_ids if reconciliar else ()):
             t = obtener(tid)
             for step in t["plan"]:
                 if step.get("estado") == "ejecutando":
@@ -156,7 +159,7 @@ def iniciar():
         faltantes = db.execute("""SELECT t.id,t.request,t.created FROM tasks t
                                   LEFT JOIN messages m ON m.task_id=t.id AND m.turno=1 AND m.rol='user'
                                   WHERE m.id IS NULL""").fetchall()
-    for row in interrupted:
+    for row in (interrupted if reconciliar else ()):
         t = obtener(row["id"])
         for step in t["plan"]:
             if step.get("estado") == "ejecutando":

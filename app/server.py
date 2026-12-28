@@ -145,13 +145,37 @@ def _es_contexto_navegador(request: Request) -> bool:
     return any(h in request.headers for h in ("sec-fetch-site", "origin", "cookie")) or ("token" in request.query_params)
 
 
+def _es_navegador_mismo_origen(request: Request) -> bool:
+    """La petición viene de la página local de OR27 y no trae ninguna credencial de API (I16-2.1).
+
+    Solo este contexto puede recibir y usar la sesión local como autorización administrativa. Una Virtual API Key
+    presente en la petición lo descarta siempre: una VK no asciende a sesión.
+    Límite declarado: `Sec-Fetch-Site` lo fija el navegador y un proceso local puede falsificarlo; esto cierra el
+    ascenso de una VK, las llamadas crudas y el origen cruzado, no a un proceso hostil con la cuenta del usuario.
+    """
+    if getattr(request.state, "virtual_key", None) is not None:
+        return False
+    if gobierno_claves.extraer_clave_virtual_headers(request.headers) or (request.headers.get("authorization") or "").strip():
+        return False
+    sec_site = (request.headers.get("sec-fetch-site") or "").strip().casefold()
+    if sec_site == "none":
+        # Navegación directa escrita por el usuario: solo lecturas de documento
+        return request.method == "GET" and (request.headers.get("sec-fetch-mode") or "navigate").strip().casefold() == "navigate"
+    if sec_site != "same-origin":
+        return False
+    origin = (request.headers.get("origin") or "").strip()
+    return not origin or origin.rstrip("/") == str(request.base_url).rstrip("/")
+
+
 def _exigir_admin_local(request: Request | None = None) -> None:
     """Exige credencial administrativa positiva para `/api/gobierno/*`, `/api/finops/modo` y gates HITL/CEO (U-1.8 · I15-1.2).
 
     - Rechaza siempre Virtual API Keys de tenant (`rol != 'admin'`).
     - Rechaza siempre re-entradas desde subagentes en vuelo.
     - Si `OR27_REQUIRE_AUTH=1` o `OR27_ADMIN_TOKEN` está definido: exige `X-OR27-Admin-Token` o Virtual Key `rol == 'admin'` (CSRF nunca otorga admin).
-    - En modo escritorio local sin `OR27_ADMIN_TOKEN`: exige sesión explícita (`X-OR27-Token` en mutaciones, o cookie/cabecera de sesión en lecturas), bloqueando llamadas crudas sin cabeceras.
+    - En modo escritorio local sin `OR27_ADMIN_TOKEN`: exige que la petición venga de la página local (`_es_navegador_mismo_origen`)
+      con sesión válida (`X-OR27-Token` en mutaciones, o cookie/cabecera en lecturas). Fuera del navegador local hace falta
+      `X-OR27-Admin-Token` o una Virtual Key con rol admin (I16-2.1).
     """
     vk = getattr(request.state, "virtual_key", None) if request is not None else _REQUEST_VK_CTX.get()
     if vk is not None:
@@ -184,6 +208,12 @@ def _exigir_admin_local(request: Request | None = None) -> None:
         )
 
     if request is not None:
+        if not _es_navegador_mismo_origen(request):
+            raise HTTPException(
+                401,
+                "Operación administrativa: fuera de la página local de OR27 se requiere X-OR27-Admin-Token "
+                "o una Virtual API Key con rol admin.",
+            )
         es_mutacion = request.method in ("POST", "PUT", "DELETE", "PATCH")
         tok_sesion = (
             request.headers.get(CSRF_HEADER)
@@ -583,9 +613,12 @@ async def local(request: Request, call_next):
     else:
         response.headers.setdefault("Content-Security-Policy", CSP_INTERFAZ_PRINCIPAL)
         response.headers.setdefault("Referrer-Policy", "same-origin")
+    # I16-2.1: la cookie de sesión solo viaja a la página local; también se renueva si el navegador trae una ya rotada
+    cookie_vieja = request.cookies.get(CSRF_COOKIE)
+    renovar_cookie = bool(cookie_vieja) and cookie_vieja != token_csrf_actual() and _token_valido(cookie_vieja)
     if (
-        ruta_req in ("/", "/api/sesion")
-        and request.state.virtual_key is None
+        (ruta_req in ("/", "/api/sesion") or renovar_cookie)
+        and (_es_navegador_mismo_origen(request) or request.state.admin_token_ok)
         and ((os.getenv("OR27_REQUIRE_AUTH") or "").strip() != "1" or request.state.admin_token_ok)
     ):
         response.set_cookie(
@@ -1766,8 +1799,12 @@ ROUTERS_DOMINIO = (
     _api_protocolos.router,
 )
 
+# I16-2.6: `#empresas` no aísla por tenant, así que todo `/api/empresas/*` es exclusivo del rol admin.
+# Se aplica aquí, al montar el router, sin editar el módulo congelado.
+ROUTERS_SOLO_ADMIN = (_api_empresas.router,)
+
 for _r_dom in ROUTERS_DOMINIO:
-    app.include_router(_r_dom)
+    app.include_router(_r_dom, dependencies=[Depends(exigir_rol_admin)] if _r_dom in ROUTERS_SOLO_ADMIN else None)
 
 # Re-exportar manejadores para retrocompatibilidad con suites que invocan `server.<handler>` directamente
 sesion = _api_salud_finops.sesion

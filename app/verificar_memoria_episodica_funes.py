@@ -452,7 +452,7 @@ class VerificarMemoriaEpisodicaFunesOR27(unittest.TestCase):
         self.assertIn("<datos_no_confiables_or27", resp_mcp["result"]["content"][0]["text"])
 
         with TestClient(server.app) as client:
-            tok = client.get("/api/sesion").json()["csrf_token"]
+            tok = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
             hdrs = {"Sec-Fetch-Site": "same-origin", server.CSRF_HEADER: tok}
             r_st = client.get("/api/memoria-episodica/estado")
             self.assertEqual(r_st.status_code, 200)

@@ -13,6 +13,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -120,29 +121,67 @@ def parsear_salida_motor_revision(motor: str, salida_texto: str) -> list[dict]:
     return hallazgos
 
 
-_NOMBRES_CONFIG_AGENTE_BLOQUEADOS = frozenset({
-    "claude.md",
-    "agents.md",
-    "gemini.md",
-    "cursorrules",
-    "opencode.json",
-    "opencode.jsonc",
-    "mcp.json",
-    ".mcp.json",
+# I16-2.5 · Entrega a revisores `G2+` por lista blanca. Un nombre que un CLI de agente pueda tomar como instrucciones o
+# configuración propia nunca llega al disco, se escriba como se escriba en Windows.
+_EXTENSIONES_ENTREGABLES = frozenset({
+    ".py", ".pyi", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".html", ".htm", ".css", ".scss", ".sql", ".json",
+    ".md", ".txt", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".sh", ".ps1", ".go", ".rs", ".java", ".kt", ".cs",
+    ".c", ".h", ".cpp", ".hpp", ".rb", ".php", ".swift", ".csv", ".tsv", ".xml", ".svg", ".proto", ".tf",
 })
+_NOMBRES_SIN_EXTENSION_ENTREGABLES = frozenset({"dockerfile", "makefile", "license", "readme"})
+_RAICES_INSTRUCCIONES_AGENTE = frozenset({
+    "claude", "agents", "agent", "gemini", "qwen", "grok", "bugbot", "codex", "kimi", "vibe", "copilot-instructions",
+    "cursorrules", "windsurfrules", "clinerules", "opencode", "mcp", "context", "skill", "soul",
+})
+_EXTENSIONES_DE_INSTRUCCIONES = frozenset({"", ".md", ".mdc", ".txt", ".json", ".jsonc", ".toml", ".yaml", ".yml"})
+_NOMBRES_AUTOEJECUTABLES = frozenset({"conftest.py", "sitecustomize.py", "usercustomize.py"})
+_SEGMENTOS_PROHIBIDOS = frozenset({"node_modules", "__pycache__"})
 
 
-def _es_ruta_config_agente_peligrosa(ruta_norm: str) -> bool:
-    partes = [p for p in ruta_norm.split("/") if p]
-    if not partes:
+def _segmento_normalizado(seg: str) -> str | None:
+    """Devuelve el segmento en forma canónica o None si Windows podría resolverlo a otro nombre."""
+    import unicodedata
+
+    canon = unicodedata.normalize("NFKC", seg)
+    if canon != seg or canon != canon.strip() or canon.endswith(".") or not canon:
+        return None
+    if any(c in canon for c in ':*?"<>|') or any(ord(c) < 32 for c in canon):
+        return None  # flujos alternativos (`x::$DATA`), unidades y comodines
+    if re.search(r"~\d", canon):
+        return None  # nombres cortos 8.3 (`CLAUDE~1.MD`)
+    return canon.casefold()
+
+
+def _es_ruta_config_agente_peligrosa(ruta_norm: str, contenido: str = "") -> bool:
+    partes = [p for p in ruta_norm.split("/")]
+    if not partes or any(p == "" for p in partes):
         return True
-    if any(seg.startswith(".") for seg in partes):
+    canon = [_segmento_normalizado(p) for p in partes]
+    if any(c is None or c.startswith(".") or c in _SEGMENTOS_PROHIBIDOS for c in canon):
         return True
-    return partes[-1].casefold() in _NOMBRES_CONFIG_AGENTE_BLOQUEADOS
+    nombre = canon[-1]
+    raiz, _, resto = nombre.partition(".")
+    ext = ("." + nombre.rsplit(".", 1)[1]) if "." in nombre else ""
+    if ext == "":
+        if nombre not in _NOMBRES_SIN_EXTENSION_ENTREGABLES:
+            return True
+    elif ext not in _EXTENSIONES_ENTREGABLES:
+        return True
+    if raiz in _RAICES_INSTRUCCIONES_AGENTE and ext in _EXTENSIONES_DE_INSTRUCCIONES:
+        return True  # CLAUDE.md, CLAUDE.local.md, AGENTS.override.md, qwen.md, mcp.json…
+    if nombre in _NOMBRES_AUTOEJECUTABLES:
+        return True
+    if nombre == "package.json":
+        try:
+            return bool((json.loads(contenido or "{}") or {}).get("scripts"))
+        except (ValueError, AttributeError):
+            return True
+    return False
 
 
 def preparar_worktree_redactado(archivos: list[dict], destino: Path) -> dict:
-    """Materializa los archivos en un directorio temporal aislado filtrando dotfiles/hooks de agentes y aplicando redacción DLP L1 (I15-1.4)."""
+    """Materializa en un directorio temporal solo archivos de código y datos de una lista blanca, sin archivos de
+    instrucciones de agente, y con redacción DLP L1 (I15-1.4 · I16-2.5)."""
     destino.mkdir(parents=True, exist_ok=True)
     preparados = 0
     filtrados_seguridad = 0
@@ -150,13 +189,16 @@ def preparar_worktree_redactado(archivos: list[dict], destino: Path) -> dict:
     total_reemplazos = 0
     for item in archivos or ():
         ruta = str(item.get("ruta") or "").replace("\\", "/").lstrip("/")
-        if not ruta or ".." in ruta.split("/"):
+        if not ruta:
             continue
-        if _es_ruta_config_agente_peligrosa(ruta):
+        if ".." in ruta.split("/"):
             filtrados_seguridad += 1
             continue
         raw = item.get("contenido", "")
         texto = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw or "")
+        if _es_ruta_config_agente_peligrosa(ruta, texto):
+            filtrados_seguridad += 1
+            continue
         red = seguridad_llm.redactar_pii_y_secretos_l1(texto, redactar_emails=True)
         if red["total_redacciones"] > 0:
             redactados += 1
@@ -263,7 +305,7 @@ def _ejecutar_motor_live(motor: str, worktree: Path, timeout_s: float) -> tuple[
             "--tools",
             "read_file",
             "--disallowed-tools",
-            "read_file,CallMcpTool,FetchMcpResource,ListMcpResources",
+            "CallMcpTool,FetchMcpResource,ListMcpResources",
             "--permission-mode",
             "dontAsk",
             "--max-turns",

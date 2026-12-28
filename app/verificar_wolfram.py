@@ -263,7 +263,7 @@ class VerificarWolframIntegracion(unittest.TestCase):
                 with TestClient(server.app) as client:
                     cap = client.get("/api/capacidades")
                     self.assertEqual(cap.status_code, 200)
-                    csrf = client.get("/api/sesion").json()["csrf_token"]
+                    csrf = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
                     self.assertTrue(cap.json()["wolfram"]["listo"])
 
                     with patch.object(
@@ -273,7 +273,7 @@ class VerificarWolframIntegracion(unittest.TestCase):
                     ):
                         r_ver = client.post(
                             "/api/wolfram/verificar",
-                            headers={"X-OR27-Token": csrf},
+                            headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": csrf},
                             json={"expresion": "integrate x^2 from 0 to 3", "valor_propuesto": "9"},
                         )
                         self.assertEqual(r_ver.status_code, 200)

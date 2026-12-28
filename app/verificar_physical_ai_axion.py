@@ -342,7 +342,7 @@ class VerificarPhysicalAiAxionOR27(unittest.TestCase):
         from app import server
 
         with TestClient(server.app) as client:
-            tok = client.get("/api/sesion").json()["csrf_token"]
+            tok = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
             hdrs = {"Sec-Fetch-Site": "same-origin", "X-OR27-Token": tok}
 
             r_est = client.get("/api/physical-ai/estado")

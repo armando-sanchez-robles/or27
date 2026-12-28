@@ -72,7 +72,7 @@ class VerificarFase4(unittest.TestCase):
     def test_01_seguridad_csrf_y_sec_fetch_site(self):
         # 1. Limpiar cookies previas y obtener token de sesión
         self.client.cookies.clear()
-        r_ses = self.client.get("/api/sesion")
+        r_ses = self.client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"})
         self.assertEqual(r_ses.status_code, 200)
         tok = r_ses.json()["csrf_token"]
         self.assertGreaterEqual(len(tok), 32)
@@ -153,7 +153,7 @@ class VerificarFase4(unittest.TestCase):
         self.assertIn(ev4["seq"], [x["id"] for x in posteriores])
 
     def test_03_componedor_universal_multipart_mixto_y_audio(self):
-        tok = self.client.get("/api/sesion").json()["csrf_token"]
+        tok = self.client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
         xlsx = _xlsx_muestra()
         archivos_mp = [
             ("archivos", ("app.py", b"def total():\n    return 950\n", "text/x-python")),
@@ -240,7 +240,7 @@ class VerificarFase4(unittest.TestCase):
         self.assertEqual(proveedores._version_compatible("agy", "1.6.1", "1.6.9\n"), "1.6.9")
 
     def test_04_gates_humanos_descarga_binaria_sha256_y_boveda_drive(self):
-        tok = self.client.get("/api/sesion").json()["csrf_token"]
+        tok = self.client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
         tid = db.crear("Generar libro Excel auditado")
         xlsx = _xlsx_muestra()
         sha = hashlib.sha256(xlsx).hexdigest()

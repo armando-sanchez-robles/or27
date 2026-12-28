@@ -277,13 +277,13 @@ class VerificarUpstashIntegracion(unittest.TestCase):
                 with TestClient(server.app) as client:
                     cap = client.get("/api/capacidades")
                     self.assertEqual(cap.status_code, 200)
-                    csrf = client.get("/api/sesion").json()["csrf_token"]
+                    csrf = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
                     self.assertTrue(cap.json()["upstash"]["listo"])
 
                     with patch.object(upstash_integracion, "_http_upstash_real", return_value={"result": "PONG"}):
                         r_ping = client.post(
                             "/api/upstash/redis/comando",
-                            headers={"X-OR27-Token": csrf},
+                            headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": csrf},
                             json={"comando": ["PING"]},
                         )
                         self.assertEqual(r_ping.status_code, 200)

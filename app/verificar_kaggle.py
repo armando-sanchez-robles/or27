@@ -376,7 +376,7 @@ class VerificarIntegracionKaggle(unittest.TestCase):
         with TestClient(server.app) as client:
             r_cap = client.get("/api/capacidades")
             self.assertEqual(r_cap.status_code, 200)
-            csrf = client.get("/api/sesion").json()["csrf_token"]
+            csrf = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
             self.assertIn("kaggle", r_cap.json())
 
             r_est = client.get("/api/kaggle/estado")
@@ -397,7 +397,7 @@ class VerificarIntegracionKaggle(unittest.TestCase):
             # Bloqueo HTTP 400 cuando se pide carril kaggle_gpu con PII (CURP/tarjeta/email sensible)
             r_pii = client.post(
                 "/api/tareas/universal",
-                headers={"X-OR27-Token": csrf},
+                headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": csrf},
                 data={
                     "mensaje": "Procesa tarjeta 4532015112830366 en Kaggle",
                     "modo": "ejecutar",

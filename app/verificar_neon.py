@@ -249,7 +249,7 @@ class VerificarNeonIntegracion(unittest.TestCase):
                 with TestClient(server.app) as client:
                     cap = client.get("/api/capacidades")
                     self.assertEqual(cap.status_code, 200)
-                    csrf = client.get("/api/sesion").json()["csrf_token"]
+                    csrf = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
                     self.assertTrue(cap.json()["neon"]["listo"])
 
                     def _fake_http(metodo: str, url: str, _key: str = "", payload=None, **_kw):
@@ -267,7 +267,7 @@ class VerificarNeonIntegracion(unittest.TestCase):
                     with patch.object(neon_integracion, "_http_neon_real", side_effect=_fake_http):
                         r_create = client.post(
                             "/api/neon/ramas",
-                            headers={"X-OR27-Token": csrf},
+                            headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": csrf},
                             json={"task_id": "t-demo-app", "ttl_horas": 12},
                         )
                         self.assertEqual(r_create.status_code, 200)
@@ -276,7 +276,7 @@ class VerificarNeonIntegracion(unittest.TestCase):
                         self.assertNotIn("Secr3tPass", json.dumps(cuerpo))
                         self.assertEqual(cuerpo["branch_id"], "br-temp-55")
 
-                        r_del = client.delete("/api/neon/ramas/br-temp-55", headers={"X-OR27-Token": csrf})
+                        r_del = client.delete("/api/neon/ramas/br-temp-55", headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": csrf})
                         self.assertEqual(r_del.status_code, 200)
                         self.assertTrue(r_del.json()["eliminada"])
 

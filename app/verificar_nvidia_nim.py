@@ -266,8 +266,8 @@ class VerificarNvidiaNimIntegracion(unittest.TestCase):
 
     def test_09_endpoints_fastapi_nvidia_nim_con_csrf(self):
         client = TestClient(server.app)
-        ses = client.get("/api/sesion")
-        hdrs = {server.CSRF_HEADER: ses.json()["csrf_token"]}
+        ses = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"})
+        hdrs = {"Sec-Fetch-Site": "same-origin", server.CSRF_HEADER: ses.json()["csrf_token"]}
 
         est = client.get("/api/nvidia-nim/estado")
         self.assertEqual(est.status_code, 200)

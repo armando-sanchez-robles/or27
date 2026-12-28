@@ -388,7 +388,7 @@ class VerificarFase1CeroCuenta(unittest.TestCase):
                     cap = client.get("/api/capacidades")
                     self.assertEqual(cap.status_code, 200)
                     datos_cap = cap.json()
-                    csrf = client.get("/api/sesion").json()["csrf_token"]
+                    csrf = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
                     self.assertEqual(len(datos_cap["conectores_cero_cuenta"]["proveedores"]), 5)
 
                     est = client.get("/api/finanzas/estado")
@@ -402,7 +402,7 @@ class VerificarFase1CeroCuenta(unittest.TestCase):
                     ):
                         resp_sca = client.post(
                             "/api/seguridad/sca",
-                            headers={"X-OR27-Token": csrf},
+                            headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": csrf},
                             json={"archivos": [{"ruta": "requirements.txt", "contenido": "fastapi==0.115.0\n"}]},
                         )
                         self.assertEqual(resp_sca.status_code, 200)

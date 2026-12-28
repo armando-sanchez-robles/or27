@@ -421,7 +421,7 @@ def neon_crear_rama_endpoint(body: NeonRamaEfimeraSolicitud):
         raise HTTPException(502, str(exc)) from exc
 
 
-@router.delete("/api/neon/ramas/{branch_id}")
+@router.delete("/api/neon/ramas/{branch_id}", dependencies=[Depends(exigir_rol_admin)])
 def neon_eliminar_rama_endpoint(branch_id: str):
     try:
         return neon_integracion.eliminar_rama_efimera_app(branch_id)
@@ -438,7 +438,7 @@ def upstash_estado_endpoint():
     return upstash_integracion.estado_upstash()
 
 
-@router.post("/api/upstash/redis/comando")
+@router.post("/api/upstash/redis/comando", dependencies=[Depends(exigir_rol_admin)])
 def upstash_redis_comando_endpoint(body: UpstashRedisComandoSolicitud):
     muestra = " ".join(body.comando)[:4000]
     if len(muestra) >= 3 and compuertas.evaluar_g0(muestra)["contiene_sensibles"]:

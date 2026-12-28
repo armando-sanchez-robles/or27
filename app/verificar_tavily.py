@@ -236,7 +236,7 @@ class VerificarTavilyIntegracion(unittest.TestCase):
                 with TestClient(server.app) as client:
                     cap = client.get("/api/capacidades")
                     self.assertEqual(cap.status_code, 200)
-                    csrf = client.get("/api/sesion").json()["csrf_token"]
+                    csrf = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
                     self.assertTrue(cap.json()["tavily"]["listo"])
 
                     mock_resp = {"answer": "Respuesta limpia", "results": [{"title": "Doc", "url": "https://example.org", "content": "ok", "score": 0.9}]}
@@ -247,7 +247,7 @@ class VerificarTavilyIntegracion(unittest.TestCase):
                     ):
                         r_b = client.post(
                             "/api/tavily/buscar",
-                            headers={"X-OR27-Token": csrf},
+                            headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": csrf},
                             json={"consulta": "Tavily Search API"},
                         )
                         self.assertEqual(r_b.status_code, 200)

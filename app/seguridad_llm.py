@@ -1,5 +1,6 @@
 """Seguridad LLM y Agéntica (OWASP LLM01/LLM02/LLM06): escudo contra prompt injection indirecta, redacción PII L1 + Cloud DLP y RBAC por agente."""
 import json
+import base64
 import re
 import secrets
 import threading
@@ -63,8 +64,8 @@ PATRONES_INYECCION_INDIRECTA = (
 )
 
 _PATRONES_SECRETOS_Y_TOKENS = (
-    ("PRIVATE_KEY", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
-    ("PRIVATE_KEY", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
+    ("PRIVATE_KEY", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----")),
+    ("PRIVATE_KEY", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----")),
     ("API_KEY", re.compile(r"\bor27_vk_[0-9a-f]{8}_[A-Za-z0-9_-]{12,}\b")),
     ("API_KEY", re.compile(r"\bKGAT_[0-9a-fA-F]{24,64}\b")),
     ("API_KEY", re.compile(r"\ba[ks]-[A-Za-z0-9]{20,32}\b")),
@@ -100,7 +101,9 @@ _PATRONES_SECRETOS_Y_TOKENS = (
     ("API_KEY", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,80}\b")),
     ("API_KEY", re.compile(r"\bnpm_[A-Za-z0-9]{24,80}\b")),
     ("API_KEY", re.compile(r"(?i)\baws_secret_access_key\s*[:=]\s*['\"]?[A-Za-z0-9/+=]{32,64}['\"]?")),
-    ("SECRET_ASSIGNMENT", re.compile(r"(?i)\b(?:password|passwd|pwd|client_secret)\s*[:=]\s*['\"]?[^\s'\",;]{6,120}['\"]?")),
+    ("SECRET_ASSIGNMENT", re.compile(r"(?i)\b(?:password|passwd|pwd|client_secret)['\"]?\s*[:=]\s*['\"]?[^\s'\",;]{6,120}['\"]?")),
+    # I16-2.4: forma JSON y asignaciones con literal entre comillas (`"api_key": "…"`, `token = '…'`)
+    ("SECRET_ASSIGNMENT", re.compile(r"(?i)\b(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key)['\"]?\s*[:=]\s*['\"][^\s'\"]{12,200}['\"]")),
     ("API_KEY", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{24,}\b")),
     ("API_KEY", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
@@ -381,14 +384,50 @@ def sanitizar_con_model_armor_gcp(
     }
 
 
-def redactar_pii_y_secretos_l1(texto: str, *, redactar_emails: bool = True) -> dict:
-    """Redactor determinista bidireccional Nivel L1 (0 ms, $0): Luhn, CURP, RFC, SSN, emails, JWTs y API keys."""
+_RX_ANCHO_CERO = re.compile("[\u200b\u200c\u200d\u2060\ufeff\u00ad]")
+_RX_UNION_DE_LITERALES = re.compile(r"""["']\s*\+\s*["']|\\\r?\n[ \t]*""")
+_RX_CANDIDATO_B64_CORTO = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=_-])")
+
+
+def _contar_secretos(texto: str) -> int:
+    return sum(len(patron.findall(texto)) for _, patron in _PATRONES_SECRETOS_Y_TOKENS)
+
+
+def redactar_pii_y_secretos_l1(texto: str, *, redactar_emails: bool = True, decodificar_base64: bool = True) -> dict:
+    """Redactor determinista bidireccional Nivel L1 (0 ms, $0): Luhn, CURP, RFC, SSN, emails, JWTs y API keys.
+
+    Es defensa en profundidad, no una frontera (I16-2.4): reduce la fuga accidental de secretos con forma conocida.
+    Un secreto sin forma reconocible o con una codificación no contemplada pasa; lo que impide la exfiltración es el
+    sandbox sin red ni credenciales."""
     if not texto:
         return {"texto": "", "total_redacciones": 0, "tipos": []}
 
-    actual = str(texto)
+    # I16-2.4: normalizar antes de buscar. Los caracteres de ancho cero no aportan contenido y parten los tokens.
+    actual = _RX_ANCHO_CERO.sub("", str(texto))
     conteo = 0
     tipos: set[str] = set()
+
+    # Un secreto partido por concatenación de literales o continuación de línea solo es visible una vez unido. El texto
+    # se reescribe unido únicamente cuando eso revela un secreto que antes no se veía.
+    unido = _RX_UNION_DE_LITERALES.sub("", actual)
+    if unido != actual and _contar_secretos(unido) > _contar_secretos(actual):
+        actual = unido
+
+    def _redactar_b64(match: re.Match) -> str:
+        nonlocal conteo
+        cand = match.group(0)
+        try:
+            claro = base64.b64decode(cand + "=" * (-len(cand) % 4), validate=True).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return cand
+        if _contar_secretos(claro):
+            conteo += 1
+            tipos.add("B64_SECRET")
+            return "[REDACTED:B64_SECRET]"
+        return cand
+
+    if decodificar_base64:
+        actual = _RX_CANDIDATO_B64_CORTO.sub(_redactar_b64, actual)
 
     for etiqueta, patron in _PATRONES_SECRETOS_Y_TOKENS:
         nuevo, n = patron.subn(f"[REDACTED:{etiqueta}]", actual)
@@ -469,11 +508,12 @@ def higienizar_bloque_pre_chunking_fail_closed(
     esc_mem = escanear_contagio_memetico_y_antiescalacion(cuerpo, origen=origen)
     cuerpo = esc_mem["texto_sanitizado"]
 
-    pasada_1 = redactar_pii_y_secretos_l1(cuerpo, redactar_emails=redactar_emails)
+    # Sin decodificar base64 aquí: un secreto codificado no se redacta en sitio, retiene el bloque entero (más abajo)
+    pasada_1 = redactar_pii_y_secretos_l1(cuerpo, redactar_emails=redactar_emails, decodificar_base64=False)
     candidato = pasada_1["texto"]
 
     # Segundo escaneo independiente (detecta realineación tras recortar un secreto adyacente)
-    pasada_2 = redactar_pii_y_secretos_l1(candidato, redactar_emails=redactar_emails)
+    pasada_2 = redactar_pii_y_secretos_l1(candidato, redactar_emails=redactar_emails, decodificar_base64=False)
     motivo_holdback = ""
     if pasada_2["total_redacciones"] > 0:
         motivo_holdback = "DOUBLE_SCAN_REALIGNMENT_DIRTY:" + ",".join(pasada_2["tipos"])

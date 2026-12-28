@@ -1,5 +1,9 @@
 """Compuerta determinista `G2-Sec` (Capacidad 7.2.1 + SCA Google `OSV.dev`): SAST OWASP Top 10, OpenAPI y CVEs.
 
+**Alcance (I16-2.4): es defensa en profundidad, no una frontera.** Un análisis estático siempre es evadible por código
+suficientemente indirecto; la frontera que impide el daño es el sandbox sin red ni credenciales. `subprocess` con lista
+de argumentos y sin `shell=True` se permite a propósito: es el uso correcto.
+
 Defensa estática en profundidad fail-fast (0 tokens, antes del revisor LLM; complementaria a la frontera real de contenedor
 sin privilegios) sobre Python, JS/TS/HTML, SQL, esquemas `openapi.json`/`swagger.json` y manifiestos de dependencias
 (`requirements.txt`, `package.json`, lockfiles, `go.mod`, `Cargo.toml` vía Google `OSV.dev` costo-$0).
@@ -75,6 +79,36 @@ def _escanear_python_ast(ruta: str, contenido: str) -> list[dict]:
         )
         return hallazgos
 
+    # I16-2.4: tabla de alias para que `import os as o; o.system(...)` o `from subprocess import run as r` resuelvan
+    # al nombre calificado real antes de aplicar las reglas.
+    alias_mod: dict[str, str] = {}
+    for nodo in ast.walk(arbol):
+        if isinstance(nodo, ast.Import):
+            for alias in nodo.names:
+                alias_mod[alias.asname or alias.name.split(".")[0]] = alias.name if alias.asname else alias.name.split(".")[0]
+                if alias.name.split(".")[0] in ("ctypes", "pty"):
+                    hallazgos.append(
+                        _hallazgo("SEC-PY-NATIVE-OR-PTY-IMPORT", "HIGH", ruta, f"Importación de `{alias.name}`: acceso nativo o pseudo-terminal fuera del alcance de un entregable.", getattr(nodo, "lineno", 1), "CWE-829")
+                    )
+        elif isinstance(nodo, ast.ImportFrom) and nodo.module and not nodo.level:
+            for alias in nodo.names:
+                alias_mod[alias.asname or alias.name] = f"{nodo.module}.{alias.name}"
+            if nodo.module.split(".")[0] in ("ctypes", "pty"):
+                hallazgos.append(
+                    _hallazgo("SEC-PY-NATIVE-OR-PTY-IMPORT", "HIGH", ruta, f"Importación desde `{nodo.module}`.", getattr(nodo, "lineno", 1), "CWE-829")
+                )
+
+    def _calificado(fn) -> str:
+        cadena = []
+        actual = fn
+        while isinstance(actual, ast.Attribute):
+            cadena.append(actual.attr)
+            actual = actual.value
+        if not isinstance(actual, ast.Name):
+            return cadena[0] if cadena else ""
+        raiz = alias_mod.get(actual.id, actual.id)
+        return ".".join([raiz, *reversed(cadena)])
+
     alias_os_exec: set[str] = set()
     for nodo in ast.walk(arbol):
         if isinstance(nodo, ast.ImportFrom) and nodo.module in ("os", "posix", "nt"):
@@ -95,12 +129,18 @@ def _escanear_python_ast(ruta: str, contenido: str) -> list[dict]:
     for nodo in ast.walk(arbol):
         if isinstance(nodo, ast.Call):
             fn = nodo.func
-            nombre_fn = ""
-            if isinstance(fn, ast.Name):
-                nombre_fn = fn.id
-            elif isinstance(fn, ast.Attribute):
-                base = fn.value.id if isinstance(fn.value, ast.Name) else ""
-                nombre_fn = f"{base}.{fn.attr}" if base else fn.attr
+            nombre_fn = _calificado(fn) if isinstance(fn, (ast.Name, ast.Attribute)) else ""
+            if nombre_fn.startswith(("posix.", "nt.")):
+                nombre_fn = "os." + nombre_fn.split(".", 1)[1]
+
+            # 0a) Acceso por nombre a un módulo de ejecución: getattr(os, "system")(...) (CWE-95)
+            if nombre_fn in ("getattr", "builtins.getattr") and nodo.args and isinstance(nodo.args[0], ast.Name) and alias_mod.get(
+                nodo.args[0].id, nodo.args[0].id
+            ).split(".")[0] in ("os", "subprocess", "builtins", "importlib", "ctypes", "posix", "nt"):
+                hallazgos.append(
+                    _hallazgo("SEC-PY-GETATTR-EXEC-MODULE", "HIGH", ruta, "getattr sobre un módulo de ejecución oculta la primitiva invocada.", getattr(nodo, "lineno", 1), "CWE-95")
+                )
+                continue
 
             # 0) Ejecución/importación dinámica arbitraria (eval / exec / __import__) (CWE-95)
             if nombre_fn in ("eval", "exec", "builtins.eval", "builtins.exec"):
@@ -129,7 +169,10 @@ def _escanear_python_ast(ruta: str, contenido: str) -> list[dict]:
                     )
 
             # 2) Ejecución de comandos con shell=True u os.system / alias importados (CWE-78)
-            elif nombre_fn in ("os.system", "os.popen", "posix.system", "nt.system") or nombre_fn in alias_os_exec:
+            elif nombre_fn in (
+                "os.system", "os.popen", "os.execl", "os.execle", "os.execlp", "os.execv", "os.execve", "os.execvp",
+                "os.spawnl", "os.spawnv", "os.startfile",
+            ) or nombre_fn in alias_os_exec:
                 hallazgos.append(
                     _hallazgo("SEC-PY-OS-SYSTEM", "HIGH", ruta, "os.system expone a inyección de comandos; usa subprocess con lista de argumentos.", getattr(nodo, "lineno", 1), "CWE-78")
                 )
@@ -174,7 +217,7 @@ def _escanear_python_ast(ruta: str, contenido: str) -> list[dict]:
                         )
 
             # 4) JWT sin verificación de firma o algoritmo 'none' (CWE-347)
-            elif nombre_fn in ("jwt.decode", "decode"):
+            elif nombre_fn == "decode" or nombre_fn.endswith(".decode"):
                 for kw in nodo.keywords:
                     if kw.arg == "options" and "verify_signature" in ast.dump(kw.value) and "False" in ast.dump(kw.value):
                         hallazgos.append(
@@ -209,6 +252,28 @@ def _escanear_js_html(ruta: str, contenido: str) -> list[dict]:
         if any(m_host in linea for m_host in ("169.254.169.254", "metadata.google.internal")):
             hallazgos.append(
                 _hallazgo("SEC-WEB-SSRF-CLOUD-METADATA", "CRITICAL", ruta, "Referencia a endpoint de metadata cloud en JS/HTML.", num, "CWE-918")
+            )
+        if re.search(r"""(?:require\s*\(\s*['"](?:node:)?child_process['"]\s*\)|from\s+['"](?:node:)?child_process['"])""", linea):
+            hallazgos.append(
+                _hallazgo("SEC-JS-CHILD-PROCESS", "HIGH", ruta, "Uso de child_process: ejecución de comandos del sistema desde JavaScript.", num, "CWE-78")
+            )
+    return hallazgos
+
+
+_SHELL_REMOTO_RE = re.compile(r"(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b")
+
+
+def _escanear_shell_y_dockerfile(ruta: str, contenido: str) -> list[dict]:
+    """Reglas mínimas para `.sh`, `.ps1` y `Dockerfile` (I16-2.4): descarga-y-ejecuta y metadata cloud."""
+    hallazgos: list[dict] = []
+    for num, linea in enumerate(contenido.splitlines(), 1):
+        if _SHELL_REMOTO_RE.search(linea) or re.search(r"(?i)\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|\n]*\|\s*iex\b", linea):
+            hallazgos.append(
+                _hallazgo("SEC-SHELL-PIPE-TO-INTERPRETER", "HIGH", ruta, "Descarga remota canalizada a un intérprete (curl|sh, iwr|iex).", num, "CWE-494")
+            )
+        if any(m_host in linea for m_host in ("169.254.169.254", "metadata.google.internal", "100.100.100.200")):
+            hallazgos.append(
+                _hallazgo("SEC-SHELL-SSRF-CLOUD-METADATA", "CRITICAL", ruta, "Referencia a endpoint de metadata cloud.", num, "CWE-918")
             )
     return hallazgos
 
@@ -262,8 +327,6 @@ def escanear_seguridad_entregables(
 ) -> dict:
     """Ejecuta la compuerta G2-Sec (SAST + OpenAPI + SCA Google OSV.dev) sobre `[{'ruta': str, 'contenido': str|bytes}]`."""
     hallazgos: list[dict] = []
-    es_prueba = lambda r: Path(r).name.startswith(("test_", "pruebas_", "verificar_"))
-
     for item in archivos or ():
         ruta = str(item.get("ruta") or "")
         raw = item.get("contenido", "")
@@ -281,15 +344,14 @@ def escanear_seguridad_entregables(
                 if rx.search(ln):
                     hallazgos.append(_hallazgo(cod, sev, ruta, "Credencial o llave privada hardcodeada en entregable.", num, "CWE-798"))
 
-        if es_prueba(ruta):
-            continue
-
         ext = Path(ruta).suffix.casefold()
         nombre_low = Path(ruta).name.casefold()
         if ext == ".py":
             hallazgos.extend(_escanear_python_ast(ruta, texto))
-        elif ext in (".js", ".mjs", ".ts", ".tsx", ".jsx", ".html", ".htm"):
+        elif ext in (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".html", ".htm"):
             hallazgos.extend(_escanear_js_html(ruta, texto))
+        elif ext in (".sh", ".bash", ".ps1") or nombre_low == "dockerfile" or nombre_low.startswith("dockerfile."):
+            hallazgos.extend(_escanear_shell_y_dockerfile(ruta, texto))
         elif nombre_low in ("openapi.json", "swagger.json") or (ext == ".json" and '"openapi"' in texto[:400]):
             hallazgos.extend(_escanear_openapi(ruta, texto))
 

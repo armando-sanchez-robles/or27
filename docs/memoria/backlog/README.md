@@ -1,6 +1,6 @@
 # Índice del backlog de ideas y evoluciones
 
-> La numeración es global y se conserva. Siguiente número libre: **36**. Índice general: [MEMORIA_DISENO_OR27.md](../../../MEMORIA_DISENO_OR27.md).
+> La numeración es global y se conserva. Siguiente número libre: **40**. Índice general: [MEMORIA_DISENO_OR27.md](../../../MEMORIA_DISENO_OR27.md).
 
 | # | Idea | Archivo |
 |---|---|---|
@@ -39,3 +39,7 @@
 | 33 | Toolchain Estática Ultrarrápida Bun 1.5+ (bun check + bun lint) en or27-polyglot-runner y CI (Costo Neto \$0.0 | [integraciones_y_capacidades.md](integraciones_y_capacidades.md) |
 | 34 | Las 5 Integraciones de Alto Retorno de la Ola Google / DeepMind / Cloud Dic-2026 para OR27 (Evaluadas el 27-di | [integraciones_y_capacidades.md](integraciones_y_capacidades.md) |
 | 35 | Plan de remediación de la revalidación del 28-dic-2026 sobre OR27 v7.1.0 ([MEJORAS_REVISION_PROFUNDA_2026-12-2 | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |
+| 36 | Arranque de la página local con credencial de un solo uso (cierra la falsificación de `Sec-Fetch-Site` por un proceso local) | [seguridad_y_alineacion.md](seguridad_y_alineacion.md) |
+| 37 | Aislamiento de red de kernel también con `arranque_web` en el runner | [seguridad_y_alineacion.md](seguridad_y_alineacion.md) |
+| 38 | Imagen del runner sin `pip`, `uv` ni `npm` en la etapa de ejecución | [seguridad_y_alineacion.md](seguridad_y_alineacion.md) |
+| 39 | Bloquear la retención del bucket de auditoría (*Bucket Lock*, irreversible) | [seguridad_y_alineacion.md](seguridad_y_alineacion.md) |

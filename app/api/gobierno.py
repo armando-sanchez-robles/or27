@@ -18,7 +18,7 @@ router = APIRouter(
 router_evaluacion = APIRouter(
     prefix="/api/evaluacion",
     tags=["evaluacion"],
-    dependencies=[Depends(verificar_acceso_router)],
+    dependencies=[Depends(verificar_acceso_router), Depends(exigir_rol_admin)],
 )
 
 
@@ -44,6 +44,12 @@ class GepaEvolucionSolicitud(BaseModel):
     generar_script_kaggle: bool = True
 
 
+def _rotada(request: Request, respuesta):
+    from .salud_finops import _con_sesion_rotada
+
+    return _con_sesion_rotada(request, respuesta)
+
+
 @router.get("/claves")
 def gobierno_listar_claves(request: Request, tenant_id: str = ""):
     return {"claves": gobierno_claves.listar_claves_virtuales(tenant_id=tenant_id)}
@@ -52,7 +58,7 @@ def gobierno_listar_claves(request: Request, tenant_id: str = ""):
 @router.post("/claves")
 def gobierno_emitir_clave(request: Request, body: EmisionClaveVirtualSolicitud):
     try:
-        return gobierno_claves.emitir_clave_virtual(
+        return _rotada(request, gobierno_claves.emitir_clave_virtual(
             nombre=body.nombre,
             tenant_id=body.tenant_id,
             allowed_models=body.allowed_models,
@@ -61,7 +67,7 @@ def gobierno_emitir_clave(request: Request, body: EmisionClaveVirtualSolicitud):
             max_daily_usd=body.max_daily_usd,
             modo_finops=body.modo_finops,
             ttl_dias=body.ttl_dias,
-        )
+        ))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -69,11 +75,11 @@ def gobierno_emitir_clave(request: Request, body: EmisionClaveVirtualSolicitud):
 @router.post("/claves/{key_id}/rotar")
 def gobierno_rotar_clave(request: Request, key_id: str, body: RotacionClaveVirtualSolicitud):
     try:
-        return gobierno_claves.rotar_clave_virtual(
+        return _rotada(request, gobierno_claves.rotar_clave_virtual(
             key_id,
             ventana_gracia_s=body.ventana_gracia_s,
             ttl_dias=body.ttl_dias,
-        )
+        ))
     except KeyError as exc:
         raise HTTPException(404, "Virtual API Key no encontrada.") from exc
     except ValueError as exc:
@@ -83,7 +89,7 @@ def gobierno_rotar_clave(request: Request, key_id: str, body: RotacionClaveVirtu
 @router.delete("/claves/{key_id}")
 def gobierno_revocar_clave(request: Request, key_id: str):
     try:
-        return gobierno_claves.revocar_clave_virtual(key_id)
+        return _rotada(request, gobierno_claves.revocar_clave_virtual(key_id))
     except KeyError as exc:
         raise HTTPException(404, "Virtual API Key no encontrada.") from exc
 

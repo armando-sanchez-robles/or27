@@ -170,10 +170,10 @@ class VerificarGobiernoClaves(unittest.TestCase):
                     gobierno_claves.autenticar_clave_virtual(raw_2, ahora_ts=6701.0)
 
                 client = TestClient(server.app, base_url="http://127.0.0.1:8765")
-                tok = client.get("/api/sesion").json()["csrf_token"]
+                tok = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
                 r_new = client.post(
                     "/api/gobierno/claves",
-                    headers={"X-OR27-Token": tok},
+                    headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": tok},
                     json={
                         "nombre": "Microservicio Riesgos",
                         "tenant_id": "riesgos-corp",
@@ -336,9 +336,9 @@ class VerificarGobiernoClaves(unittest.TestCase):
                 self.assertNotIn("SecretoFalsoQueNoDebeQuedarEnLogs12345", volcado)
 
                 client = TestClient(server.app, base_url="http://127.0.0.1:8765")
-                self.assertEqual(client.get("/api/gobierno/auditoria?outcome=deny").status_code, 403)
-                tok_aud = client.get("/api/sesion").json()["csrf_token"]
-                r_aud = client.get("/api/gobierno/auditoria?outcome=deny", headers={"X-OR27-Token": tok_aud})
+                self.assertIn(client.get("/api/gobierno/auditoria?outcome=deny").status_code, (401, 403))
+                tok_aud = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
+                r_aud = client.get("/api/gobierno/auditoria?outcome=deny", headers={"Sec-Fetch-Site": "same-origin", "X-OR27-Token": tok_aud})
                 self.assertEqual(r_aud.status_code, 200)
                 self.assertEqual(r_aud.json()["virtual_keys_audit"]["total_eventos"], 2)
 

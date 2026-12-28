@@ -103,12 +103,23 @@ def _aislar_namespace_red_proceso_actual(*, exigir: bool = False) -> bool:
 
 
 def _reducir_privilegios(*, aislar_red_kernel: bool = False):
-    if os.name == "nt" or os.geteuid() != 0:
-        return None
+    """Prepara el proceso hijo. Con `aislar_red_kernel`, falla cerrado (I16-2.3): si el kernel no concede un
+    namespace de red vacío, el código no llega a ejecutarse. Medido el 28-dic-2026 en Cloud Run gen2: `unshare`
+    está permitido como root y deja el proceso sin salida de red."""
+    if os.name == "nt":
+        return None  # el runner solo se despliega en Linux; en Windows únicamente corren pruebas locales
+    if os.geteuid() != 0:
+        if not aislar_red_kernel:
+            return None
+
+        def _sin_privilegio():
+            raise PermissionError("Sin privilegio para crear el namespace de red: no se ejecuta código sin aislamiento.")
+
+        return _sin_privilegio
 
     def _preexec():
         if aislar_red_kernel:
-            _aislar_namespace_red_proceso_actual(exigir=False)
+            _aislar_namespace_red_proceso_actual(exigir=True)
         os.setgroups([])
         os.setgid(GID_NOBODY)
         os.setuid(UID_NOBODY)
@@ -339,16 +350,24 @@ def _iniciar_web(workspace: Path, env_base: dict, dir_meta: Path):
 
 
 def _ejecutar_streaming(cmd: list[str], cwd: Path, env: dict, plazo: int, *, aislar_red_kernel: bool = False) -> tuple[int, str, bool]:
-    proc = subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-        preexec_fn=_reducir_privilegios(aislar_red_kernel=aislar_red_kernel),
-    )
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            preexec_fn=_reducir_privilegios(aislar_red_kernel=aislar_red_kernel),
+        )
+    except subprocess.SubprocessError as exc:
+        if aislar_red_kernel:
+            raise contratos.ErrorEjecucion(
+                "infraestructura",
+                "INFRA_SIN_AISLAMIENTO: el runner no pudo aislar la red del proceso y no ejecutó el código.",
+            ) from exc
+        raise
     acumulado = bytearray()
 
     def _lector():
@@ -519,6 +538,12 @@ def main() -> int:
         "motor": f"GCP Cloud Run · {spec.get('runtime', 'polyglot')}",
         "comando_id": spec.get("comando_id"),
         "puerto": puerto_web,
+        # Qué impidió la salida de red: el kernel (frontera) o solo la guarda dentro del proceso (defensa en profundidad)
+        "aislamiento_red": (
+            "red_permitida" if not red_deshabilitada
+            else "guarda_proceso" if (arranque_web or os.name == "nt")
+            else "kernel"
+        ),
         "salida": salida_txt if ok else "",
         "error": "" if ok else (detalle_err or f"Falló con código {rc}."),
         **conteos,

@@ -279,7 +279,7 @@ class VerificarBlenderEstudioOR27(unittest.TestCase):
 
         # 4) Endpoints REST /api/blender/* bajo CSRF
         with TestClient(server.app) as client:
-            tok = client.get("/api/sesion").json()["csrf_token"]
+            tok = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
             hdrs = {"Sec-Fetch-Site": "same-origin", server.CSRF_HEADER: tok}
             r_est = client.get("/api/blender/estado")
             self.assertEqual(r_est.status_code, 200)

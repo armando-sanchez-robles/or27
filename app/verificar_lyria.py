@@ -387,8 +387,8 @@ class VerificarLyria4OR27(unittest.TestCase):
             return orig_gen(*args, **kwargs)
 
         with TestClient(server.app) as client, patch.object(lyria_integracion, "generar_musica_lyria", side_effect=_gen_mock):
-            tok = client.get("/api/sesion").json()["csrf_token"]
-            hdrs = {"X-OR27-Token": tok}
+            tok = client.get("/api/sesion", headers={"Sec-Fetch-Site": "same-origin"}).json()["csrf_token"]
+            hdrs = {"Sec-Fetch-Site": "same-origin", "X-OR27-Token": tok}
 
             r_est = client.get("/api/lyria/estado")
             self.assertEqual(r_est.status_code, 200)
