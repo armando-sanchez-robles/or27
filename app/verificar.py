@@ -53,7 +53,8 @@ class Pruebas(unittest.TestCase):
         with patch.object(cli, "invocar", side_effect=fake):
             res = self.client.post(endpoint, json={"mensaje": mensaje})
             self.assertEqual(res.status_code, 200, res.text)
-            for _ in range(200):
+            limite = time.monotonic() + 25.0
+            while time.monotonic() < limite:
                 t = self.client.get("/api/tareas/" + res.json()["id"]).json()
                 if t["status"] not in ("pendiente", "ejecutando"):
                     return t
