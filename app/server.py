@@ -510,6 +510,7 @@ class Solicitud(BaseModel):
     presupuesto_max_usd: float | None = Field(default=None, gt=0, le=500)
     perfil_mcp: Literal["P0", "P1", "P2", "P3"] = "P0"
     auditoria_profunda: bool = False
+    usar_consenso: bool = False
 
 
 class ResolucionGate(BaseModel):
@@ -750,14 +751,24 @@ def _vincular_clave_virtual_a_tarea(
     presupuesto_max_usd: float | None = None,
     perfil_mcp: str = "P0",
     auditoria_profunda: bool = False,
+    usar_consenso: bool = False,
 ) -> None:
-    if not vk and not modo_finops and presupuesto_max_usd is None and perfil_mcp == "P0" and not auditoria_profunda:
+    if (
+        not vk
+        and not modo_finops
+        and presupuesto_max_usd is None
+        and perfil_mcp == "P0"
+        and not auditoria_profunda
+        and not usar_consenso
+    ):
         return
     t_creada = db.obtener(tid)
     if perfil_mcp and perfil_mcp in perfiles_mcp.PERFILES_MCP_VALIDOS:
         t_creada["flujo"]["perfil_mcp"] = perfil_mcp
     if auditoria_profunda:
         t_creada["flujo"]["auditoria_profunda"] = True
+    if usar_consenso:
+        t_creada["flujo"]["consenso_frontera"] = True
     if vk:
         t_creada["flujo"]["tenant_id"] = vk["tenant_id"]
         t_creada["flujo"]["virtual_key_id"] = vk["id"]
@@ -866,6 +877,7 @@ def crear(request: Request, body: Solicitud):
         presupuesto_max_usd=body.presupuesto_max_usd,
         perfil_mcp=body.perfil_mcp,
         auditoria_profunda=body.auditoria_profunda,
+        usar_consenso=body.usar_consenso,
     )
     return encolar(tid)
 
@@ -914,6 +926,7 @@ def crear_universal(
     modo_finops: str = Form(""),
     perfil_mcp: str = Form("P0"),
     auditoria_profunda: str = Form("0"),
+    usar_consenso: str = Form("0"),
     rutas_relativas: str = Form("[]"),
     archivos: list[UploadFile] = File(default=[]),
 ):
@@ -1044,6 +1057,7 @@ def crear_universal(
         modo_finops=modo_finops,
         perfil_mcp=perfil_mcp,
         auditoria_profunda=auditoria_profunda.strip() in ("1", "true", "True"),
+        usar_consenso=usar_consenso.strip() in ("1", "true", "True"),
     )
     return encolar(tid)
 
@@ -1179,6 +1193,10 @@ def continuar(request: Request, tid: str, body: Solicitud):
         if body.modo_finops:
             t["flujo"]["modo_finops"] = body.modo_finops
         db.nuevo_turno(t, mensaje)
+        if body.usar_consenso:
+            t_nt = db.obtener(tid)
+            t_nt["flujo"]["consenso_frontera"] = True
+            db.actualizar(t_nt)
         return encolar(tid)
 
 
@@ -1411,10 +1429,21 @@ def cancelar(tid: str):
 
 @router_tareas.post("/api/tareas/{tid}/reanudar")
 def reanudar(tid: str):
+    t_pre = tarea(tid)
+    if t_pre["status"] == "error" and cola.tiene_trabajo_en_vuelo(tid):
+        # El handler ya persistió status='error'; dar margen breve para que DespachadorDurable cierre el registro en jobs
+        fin_espera = time.monotonic() + 0.5
+        while time.monotonic() < fin_espera and cola.tiene_trabajo_en_vuelo(tid):
+            time.sleep(0.01)
     with lock:
         t = tarea(tid)
         if not reanudable(t):
             raise HTTPException(409, "Esta tarea no tiene una ejecución pendiente que reanudar.")
+        if cola.tiene_trabajo_en_vuelo(tid):
+            raise HTTPException(
+                409,
+                "El worker anterior aún está liberando su ejecución tras cancelar; espera a que finalice antes de reanudar.",
+            )
         db.actualizar(t, status="pendiente", stage="Reanudación en espera", error="")
         return encolar(tid)
 

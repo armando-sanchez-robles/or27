@@ -78,13 +78,31 @@ def _mig_sqlite_0006_empresas_corridas_modo_degradado(conn) -> None:
         conn.execute("ALTER TABLE empresas_corridas ADD COLUMN modo_degradado INTEGER NOT NULL DEFAULT 0")
 
 
+def _mig_sqlite_0007_corridas_empresa_real(conn) -> None:
+    if not _tabla_existe_sqlite(conn, "corridas_empresa"):
+        return
+    cols = _columnas_sqlite(conn, "corridas_empresa")
+    if "modo_degradado" not in cols:
+        conn.execute("ALTER TABLE corridas_empresa ADD COLUMN modo_degradado INTEGER NOT NULL DEFAULT 0")
+
+
+def _mig_sqlite_0008_event_log_orden_tarea(conn) -> None:
+    if not _tabla_existe_sqlite(conn, "event_log"):
+        return
+    cols = _columnas_sqlite(conn, "event_log")
+    if "orden_tarea" not in cols:
+        conn.execute("ALTER TABLE event_log ADD COLUMN orden_tarea INTEGER NOT NULL DEFAULT 0")
+
+
 MIGRACIONES_SQLITE: tuple[tuple[str, str, Callable[[Any], None]], ...] = (
     ("0001_tasks_veredicto_flujo_generation", "Columnas veredicto, flujo y generation en tasks", _mig_sqlite_0001_tasks_columnas),
     ("0002_events_columnas_extendidas", "Columnas extendidas de auditoría en events", _mig_sqlite_0002_events_columnas),
     ("0003_captures_manifest", "Columna manifest JSON en captures", _mig_sqlite_0003_captures_manifest),
     ("0004_event_log_merkle_hmac", "Columnas prev_hash y entry_hash HMAC-SHA256 en event_log", _mig_sqlite_0004_event_log_merkle),
     ("0005_virtual_keys_rol_tenant_admin", "Columna rol (tenant/admin) en virtual_api_keys", _mig_sqlite_0005_virtual_keys_rol),
-    ("0006_empresas_corridas_modo_degradado", "Columna modo_degradado en empresas_corridas", _mig_sqlite_0006_empresas_corridas_modo_degradado),
+    ("0006_empresas_corridas_modo_degradado", "Migración histórica deprecada (alias legado)", _mig_sqlite_0006_empresas_corridas_modo_degradado),
+    ("0007_corridas_empresa_modo_degradado", "Columna modo_degradado en tabla real corridas_empresa", _mig_sqlite_0007_corridas_empresa_real),
+    ("0008_event_log_orden_tarea", "Columna orden_tarea monotónica en event_log", _mig_sqlite_0008_event_log_orden_tarea),
 )
 
 
@@ -99,7 +117,7 @@ def asegurar_tabla_migraciones_sqlite(conn) -> None:
 
 
 def aplicar_migraciones_sqlite(conn) -> dict[str, Any]:
-    """Ejecuta migraciones de columnas pendientes e idempotentes en SQLite y registra cada versión en `schema_migrations`."""
+    """Ejecuta únicamente las migraciones no registradas en `schema_migrations`, de forma transaccional y segura ante concurrencia (B9)."""
     asegurar_tabla_migraciones_sqlite(conn)
     aplicadas_previas = {
         str(r["version"] if isinstance(r, dict) or hasattr(r, "keys") else r[0])
@@ -108,14 +126,25 @@ def aplicar_migraciones_sqlite(conn) -> dict[str, Any]:
     nuevas: list[str] = []
     now = time.time()
     for version, descripcion, fn_mig in MIGRACIONES_SQLITE:
-        # Ejecutar siempre la verificación idempotente de columna por si una tabla opcional se creó después
-        fn_mig(conn)
-        if version not in aplicadas_previas:
-            conn.execute(
-                "INSERT INTO schema_migrations (version, descripcion, applied_at) VALUES (?, ?, ?)",
-                (version, descripcion, now),
-            )
-            nuevas.append(version)
+        if version in aplicadas_previas:
+            continue
+        sp = "sp_mig_" + "".join(c if c.isalnum() else "_" for c in version)
+        conn.execute(f"SAVEPOINT {sp}")
+        try:
+            ya = conn.execute("SELECT 1 FROM schema_migrations WHERE version = ?", (version,)).fetchone()
+            if ya is None:
+                fn_mig(conn)
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO schema_migrations (version, descripcion, applied_at) VALUES (?, ?, ?)",
+                    (version, descripcion, now),
+                )
+                if cur.rowcount == 1:
+                    nuevas.append(version)
+            conn.execute(f"RELEASE SAVEPOINT {sp}")
+        except Exception:
+            conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
+            conn.execute(f"RELEASE SAVEPOINT {sp}")
+            raise
     return {
         "total_definidas": len(MIGRACIONES_SQLITE),
         "aplicadas_nuevas": nuevas,
@@ -144,10 +173,11 @@ COLUMNAS_REQUERIDAS_PG: tuple[tuple[str, str, str, str], ...] = (
     ("0001_tasks_veredicto", "orquestador.tasks", "veredicto", "ALTER TABLE orquestador.tasks ADD COLUMN IF NOT EXISTS veredicto TEXT NOT NULL DEFAULT ''"),
     ("0001_tasks_flujo", "orquestador.tasks", "flujo", "ALTER TABLE orquestador.tasks ADD COLUMN IF NOT EXISTS flujo TEXT NOT NULL DEFAULT '{}'"),
     ("0001_tasks_generation", "orquestador.tasks", "generation", "ALTER TABLE orquestador.tasks ADD COLUMN IF NOT EXISTS generation INTEGER NOT NULL DEFAULT 0"),
-    ("0003_captures_manifest", "orquestador.captures", "manifest", "ALTER TABLE orquestador.captures ADD COLUMN IF NOT EXISTS manifest TEXT NOT NULL DEFAULT '{}'"),
+    ("0003_captures_manifest", "orquestador.captures", "manifest", "ALTER TABLE orquestador.captures ADD COLUMN IF NOT EXISTS manifest JSONB NOT NULL DEFAULT '{}'::jsonb"),
     ("0004_event_log_prev_hash", "orquestador.event_log", "prev_hash", "ALTER TABLE orquestador.event_log ADD COLUMN IF NOT EXISTS prev_hash TEXT NOT NULL DEFAULT ''"),
     ("0004_event_log_entry_hash", "orquestador.event_log", "entry_hash", "ALTER TABLE orquestador.event_log ADD COLUMN IF NOT EXISTS entry_hash TEXT NOT NULL DEFAULT ''"),
     ("0005_virtual_keys_rol", "orquestador.virtual_api_keys", "rol", "ALTER TABLE orquestador.virtual_api_keys ADD COLUMN IF NOT EXISTS rol TEXT NOT NULL DEFAULT 'tenant'"),
+    ("0008_event_log_orden_tarea", "orquestador.event_log", "orden_tarea", "ALTER TABLE orquestador.event_log ADD COLUMN IF NOT EXISTS orden_tarea INTEGER NOT NULL DEFAULT 0"),
 )
 
 MIGRACIONES_POSTGRES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
@@ -175,7 +205,7 @@ MIGRACIONES_POSTGRES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "0003_captures_manifest",
         "Columna manifest en orquestador.captures",
-        ("ALTER TABLE IF EXISTS orquestador.captures ADD COLUMN IF NOT EXISTS manifest TEXT NOT NULL DEFAULT '{}'",),
+        ("ALTER TABLE IF EXISTS orquestador.captures ADD COLUMN IF NOT EXISTS manifest JSONB NOT NULL DEFAULT '{}'::jsonb",),
     ),
     (
         "0004_event_log_merkle_hmac",
@@ -192,8 +222,18 @@ MIGRACIONES_POSTGRES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ),
     (
         "0006_empresas_corridas_modo_degradado",
-        "Columna modo_degradado en orquestador.empresas_corridas",
+        "Migración histórica deprecada (alias legado)",
         ("ALTER TABLE IF EXISTS orquestador.empresas_corridas ADD COLUMN IF NOT EXISTS modo_degradado BOOLEAN NOT NULL DEFAULT FALSE",),
+    ),
+    (
+        "0007_corridas_empresa_modo_degradado",
+        "Columna modo_degradado en tabla real orquestador.corridas_empresa",
+        ("ALTER TABLE IF EXISTS orquestador.corridas_empresa ADD COLUMN IF NOT EXISTS modo_degradado BOOLEAN NOT NULL DEFAULT FALSE",),
+    ),
+    (
+        "0008_event_log_orden_tarea",
+        "Columna orden_tarea monotónica en orquestador.event_log",
+        ("ALTER TABLE IF EXISTS orquestador.event_log ADD COLUMN IF NOT EXISTS orden_tarea INTEGER NOT NULL DEFAULT 0",),
     ),
 )
 
@@ -218,7 +258,8 @@ def columnas_faltantes_pg(*, conn) -> list[str]:
 
 
 def aplicar_migraciones_postgres(conn) -> dict[str, Any]:
-    """Aplica migraciones DDL idempotentes sobre PostgreSQL y registra las versiones en `orquestador.schema_migrations`."""
+    """Aplica únicamente las migraciones pendientes en PostgreSQL bajo `pg_advisory_xact_lock` y las registra en `schema_migrations` (B9)."""
+    conn.execute("SELECT pg_advisory_xact_lock(270015)")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS orquestador.schema_migrations (
             version TEXT PRIMARY KEY,
@@ -233,15 +274,17 @@ def aplicar_migraciones_postgres(conn) -> dict[str, Any]:
     aplicadas: list[str] = []
     now = time.time()
     for version, descripcion, sentencias in MIGRACIONES_POSTGRES:
+        if version in existentes:
+            continue
         for sql in sentencias:
             conn.execute(sql)
-        if version not in existentes:
-            conn.execute(
-                """INSERT INTO orquestador.schema_migrations (version, descripcion, applied_at)
-                   VALUES (%s, %s, %s)
-                   ON CONFLICT (version) DO NOTHING""",
-                (version, descripcion, now),
-            )
+        cur = conn.execute(
+            """INSERT INTO orquestador.schema_migrations (version, descripcion, applied_at)
+               VALUES (%s, %s, %s)
+               ON CONFLICT (version) DO NOTHING""",
+            (version, descripcion, now),
+        )
+        if getattr(cur, "rowcount", 1) == 1:
             aplicadas.append(version)
     return {
         "total_definidas": len(MIGRACIONES_POSTGRES),

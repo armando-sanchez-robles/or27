@@ -419,15 +419,25 @@ def generar_multimedia(t, selector, root):
     modo_deg = bool(res_mm.get("modo_degradado")) or any(
         bool(a.get("modo_degradado") or a.get("sintetico")) for a in res_mm["artefactos"]
     )
+    ffprobe_verificado = all(bool(a.get("ffprobe_ejecutado")) for a in res_mm["artefactos"]) and bool(res_mm["artefactos"])
     if modo_deg:
         flow["modo_degradado"] = True
+    # B5: Registrar familia minimax explícitamente en entregas para que dictaminar() excluya a todo modelo de familia minimax como juez
+    flow.setdefault("familias_autoras_extra", [])
+    if "minimax" not in flow["familias_autoras_extra"]:
+        flow["familias_autoras_extra"].append("minimax")
     t["plan"][2]["estado"] = "ejecutando"
     try:
         dictaminar(
             t,
             selector,
             leer_version(t, incluir_binarios=True),
-            contexto={"g2_media_artefactos": res_mm["artefactos"], "resumen_g2": resumen_g2, "modo_degradado": modo_deg},
+            contexto={
+                "g2_media_artefactos": res_mm["artefactos"],
+                "resumen_g2": resumen_g2,
+                "modo_degradado": modo_deg,
+                "ffprobe_verificado": ffprobe_verificado,
+            },
         )
         revisor_mm = dictamenes_actuales(t)[-1]["revisor"]
     except Fallo as exc:
@@ -441,13 +451,18 @@ def generar_multimedia(t, selector, root):
             },
             revisor_mm,
         )
-    if modo_deg and t["veredicto"] == "APROBADO":
+    if (modo_deg or not ffprobe_verificado) and t["veredicto"] == "APROBADO":
+        motivo_inc = (
+            f"Producción multimedia en modo_degradado ({resumen_g2}); política Zero-Trust prohíbe APROBADO sobre síntesis degradada."
+            if modo_deg
+            else f"El revisor evaluó storyboard/metadatos sin inspección ffprobe de streams reales ({resumen_g2}); se degrada a INCIERTO (B5)."
+        )
         guardar_juicio(
             t,
             {
                 "veredicto": "INCIERTO",
-                "evidencia": f"Producción multimedia en modo_degradado ({resumen_g2}); política Zero-Trust prohíbe APROBADO sobre síntesis degradada.",
-                "cambios": "Ejecuta con motores multimodales en vivo para obtener veredicto APROBADO.",
+                "evidencia": motivo_inc,
+                "cambios": "Verifica streams multimedia reales con ffprobe/visor multimodal en vivo para obtener APROBADO.",
             },
             revisor_mm,
         )

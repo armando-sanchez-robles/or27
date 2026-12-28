@@ -96,13 +96,9 @@ def asegurar_tabla_sqlite(*, forzar: bool = False) -> None:
                     created REAL NOT NULL
                 )"""
             )
-            cols = {r["name"] for r in conn.execute("PRAGMA table_info(event_log)").fetchall()}
-            if "prev_hash" not in cols:
-                conn.execute("ALTER TABLE event_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''")
-            if "entry_hash" not in cols:
-                conn.execute("ALTER TABLE event_log ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''")
-            if "orden_tarea" not in cols:
-                conn.execute("ALTER TABLE event_log ADD COLUMN orden_tarea INTEGER NOT NULL DEFAULT 0")
+            from .almacen import migraciones
+
+            migraciones.aplicar_migraciones_sqlite(conn)
             conn.execute("CREATE INDEX IF NOT EXISTS event_log_task_seq ON event_log(task_id, seq)")
 
             # I15-1.1: Resellar de una sola vez filas históricas sin HMAC antes de activar los triggers append-only

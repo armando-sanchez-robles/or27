@@ -147,11 +147,13 @@ def revisar_plan(plan, req, *, exigir_suite_python: bool = False, rutas_existent
     exigir(len(rutas) <= 64, "Se excedió el máximo de archivos.")
     faltantes = pruebas_requeridas(req) - rutas
     exigir(not faltantes, "El plan omite archivos de pruebas exigidos: " + ", ".join(sorted(faltantes)))
-    if exigir_suite_python and any(r.endswith(".py") for r in rutas):
+    if exigir_suite_python and any(
+        r.endswith(".py") for r in rutas
+    ):
         pide_sin_pruebas = bool(
             re.search(
                 r"\b(?:sin\s+(?:pruebas|tests)|no\s+(?:incluyas|agregues|añadas|crees)\s+(?:pruebas|tests)|"
-                r"un\s+solo\s+archivo\s+[\w./-]+\.py|[uú]nicamente\s+(?:el\s+archivo\s+)?[\w./-]+\.py)\b",
+                r"lim[ií]tate\s+a\s+este\s+cambio|un\s+solo\s+archivo\s+[\w./-]+\.py|[uú]nicamente\s+(?:el\s+archivo\s+)?[\w./-]+\.py)\b",
                 req,
                 re.I,
             )
@@ -164,6 +166,21 @@ def revisar_plan(plan, req, *, exigir_suite_python: bool = False, rutas_existent
         exigir(
             tiene_suite_py or pide_sin_pruebas,
             "Las entregas ejecutables de código Python requieren incluir en el plan al menos un archivo de pruebas unitarias (test_*.py o pruebas_*.py).",
+        )
+    if exigir_suite_python and any(
+        r.endswith((".ts", ".mts", ".mjs", ".cjs")) for r in rutas
+    ) and not any(r.endswith((".html", ".htm")) for r in rutas):
+        pide_sin_pruebas_js = bool(
+            re.search(r"\b(?:sin\s+(?:pruebas|tests)|no\s+(?:incluyas|agregues|añadas|crees)\s+(?:pruebas|tests))\b", req, re.I)
+        )
+        todas_rutas_js = rutas | {str(r).casefold() for r in (rutas_existentes or ())}
+        tiene_suite_js = any(
+            re.search(r"(?:^|/)(?:test[_.-].*\.(?:js|mjs|cjs|ts|mts)|.*\.test\.(?:js|mjs|cjs|ts|mts|tsx|jsx))$", r)
+            for r in todas_rutas_js
+        )
+        exigir(
+            tiene_suite_js or pide_sin_pruebas_js,
+            "Las entregas ejecutables de código Node.js/TypeScript requieren incluir al menos un archivo de pruebas (*.test.mjs / *.test.ts).",
         )
     if solo_txt(req):
         exigir(len(rutas) == 1 and next(iter(rutas)).endswith(".txt"), "Se solicitó un único archivo TXT.")

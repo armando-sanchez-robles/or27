@@ -30,10 +30,11 @@ def iniciar_orquestador(terminales: dict):
                  AND NOT EXISTS (
                      SELECT 1 FROM orquestador.jobs j
                      WHERE j.task_id = t.id
-                       AND j.status = 'leased'
-                       AND j.lease_until IS NOT NULL
-                       AND j.lease_until > %s
                        AND NOT j.cancel_requested
+                       AND (
+                           j.status = 'queued'
+                           OR (j.status = 'leased' AND j.lease_until IS NOT NULL AND j.lease_until > %s)
+                       )
                  )""",
             (ahora_lease,),
         ).fetchall()
@@ -45,6 +46,16 @@ def iniciar_orquestador(terminales: dict):
                WHERE m.id IS NULL"""
         ).fetchall()
     return [r["id"] for r in interrupted], [dict(r) for r in faltantes], [r["id"] for r in viejas]
+
+
+def actualizar_etapa_en_ejecucion(tid: str, stage: str, ahora: float, exc_conflicto) -> None:
+    with postgres.conexion_pg() as conn:
+        cur = conn.execute(
+            "UPDATE orquestador.tasks SET stage = %s, updated = %s WHERE id = %s AND status IN ('pendiente', 'ejecutando')",
+            (stage, ahora, tid),
+        )
+        if cur.rowcount != 1:
+            raise exc_conflicto(tid)
 
 
 def listar_tareas(limit: int | None = None, offset: int = 0, status: str | None = None) -> list[dict]:

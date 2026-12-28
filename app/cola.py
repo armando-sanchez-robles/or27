@@ -21,12 +21,19 @@ _CTX_JOB = threading.local()
 
 
 @contextmanager
-def contexto_job_activo(job_id: str, *, attempt: int = 1, max_attempts: int = 3):
+def contexto_job_activo(
+    job_id: str,
+    *,
+    attempt: int = 1,
+    max_attempts: int = 3,
+    lease_perdido_event: threading.Event | None = None,
+):
     previo = getattr(_CTX_JOB, "actual", None)
     _CTX_JOB.actual = {
         "job_id": (job_id or "").strip(),
         "attempt": int(attempt or 1),
         "max_attempts": int(max_attempts or 3),
+        "lease_perdido": lease_perdido_event,
     }
     try:
         yield _CTX_JOB.actual
@@ -37,6 +44,12 @@ def contexto_job_activo(job_id: str, *, attempt: int = 1, max_attempts: int = 3)
 def obtener_job_activo() -> str:
     ctx = getattr(_CTX_JOB, "actual", None) or {}
     return str(ctx.get("job_id") or "")
+
+
+def lease_perdido_job_activo() -> bool:
+    ctx = getattr(_CTX_JOB, "actual", None) or {}
+    ev = ctx.get("lease_perdido")
+    return bool(ev is not None and ev.is_set())
 
 
 def intentos_restantes_job_activo() -> int:
@@ -274,8 +287,67 @@ def solicitar_cancelacion(task_id: str) -> int:
     return afectados
 
 
+def tiene_trabajo_en_vuelo(task_id: str) -> bool:
+    """Indica si existe un worker activo con lease vigente sobre `task_id` (incluso con `cancel_requested=1`) (B1)."""
+    ahora = time.time()
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            fila = conn.execute(
+                """SELECT 1 AS ok FROM orquestador.jobs
+                   WHERE task_id = %s AND status = 'leased' AND lease_until IS NOT NULL AND lease_until > %s
+                   LIMIT 1""",
+                (task_id, ahora),
+            ).fetchone()
+            return fila is not None
+    asegurar_tabla_sqlite()
+    with db.conexion() as conn:
+        fila = conn.execute(
+            """SELECT 1 AS ok FROM jobs
+               WHERE task_id = ? AND status = 'leased' AND lease_until IS NOT NULL AND lease_until > ?
+               LIMIT 1""",
+            (task_id, ahora),
+        ).fetchone()
+    return fila is not None
+
+
+def tiene_trabajo_posterior_activo(task_id: str, job_id_actual: str) -> bool:
+    """Comprueba si otro job posterior ya fue encolado o reclamado para `task_id`, impidiendo que un worker viejo pise el estado (B1)."""
+    jid = (job_id_actual or "").strip()
+    if not jid:
+        return False
+    ahora = time.time()
+    if es_postgres():
+        from .almacen import postgres
+
+        with postgres.conexion_pg() as conn:
+            fila = conn.execute(
+                """SELECT 1 AS ok FROM orquestador.jobs
+                   WHERE task_id = %s AND id <> %s
+                     AND ((status = 'queued' AND NOT cancel_requested)
+                          OR (status = 'leased' AND lease_until > %s AND NOT cancel_requested))
+                   LIMIT 1""",
+                (task_id, jid, ahora),
+            ).fetchone()
+            return fila is not None
+    asegurar_tabla_sqlite()
+    with db.conexion() as conn:
+        fila = conn.execute(
+            """SELECT 1 AS ok FROM jobs
+               WHERE task_id = ? AND id <> ?
+                 AND ((status = 'queued' AND cancel_requested = 0)
+                      OR (status = 'leased' AND lease_until > ? AND cancel_requested = 0))
+               LIMIT 1""",
+            (task_id, jid, ahora),
+        ).fetchone()
+    return fila is not None
+
+
 def cancelacion_solicitada(task_id: str, *, job_id: str = "") -> bool:
-    """Verifica cancelación vinculada al `job_id` activo (o al último job creado de la tarea), permitiendo Cancelar -> Reanudar limpio (U-2.4)."""
+    """Verifica cancelación vinculada al `job_id` activo (o pérdida de lease por fencing), permitiendo Cancelar -> Reanudar limpio (U-2.4 · B1/B8)."""
+    if lease_perdido_job_activo():
+        raise db.ConflictoEstado(task_id)
     jid = (job_id or obtener_job_activo() or "").strip()
     if es_postgres():
         from .almacen import postgres
@@ -431,9 +503,10 @@ class DespachadorDurable:
                 self._wake.wait(timeout=self.poll_seconds)
                 continue
             fin_hb = threading.Event()
+            lease_perdido = threading.Event()
             hb = threading.Thread(
                 target=self._bucle_latido,
-                args=(job["id"], worker_id, fin_hb),
+                args=(job["id"], worker_id, fin_hb, lease_perdido),
                 daemon=True,
             )
             hb.start()
@@ -448,6 +521,7 @@ class DespachadorDurable:
                     job["id"],
                     attempt=int(job.get("attempt") or 1),
                     max_attempts=int(job.get("max_attempts") or 3),
+                    lease_perdido_event=lease_perdido,
                 ):
                     if job.get("kind") == "ejecutar_corrida_empresa":
                         from . import empresas_gemelas
@@ -459,17 +533,26 @@ class DespachadorDurable:
                         )
                     else:
                         self.handler(job["task_id"])
-                completar_trabajo(job["id"], worker_id)
-                eventos.BUS.emitir(
-                    job["task_id"],
-                    "RUN_FINISHED",
-                    {"job_id": job["id"], "attempt": job["attempt"]},
-                    turno=job["turno"],
-                )
+                if not lease_perdido.is_set():
+                    completar_trabajo(job["id"], worker_id)
+                    eventos.BUS.emitir(
+                        job["task_id"],
+                        "RUN_FINISHED",
+                        {"job_id": job["id"], "attempt": job["attempt"]},
+                        turno=job["turno"],
+                    )
             except TrabajoCancelado:
-                completar_trabajo(job["id"], worker_id)
+                try:
+                    completar_trabajo(job["id"], worker_id)
+                except Exception:
+                    logging.exception("Error cerrando job cancelado %s", job["id"])
             except Exception as exc:
-                estado_final = fallar_trabajo(job["id"], worker_id, str(exc))
+                # B8: Blindar el manejador de fallo para que una excepción secundaria de almacenamiento jamás mate al worker
+                try:
+                    estado_final = fallar_trabajo(job["id"], worker_id, str(exc))
+                except Exception:
+                    logging.exception("Error secundario registrando fallo en job %s", job["id"])
+                    estado_final = "error_persistencia"
                 if job.get("kind") == "ejecutar_corrida_empresa" and estado_final == "dead_letter":
                     try:
                         from . import empresas_gemelas
@@ -479,20 +562,32 @@ class DespachadorDurable:
                             empresas_gemelas.marcar_corrida_fallida(cid_err, str(exc))
                     except Exception:
                         pass
-                eventos.BUS.emitir(
-                    job["task_id"],
-                    "RUN_ERROR",
-                    {"job_id": job["id"], "attempt": job["attempt"], "job_status": estado_final, "error": str(exc)[:500]},
-                    turno=job["turno"],
-                )
+                try:
+                    eventos.BUS.emitir(
+                        job["task_id"],
+                        "RUN_ERROR",
+                        {"job_id": job["id"], "attempt": job["attempt"], "job_status": estado_final, "error": str(exc)[:500]},
+                        turno=job["turno"],
+                    )
+                except Exception:
+                    logging.exception("Error secundario emitiendo RUN_ERROR en job %s", job["id"])
             finally:
                 fin_hb.set()
                 hb.join(timeout=1.0)
 
-    def _bucle_latido(self, job_id: str, worker_id: str, fin: threading.Event) -> None:
+    def _bucle_latido(
+        self,
+        job_id: str,
+        worker_id: str,
+        fin: threading.Event,
+        lease_perdido: threading.Event | None = None,
+    ) -> None:
         intervalo = max(1.0, self.lease_seconds / 3.0)
         while not fin.wait(timeout=intervalo):
             try:
-                latido(job_id, worker_id, lease_seconds=self.lease_seconds)
+                res = latido(job_id, worker_id, lease_seconds=self.lease_seconds)
+                if not res.get("activo") and lease_perdido is not None:
+                    lease_perdido.set()
+                    break
             except Exception:
                 pass

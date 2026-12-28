@@ -2293,7 +2293,7 @@ async function send(path, body, seguimiento = false) {
   if (submitting) return;
   const activeRoute = routeId;
   submitting = true;
-  const controls = ["resume", "retry", "edit", "send", "message", "preferencia", "modoSelect", "carrilSelect", "finopsModoTask", "perfilMcpSelect", "auditoriaProfundaCheck", "chatSend", "chatMessage", "universalFiles", "projectFiles"];
+  const controls = ["resume", "retry", "edit", "send", "message", "preferencia", "modoSelect", "carrilSelect", "finopsModoTask", "perfilMcpSelect", "auditoriaProfundaCheck", "usarConsensoCheck", "chatSend", "chatMessage", "universalFiles", "projectFiles"];
   for (const id of controls) if ($(id)) $(id).disabled = true;
   $("form").setAttribute("aria-busy", "true");
   $("formError").hidden = true;
@@ -2314,6 +2314,7 @@ async function send(path, body, seguimiento = false) {
       $("finopsModoTask").value = "";
       $("perfilMcpSelect").value = "P0";
       $("auditoriaProfundaCheck").checked = false;
+      if ($("usarConsensoCheck")) $("usarConsensoCheck").checked = false;
       clearAllAttachments();
     }
     if (seguimiento) $("chatMessage").value = "";
@@ -2355,6 +2356,7 @@ $("form").onsubmit = event => {
   const modoFinops = $("finopsModoTask").value;
   const perfilMcp = $("perfilMcpSelect").value || "P0";
   const auditoriaProfunda = Boolean($("auditoriaProfundaCheck").checked);
+  const usarConsenso = Boolean($("usarConsensoCheck") && $("usarConsensoCheck").checked);
   const preferencia = modo === "imagen" ? "" : $("preferencia").value;
 
   if (stagedFiles.length > 0 || carril !== "auto") {
@@ -2365,6 +2367,7 @@ $("form").onsubmit = event => {
     fd.append("carril", carril);
     fd.append("perfil_mcp", perfilMcp);
     fd.append("auditoria_profunda", auditoriaProfunda ? "1" : "0");
+    fd.append("usar_consenso", usarConsenso ? "1" : "0");
     if (modoFinops) fd.append("modo_finops", modoFinops);
     fd.append("rutas_relativas", JSON.stringify(stagedFiles.map(x => x.relPath)));
     for (const item of stagedFiles) {
@@ -2372,7 +2375,7 @@ $("form").onsubmit = event => {
     }
     send("tareas/universal", fd);
   } else {
-    send("tareas", {mensaje, modo, preferencia, carril, modo_finops: modoFinops, perfil_mcp: perfilMcp, auditoria_profunda: auditoriaProfunda, archivos: []});
+    send("tareas", {mensaje, modo, preferencia, carril, modo_finops: modoFinops, perfil_mcp: perfilMcp, auditoria_profunda: auditoriaProfunda, usar_consenso: usarConsenso, archivos: []});
   }
 };
 

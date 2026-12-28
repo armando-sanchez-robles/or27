@@ -12,9 +12,27 @@ def informe_partes(step):
     return step["rutas"] == ["informe.json"]
 
 
+def _clave_modulo_componente(item) -> str:
+    if not isinstance(item, dict):
+        return ""
+    for campo in ("modulo", "archivo", "ruta", "nombre"):
+        val = item.get(campo)
+        if isinstance(val, str) and val.strip():
+            return val.strip().replace("\\", "/").rsplit("/", 1)[-1].casefold()
+    return ""
+
+
 def fusionar_valor(anterior, nuevo, seccion=""):
     if anterior is None:
         return nuevo
+    # #32.2 (A4 T2): Preservar cobertura acumulativa de `componentes` incluso si un turno cambia entre dict y list
+    if seccion == "componentes" and isinstance(anterior, (dict, list)) and isinstance(nuevo, (dict, list)) and type(anterior) is not type(nuevo):
+        if isinstance(anterior, dict) and isinstance(nuevo, list):
+            conv = [{"modulo": str(k), **(v if isinstance(v, dict) else {"descripcion": v})} for k, v in anterior.items()]
+            return fusionar_valor(conv, nuevo, "componentes")
+        if isinstance(anterior, list) and isinstance(nuevo, dict):
+            conv_n = [{"modulo": str(k), **(v if isinstance(v, dict) else {"descripcion": v})} for k, v in nuevo.items()]
+            return fusionar_valor(anterior, conv_n, "componentes")
     if isinstance(anterior, dict) and isinstance(nuevo, dict):
         salida = dict(anterior)
         for clave, valor in nuevo.items():
@@ -111,14 +129,39 @@ def fusionar_valor(anterior, nuevo, seccion=""):
                         if isinstance(item, dict) and isinstance(item.get("id"), (str, int))]
             nuevo = [item for item in nuevo
                      if isinstance(item, dict) and isinstance(item.get("id"), (str, int))]
-        numeros = {item[campo] for item in anterior if isinstance(item, dict)
-                   for campo in ("numero", "orden") if isinstance(item.get(campo), (str, int))}
-        if any(isinstance(item, dict) and any(item.get(campo) in numeros for campo in ("numero", "orden"))
-               for item in nuevo):
-            return nuevo
+        if seccion != "componentes":
+            numeros = {item[campo] for item in anterior if isinstance(item, dict)
+                       for campo in ("numero", "orden") if isinstance(item.get(campo), (str, int))}
+            if any(isinstance(item, dict) and any(item.get(campo) in numeros for campo in ("numero", "orden"))
+                   for item in nuevo):
+                return nuevo
         if all(not isinstance(item, dict) for item in anterior + nuevo):
             return nuevo or anterior
         salida = list(anterior)
+        if seccion == "componentes":
+            # #32.2: En `componentes`, identificar siempre por módulo/archivo primero para no perder módulos previos (ej. persistencia.py en A4 T2)
+            por_modulo = {}
+            for i_c, act_c in enumerate(salida):
+                km = _clave_modulo_componente(act_c)
+                if km:
+                    por_modulo[km] = i_c
+            for item in nuevo:
+                km_n = _clave_modulo_componente(item)
+                if km_n and km_n in por_modulo:
+                    i_dest = por_modulo[km_n]
+                    prev_c = salida[i_dest]
+                    mismo_id = (
+                        isinstance(prev_c, dict)
+                        and isinstance(item, dict)
+                        and isinstance(item.get("id"), (str, int))
+                        and item.get("id") == prev_c.get("id")
+                    )
+                    salida[i_dest] = fusionar_valor(prev_c, item, seccion) if mismo_id else item
+                elif not any(item == actual for actual in salida):
+                    if km_n:
+                        por_modulo[km_n] = len(salida)
+                    salida.append(item)
+            return salida
         identificadores = {item["id"]: i for i, item in enumerate(salida)
                            if isinstance(item, dict) and isinstance(item.get("id"), (str, int))}
         identidades = {"componentes": ("nombre", "ruta", "modulo", "archivo")}

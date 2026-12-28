@@ -572,19 +572,34 @@ def main():
             )
         return res
 
+    error_fatal_worker: BaseException | None = None
     try:
         if args.concurrencia <= 1:
             for rep_num, caso_def in trabajos:
                 _correr_uno(rep_num, caso_def)
         else:
-            with ThreadPoolExecutor(max_workers=args.concurrencia) as pool:
-                futs = [pool.submit(_correr_uno, rep_num, caso_def) for rep_num, caso_def in trabajos]
+            pool = ThreadPoolExecutor(max_workers=args.concurrencia)
+            futs = [pool.submit(_correr_uno, rep_num, caso_def) for rep_num, caso_def in trabajos]
+            try:
                 for fut in as_completed(futs):
                     fut.result()
+            except BaseException as exc_pool:
+                error_fatal_worker = exc_pool
+                for f_pend in futs:
+                    f_pend.cancel()
+                pool.shutdown(wait=False, cancel_futures=True)
+                if isinstance(exc_pool, KeyboardInterrupt):
+                    raise
+            else:
+                pool.shutdown(wait=True)
     except KeyboardInterrupt:
-        print("Interrumpido; se conservan los resultados parciales", file=sys.stderr)
-    informe(salida, resultados)
+        print("Interrumpido; se cancelaron los trabajos pendientes y se conservan los resultados parciales", file=sys.stderr)
+    finally:
+        with lock_inf:
+            informe(salida, resultados)
     print(f"Resultados: {salida}", flush=True)
+    if error_fatal_worker is not None and not isinstance(error_fatal_worker, KeyboardInterrupt):
+        raise error_fatal_worker
     return 0 if len(resultados) == len(trabajos) and all(c["exito_funcional"] and c["continuidad"] for c in resultados) else 1
 
 

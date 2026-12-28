@@ -62,7 +62,7 @@ class OraculosGCP:
                     "comando_id": "python_script",
                     "runtime": "python",
                     "entrypoint": "_run_oraculo.py",
-                    "timeout_s": 120,
+                    "timeout_s": 300,
                 },
             )
         except (seguridad_gcp.ErrorSeguridadGCP, ValueError, OSError, UnicodeError) as exc:

@@ -21,10 +21,25 @@ def requerido(plan):
 
 
 def requerido_node(plan):
-    """Determina si el plan es un proyecto Node.js/TypeScript sin Python que admite verificación ciega node:test."""
-    if requerido(plan):
+    """Determina si el plan entrega módulos Node.js/TypeScript/JavaScript verificables (incluyendo `.js`, `.jsx`, `.tsx`, salvo bundles estáticos HTML puros) (B5)."""
+    rutas_plan = [ruta.casefold() for paso in plan for ruta in paso.get("rutas", ())]
+    if any(r.endswith((".ts", ".tsx", ".mts", ".mjs", ".cjs")) for r in rutas_plan):
+        return not requerido(plan)
+    tiene_js = any(r.endswith((".js", ".jsx")) for r in rutas_plan)
+    es_estatico_html = any(r.endswith((".html", ".htm")) for r in rutas_plan) and not any(
+        r.endswith("package.json") or "server." in r or ".test." in r for r in rutas_plan
+    )
+    if tiene_js and not es_estatico_html and not requerido(plan):
+        return True
+    return False
+
+
+def requerido_node_adicional(plan):
+    """Detecta proyectos mixtos (Python + Node/TS) para ejecutar también pruebas/verificación Node además de Python (B5)."""
+    if not requerido(plan):
         return False
-    return any(ruta.casefold().endswith((".ts", ".mts", ".mjs", ".cjs")) for paso in plan for ruta in paso["rutas"])
+    rutas_plan = [ruta.casefold() for paso in plan for ruta in paso.get("rutas", ())]
+    return any(r.endswith((".ts", ".tsx", ".mts", ".mjs", ".cjs")) or ".test.js" in r for r in rutas_plan)
 
 
 _RX_EXPORT_NODE = re.compile(
@@ -80,8 +95,30 @@ def nombres_pruebas(codigo):
             if isinstance(nodo, (ast.FunctionDef, ast.AsyncFunctionDef)) and nodo.name.startswith("test_")}
 
 
-def contar_aserciones_ast(codigo: str) -> int:
-    """Cuenta aserciones estructurales (`assert ...`, `self.assert*`, `pytest.raises`) para impedir reparación degenerada (U-2.1)."""
+def _es_asercion_trivial_ast(nodo: ast.AST) -> bool:
+    if isinstance(nodo, ast.Assert):
+        t = nodo.test
+        if isinstance(t, ast.Constant) and bool(t.value) is True:
+            return True
+        if isinstance(t, ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], ast.Eq):
+            if isinstance(t.left, ast.Constant) and isinstance(t.comparators[0], ast.Constant) and t.left.value == t.comparators[0].value:
+                return True
+    elif isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Attribute):
+        if nodo.func.attr == "assertTrue" and nodo.args and isinstance(nodo.args[0], ast.Constant) and bool(nodo.args[0].value) is True:
+            return True
+        if (
+            nodo.func.attr == "assertEqual"
+            and len(nodo.args) >= 2
+            and isinstance(nodo.args[0], ast.Constant)
+            and isinstance(nodo.args[1], ast.Constant)
+            and nodo.args[0].value == nodo.args[1].value
+        ):
+            return True
+    return False
+
+
+def contar_aserciones_ast(codigo: str, *, excluir_triviales: bool = False) -> int:
+    """Cuenta aserciones estructurales (`assert ...`, `self.assert*`, `pytest.raises`) para impedir suites vacías o degeneradas (U-2.1 · B5)."""
     try:
         arbol = ast.parse(codigo)
     except SyntaxError:
@@ -89,24 +126,27 @@ def contar_aserciones_ast(codigo: str) -> int:
     total = 0
     for nodo in ast.walk(arbol):
         if isinstance(nodo, ast.Assert):
-            total += 1
+            if not (excluir_triviales and _es_asercion_trivial_ast(nodo)):
+                total += 1
         elif isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Attribute):
             if nodo.func.attr.startswith("assert") or nodo.func.attr == "raises":
-                total += 1
+                if not (excluir_triviales and _es_asercion_trivial_ast(nodo)):
+                    total += 1
     return total
 
 
-def validar_suite(obj, obligatorias=(), web=False, *, min_aserciones: int = 0):
+def validar_suite(obj, obligatorias=(), web=False, *, min_aserciones: int = 1, exigir_no_triviales: bool = True):
     archivos = revisar_archivos(obj, [NOMBRE])
     contenido = archivos[0]["contenido"]
     encontradas = nombres_pruebas(contenido)
     exigir(encontradas, "La suite independiente no contiene pruebas unittest.")
     exigir(set(obligatorias) <= encontradas,
            "La suite independiente eliminó comprobaciones contractuales anteriores.")
+    conteo_real = contar_aserciones_ast(contenido, excluir_triviales=exigir_no_triviales)
     if min_aserciones > 0:
         exigir(
-            contar_aserciones_ast(contenido) >= min_aserciones,
-            "La reparación de la suite independiente redujo el número de aserciones AST.",
+            conteo_real >= min_aserciones,
+            "La suite independiente carece de aserciones reales no triviales o redujo las aserciones AST.",
         )
     if web:
         exigir("OR27_BASE_URL" in contenido,
@@ -204,6 +244,7 @@ def generar(t, selector):
         anteriores = flow.setdefault("suites_anteriores", [])
         if all(item["archivo"] != meta["archivo"] for item in anteriores):
             anteriores.append(meta)
+    rutas_planeadas = sorted({r for paso in (t.get("plan") or ()) for r in paso.get("rutas", ())})
     if es_node:
         prompt_n = motor.instruccion(
             "Diseña únicamente pruebas ciegas de aceptación en JavaScript ESM para el turno actual usando "
@@ -211,6 +252,7 @@ def generar(t, selector):
             f"Entrega exactamente `{NOMBRE_NODE}`. No uses `child_process`, `http.request` ni `fetch`.",
             solicitud=motor.solicitud(t),
             requisitos=[{"id": f"R{i}", "texto": c} for i, c in enumerate(flow["criterios"], 1)],
+            rutas_planeadas=rutas_planeadas,
             interfaces=interfaces_publicas_node(motor.archivos_trabajo(t)),
         )
         try:
@@ -249,6 +291,7 @@ No incluyas la implementación ni datos concretos de oráculos ocultos. Devuelve
             + contrato if contrato else ""),
         solicitud=motor.solicitud(t),
         requisitos=[{"id": f"R{i}", "texto": c} for i, c in enumerate(flow["criterios"], 1)],
+        rutas_planeadas=rutas_planeadas,
         interfaces=interfaces_publicas(motor.archivos_trabajo(t)), suite_anterior=sorted(nombres_anteriores),
         contrato_arranque=contrato))
     try:
@@ -279,7 +322,7 @@ def reparar(t, selector, resultado, juicio, *, revisor: str = ""):
             meta = candidato
             break
     anterior = contenido_meta(t, meta)
-    min_asserts = contar_aserciones_ast(anterior)
+    min_asserts = max(1, contar_aserciones_ast(anterior, excluir_triviales=True))
     prompt = motor.instruccion("""Corrige únicamente las expectativas inválidas de esta suite unittest y devuélvela completa.
 El revisor del producto propuso APROBADO pese a sus fallos. Usa el contrato original para decidir qué expectativas sobran.
 Conserva exactamente los nombres de todas las pruebas y toda comprobación contractual válida; no elimines ni debilites casos para obtener un éxito.

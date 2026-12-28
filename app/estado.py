@@ -141,10 +141,11 @@ def iniciar():
                      AND NOT EXISTS (
                          SELECT 1 FROM jobs j
                          WHERE j.task_id = t.id
-                           AND j.status = 'leased'
-                           AND j.lease_until IS NOT NULL
-                           AND j.lease_until > ?
                            AND j.cancel_requested = 0
+                           AND (
+                               j.status = 'queued'
+                               OR (j.status = 'leased' AND j.lease_until IS NOT NULL AND j.lease_until > ?)
+                           )
                      )""",
                 (ahora_lease,),
             ).fetchall()
@@ -339,6 +340,7 @@ def nuevo_turno(t, mensaje):
         "verificacion_cierre",
         "consenso_multifamilia",
         "gates_pendientes",
+        "gates_resueltos",
         "g2_sec",
         "g2_ui",
         "g2_hardware_twin",
@@ -358,6 +360,23 @@ def exportar(t):
     root = TASKS / t["id"]
     guardar(root / "plan.json", serializar(t["plan"]))
     guardar(root / "estado.json", serializar(t))
+
+
+def actualizar_etapa_en_ejecucion(tid: str, stage: str) -> None:
+    """Actualiza únicamente `stage` y `updated` mientras la tarea siga activa (`pendiente`/`ejecutando`), sin pisar `flujo`/`generation` (B2)."""
+    ahora = time.time()
+    if es_postgres():
+        from .almacen import repositorio_pg
+
+        repositorio_pg.actualizar_etapa_en_ejecucion(tid, stage, ahora, ConflictoEstado)
+        return
+    with conexion() as conn:
+        cur = conn.execute(
+            "UPDATE tasks SET stage = ?, updated = ? WHERE id = ? AND status IN ('pendiente', 'ejecutando')",
+            (stage, ahora, tid),
+        )
+        if cur.rowcount != 1:
+            raise ConflictoEstado(tid)
 
 
 def actualizar(t, snapshot=False, **fields):

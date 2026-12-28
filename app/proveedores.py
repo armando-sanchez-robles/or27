@@ -452,9 +452,10 @@ def metadatos_ultima_llamada() -> dict:
 
 
 class Fallo(Exception):
-    def __init__(self, codigo, mensaje):
+    def __init__(self, codigo, mensaje, *, codigos_causa=()):
         super().__init__(mensaje)
         self.codigo = codigo
+        self.codigos_causa = tuple(str(c) for c in (codigos_causa or ()) if c)
 
 
 @dataclass(frozen=True)

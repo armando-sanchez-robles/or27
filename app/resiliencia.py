@@ -13,13 +13,17 @@ PATRON_TRANSITORIO_RE = re.compile(
 )
 
 
-def es_error_transitorio_proveedor(codigo: str, mensaje: str = "") -> bool:
-    """Distingue fallos transitorios de infraestructura/cuota frente a errores deterministas de contrato o sintaxis."""
+def es_error_transitorio_proveedor(codigo: str, mensaje: str = "", *, codigos_causa: tuple[str, ...] | list[str] = ()) -> bool:
+    """Distingue fallos transitorios de infraestructura/cuota frente a errores deterministas de contrato o sintaxis (B4)."""
     cod = (codigo or "").strip().casefold()
     if cod in ("contrato", "formato", "presupuesto", "bloqueada"):
         return False
     if cod in CODIGOS_ERROR_TRANSITORIOS:
         return True
+    if cod == "agotado" and codigos_causa:
+        causas_norm = [str(c).strip().casefold() for c in codigos_causa if c]
+        if causas_norm and any(c in CODIGOS_ERROR_TRANSITORIOS for c in causas_norm):
+            return True
     return bool(PATRON_TRANSITORIO_RE.search(mensaje or ""))
 
 

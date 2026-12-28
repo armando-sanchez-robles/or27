@@ -334,16 +334,58 @@ def guardar_en_spool(evento: dict) -> None:
             handle.flush()
 
 
+def _lock_spool_interproceso(lock_path):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _ctx():
+        fd = None
+        inicio = time.monotonic()
+        while time.monotonic() - inicio < 5.0:
+            try:
+                lock_path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(fd, str(os.getpid()).encode("ascii"))
+                break
+            except FileExistsError:
+                try:
+                    if time.time() - lock_path.stat().st_mtime > 30.0:
+                        lock_path.unlink(missing_ok=True)
+                        continue
+                except OSError:
+                    pass
+                time.sleep(0.02)
+        try:
+            yield fd is not None
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                try:
+                    lock_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    return _ctx()
+
+
 def drenar_spool() -> int:
     archivo = ruta_spool()
     if not archivo.is_file() or archivo.stat().st_size == 0:
         return 0
-    with _SPOOL_LOCK:
+    with _SPOOL_LOCK, _lock_spool_interproceso(archivo.with_suffix(".lock")) as obtuvo_lock:
+        if not obtuvo_lock or not archivo.is_file():
+            return 0
         lineas = [l for l in archivo.read_text(encoding="utf-8").splitlines() if l.strip()]
         if not lineas:
             archivo.unlink(missing_ok=True)
             return 0
         pendientes = [json.loads(l) for l in lineas]
+        retenidos_huerfanos: list[dict] = []
+        drenados = 0
+        ahora_ts = time.time()
         try:
             from .. import cumplimiento, eventos as ev_mod
 
@@ -353,6 +395,9 @@ def drenar_spool() -> int:
                         tid_ev = str(ev["task_id"])
                         cur.execute("SELECT 1 AS ok FROM orquestador.tasks WHERE id = %s", (tid_ev,))
                         if cur.fetchone() is None:
+                            # B8: Conservar eventos en cuarentena hasta 24 h por si la tarea aún se está confirmando, en vez de descartar en silencio
+                            if ahora_ts - float(ev.get("created") or ahora_ts) < 86400.0:
+                                retenidos_huerfanos.append(ev)
                             continue
                         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (tid_ev,))
                         cur.execute("SELECT nextval(pg_get_serial_sequence('orquestador.event_log', 'seq')) AS next_seq")
@@ -407,8 +452,17 @@ def drenar_spool() -> int:
                             cumplimiento.registrar_ancla_externa_event_log(
                                 tid_ev, last_seq=next_seq_ev, count=orden_ev, tip_hash=entry_h
                             )
-            archivo.unlink(missing_ok=True)
-            return len(pendientes)
+                        drenados += 1
+            if retenidos_huerfanos:
+                tmp_sp = archivo.with_suffix(".tmp")
+                tmp_sp.write_text(
+                    "".join(json.dumps(x, ensure_ascii=False, separators=(",", ":")) + "\n" for x in retenidos_huerfanos),
+                    encoding="utf-8",
+                )
+                os.replace(tmp_sp, archivo)
+            else:
+                archivo.unlink(missing_ok=True)
+            return drenados
         except Exception as exc:
             logging.warning("Spool pendiente de drenar a Cloud SQL: %s", exc)
             return 0

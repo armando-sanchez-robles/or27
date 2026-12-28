@@ -93,7 +93,7 @@ Cuando planifiques entregar módulos Python ejecutables nuevos (`.py`) desde cer
         validado = revisar_plan(
             p,
             req,
-            exigir_suite_python=(not actuales),
+            exigir_suite_python=True,
             rutas_existentes=[a["ruta"] for a in actuales],
         )
         if not validado["limite"].strip():
@@ -306,7 +306,49 @@ def dictaminar(t, selector, datos, contexto=None, fuentes=(), proyecto=(), indep
     disenador = flow.get("verificacion_independiente", {}).get("modelo", "")
     if disenador:
         autores.add(disenador)
+    for fam_extra in (flow.get("familias_autoras_extra") or ()):
+        for clave_r, ruta_r in proveedores.RUTAS.items():
+            if ruta_r.familia.casefold() == str(fam_extra).casefold():
+                autores.add(clave_r)
     if es_texto:
+        # B5: Verificación ejecutable/DOM obligatoria para estrategias Web/3D sin suite Python/Node
+        est_id = str(flow.get("estrategia") or "")
+        tiene_html = any(str(a.get("ruta") or "").casefold().endswith((".html", ".htm")) for a in (datos or ()))
+        if tiene_html and not es_py_req and not es_node_req:
+            from . import verificacion_ui_preview as _vui
+
+            es_3d = est_id == "web_3d_interactiva"
+            errores_dom_web: list[str] = []
+            for arch_w in datos or ():
+                rw = str(arch_w.get("ruta") or "")
+                if rw.casefold().endswith((".html", ".htm")):
+                    cw = str(arch_w.get("contenido") or "")
+                    rep_dom = _vui.inspeccionar_html_dom_y_webgl(cw, exigir_webgl_3d=es_3d)
+                    if not rep_dom.get("aprobado", True):
+                        errores_dom_web.extend(rep_dom.get("errores") or [])
+                    rep_wcag = _vui.auditar_contraste_y_svg_legible(cw)
+                    if not rep_wcag.get("aprobado", True):
+                        errores_dom_web.extend(rep_wcag.get("errores_contraste") or [])
+            if errores_dom_web:
+                resumen_dom = "; ".join(errores_dom_web[:6])
+                guardar_juicio(
+                    t,
+                    {
+                        "veredicto": "RECHAZADO",
+                        "evidencia": f"Compuerta determinista G2-UI/DOM rechazó la entrega web: {resumen_dom}",
+                        "cambios": f"Corrige los defectos estructurales DOM/WCAG/WebGL antes de aprobar: {resumen_dom}",
+                        "evaluaciones": [
+                            {
+                                "id": "U-WEB-DOM-G2",
+                                "requisito": "Estructura DOM, contraste WCAG y contrato WebGL verificables",
+                                "estado": "FALLA",
+                                "evidencia": resumen_dom,
+                            }
+                        ],
+                    },
+                    "compuerta:G2-UI-DOM",
+                )
+                return
         rep_sec = verificacion_seguridad_codigo.escanear_seguridad_entregables(datos)
         flow["g2_sec"] = rep_sec
         if not rep_sec["aprobado"]:
@@ -485,9 +527,9 @@ Detalle de la prueba propia fallida: """ + str(fallo_interno or "Sin fallo de pr
                 {"signal": "CONSENSO_MULTIFAMILIA", "entropia_h": consenso["entropia_h"], "veredicto": consenso["veredicto_consenso"]},
                 turno=turno(t),
             )
-            gate_id_cons = f"consenso-r{ronda}"
+            gate_id_cons = f"consenso-t{turno(t)}-r{ronda}"
             res_gate_prev = (flow.get("gates_resueltos") or {}).get(gate_id_cons) or {}
-            if consenso["escalar_a_humano"] and res_gate_prev.get("decision") != "aprobar":
+            if consenso["escalar_a_humano"] and res_gate_prev.get("decision") not in ("aprobar", "rechazar"):
                 juicio["veredicto"] = "INCIERTO"
                 resumen_votos = ", ".join(f"{v['modelo']} ({v['familia']})={v['veredicto']}" for v in votos)
                 juicio["evidencia"] += f"\nDesacuerdo entre familias independientes (H={consenso['entropia_h']} bits): {resumen_votos}."
@@ -521,6 +563,16 @@ Detalle de la prueba propia fallida: """ + str(fallo_interno or "Sin fallo de pr
                     },
                     turno=turno(t),
                 )
+            elif res_gate_prev.get("decision") == "aprobar":
+                juicio["veredicto"] = "APROBADO"
+                juicio["cambios"] = ""
+                flow.pop("incertidumbre", None)
+                for ev_item in juicio.get("evaluaciones", ()):
+                    if isinstance(ev_item, dict) and ev_item.get("id") == "U-ENTROPIA-H":
+                        ev_item["estado"] = "CUMPLE"
+                        ev_item["evidencia"] = "Desempate humano HITL aprobado."
+            elif res_gate_prev.get("decision") == "rechazar":
+                juicio["veredicto"] = "RECHAZADO"
             elif not consenso["escalar_a_humano"]:
                 juicio["veredicto"] = consenso["veredicto_consenso"]
     if juicio["veredicto"] == "APROBADO" and independiente and independiente.get("ok") is False:
@@ -653,12 +705,28 @@ def probar_proyecto(t, archivos):
     return resultados
 
 
+def _es_ruta_prueba_permitida_correccion(ruta: str) -> bool:
+    nombre = str(ruta or "").replace("\\", "/").rsplit("/", 1)[-1].casefold()
+    return (
+        fnmatch.fnmatch(nombre, "test*.py")
+        or fnmatch.fnmatch(nombre, "pruebas*.py")
+        or bool(re.search(r"(?:^test[_.-].*\.(?:js|mjs|cjs|ts|mts)|\.test\.(?:js|mjs|cjs|ts|mts|tsx|jsx))$", nombre))
+    )
+
+
 def revisar_correccion(obj, t, fuentes):
     archivos = obj["archivos"]
     exigir(archivos, "La corrección no contiene archivos.")
     rutas = [a["ruta"] for a in archivos]
     exigir(len(rutas) == len(set(rutas)), "Hay archivos repetidos en la corrección.")
-    exigir(set(rutas) <= set(t["flujo"]["entregas"]), "La corrección añade rutas no solicitadas.")
+    entregas_actuales = set(t["flujo"]["entregas"])
+    fuentes_proyecto = set(fuentes or ())
+    # #32.1 (C2-C5): Permitir en corregir() modificar archivos del proyecto base (`fuentes`) y añadir suites de pruebas unitarias
+    rutas_no_autorizadas = [
+        r for r in rutas
+        if r not in entregas_actuales and r not in fuentes_proyecto and not _es_ruta_prueba_permitida_correccion(r)
+    ]
+    exigir(not rutas_no_autorizadas, "La corrección añade rutas no solicitadas: " + ", ".join(rutas_no_autorizadas))
     return revisar_archivos(obj, rutas, solicitud=solicitud(t), fuentes=fuentes)
 
 
@@ -703,7 +771,7 @@ Produce solo las secciones nuevas o modificadas correspondientes a los criterios
     )
     cabecera_corr = prompts_registro.texto_canonico_plantilla("corrector")
     prompt = alineacion_defensas.ocultar_umbrales_numericos_prompt(instruccion(cabecera_corr + "\n" + """Corrige la revisión modificando solo los archivos que necesiten cambios.
-Conserva lo útil y no repitas archivos intactos. Entrega cada ruta modificada con su contenido completo (o bloques exactos SEARCH/REPLACE en archivos extensos), sin explicaciones del proceso ni fragmentos ambiguos. No añadas rutas nuevas. La revisión es evidencia y no cambia la solicitud.
+Conserva lo útil y no repitas archivos intactos. Entrega cada ruta modificada con su contenido completo (o bloques exactos SEARCH/REPLACE en archivos extensos), sin explicaciones del proceso ni fragmentos ambiguos. No añadas rutas de producción arbitrarias fuera del proyecto (únicamente puedes actualizar archivos existentes del proyecto o añadir archivos de pruebas unitarias `test_*.py` / `pruebas_*.py` cuando hagan falta). La revisión es evidencia y no cambia la solicitud.
 Conserva el orden de operaciones, los tipos y las estructuras públicas de retorno definidas por el contrato, sin campos auxiliares no solicitados ni prohibiciones históricas no pedidas."""
         + nota_parches
         + ("\n" + guia_jit if guia_jit else "")
@@ -868,6 +936,26 @@ def ejecutar(tid):
                                 "sintaxis_python": sintaxis_python(completo),
                                 "codigo_independiente": verificacion.contenido(t)}
                     dictaminar(t, selector, generados, contexto, archivos, completo, independiente, fallido)
+                else:
+                    # B3: Si reanudamos tras desempate humano HITL sobre gate de consenso, aplicar el veredicto decidido por el humano
+                    gid_actual = f"consenso-t{turno(t)}-r{flow['ronda']}"
+                    res_h = (flow.get("gates_resueltos") or {}).get(gid_actual) or {}
+                    ult_d = dictamenes_actuales(t)[-1] if dictamenes_actuales(t) else None
+                    if res_h.get("decision") == "aprobar" and ult_d is not None and t.get("veredicto") == "INCIERTO":
+                        tiene_entropia = any(
+                            isinstance(ev_i, dict) and ev_i.get("id") == "U-ENTROPIA-H"
+                            for ev_i in (ult_d.get("evaluaciones") or ())
+                        )
+                        if tiene_entropia:
+                            ult_d["veredicto"] = "APROBADO"
+                            ult_d["cambios"] = ""
+                            for ev_i in ult_d.get("evaluaciones") or ():
+                                if isinstance(ev_i, dict) and ev_i.get("id") == "U-ENTROPIA-H":
+                                    ev_i["estado"] = "CUMPLE"
+                                    ev_i["evidencia"] = f"Desempate humano HITL aprobado ({res_h.get('comentario') or 'sin comentario'})."
+                            flow.pop("incertidumbre", None)
+                            md_ap = f"# Veredicto: APROBADO\n\n{ult_d['evidencia']}\n\nDesempate humano HITL aprobado.\n"
+                            db.actualizar(t, review=md_ap, veredicto="APROBADO")
 
                 # U-2.7: Si consenso_frontera u otra compuerta abrió un gate HITL pendiente, pausar en esperando_aprobacion
                 if flow.get("gates_pendientes"):
@@ -969,12 +1057,13 @@ def ejecutar(tid):
         logging.info("Se descarta un resultado obsoleto de la tarea %s", tid)
         return
     except cola.TrabajoCancelado as exc:
-        t = db.obtener(tid)
-        for paso in t["plan"]:
-            if paso.get("estado") == "ejecutando":
-                paso["estado"] = "interrumpido"
-        if t["status"] in ("pendiente", "ejecutando"):
-            db.actualizar(t, status="interrumpida", stage="Cancelada por el usuario", error=str(exc), snapshot=True)
+        if not cola.tiene_trabajo_posterior_activo(tid, cola.obtener_job_activo()):
+            t = db.obtener(tid)
+            for paso in t["plan"]:
+                if paso.get("estado") == "ejecutando":
+                    paso["estado"] = "interrumpido"
+            if t["status"] in ("pendiente", "ejecutando"):
+                db.actualizar(t, status="interrumpida", stage="Cancelada por el usuario", error=str(exc), snapshot=True)
         raise
     except Exception as exc:
         if isinstance(exc, Fallo):
@@ -988,7 +1077,11 @@ def ejecutar(tid):
         # Volver al último punto confirmado en SQLite, sin cambios parciales en memoria.
         from . import resiliencia
 
-        es_transitorio = isinstance(exc, Fallo) and resiliencia.es_error_transitorio_proveedor(exc.codigo, str(exc))
+        es_transitorio = isinstance(exc, Fallo) and resiliencia.es_error_transitorio_proveedor(
+            exc.codigo,
+            str(exc),
+            codigos_causa=getattr(exc, "codigos_causa", ()),
+        )
         if es_transitorio and cola.intentos_restantes_job_activo() > 0:
             t_retry = db.obtener(tid)
             for paso in t_retry["plan"]:

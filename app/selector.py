@@ -135,6 +135,7 @@ class Selector:
                 clis_bloqueados_guarda=clis_guarda,
             )
         errores = []
+        codigos_fallo = []
         ultimo = None
         for _ in range(3):
             proveedores.limpiar_metadatos_llamada()
@@ -179,12 +180,9 @@ class Selector:
                     motivo += " Alternativa tras " + errores[-1] + "."
                 if step is not None:
                     step.update(modelo=ruta.clave, estado="ejecutando")
-                try:
-                    estado.actualizar(self.tarea, stage=f"{etapa} · {ruta.modelo}")
-                except estado.ConflictoEstado:
-                    reciente = estado.obtener(self.tarea["id"])
-                    self.tarea.update(generation=reciente["generation"], updated=reciente["updated"])
-                    estado.actualizar(self.tarea, stage=f"{etapa} · {ruta.modelo}")
+                # B2: Actualizar únicamente `stage` en BD sin copiar generation ni pisar flujo/gates_resueltos concurrentes
+                estado.actualizar_etapa_en_ejecucion(self.tarea["id"], f"{etapa} · {ruta.modelo}")
+                self.tarea["stage"] = f"{etapa} · {ruta.modelo}"
                 flujo_t = dict(self.tarea.get("flujo") or {})
                 solicitud_ctx = str(flujo_t.get("actual") or self.tarea.get("request") or "")
                 turno_act = estado.turno_actual(self.tarea)
@@ -245,11 +243,13 @@ class Selector:
                         prompt_meta=meta_prompt,
                         usage=meta_cli.get("usage") if isinstance(meta_cli.get("usage"), dict) else None,
                     )
+                # B7: Validar esquema y contrato ANTES de persistir la captura para no reproducir salidas inválidas al reanudar
+                validar(datos, schema)
+                salida = comprobar(datos)
+                if not existente:
                     estado.guardar_captura(
                         tid_actual, etapa, ruta.clave, digest, datos, real, costo, manifest=manifiesto
                     )
-                validar(datos, schema)
-                salida = comprobar(datos)
             except Fallo as e:
                 error = e
             finally:
@@ -330,6 +330,7 @@ class Selector:
             )
             ultimo = proveedores.suscripcion_id_ruta(ruta)
             errores.append(f"{ruta.clave} ({error.codigo})")
+            codigos_fallo.append(error.codigo)
             with self._lock:
                 if error.codigo in ("inicio", "sesion", "cuota"):
                     self.inactivos.add(proveedores.suscripcion_id_ruta(ruta))
@@ -338,4 +339,8 @@ class Selector:
             if error.codigo == "contrato":
                 prompt += "\nValidación local del intento anterior: " + str(error)
         info = ", ".join(errores) or "sin perfiles compatibles instalados y disponibles"
-        raise Fallo("agotado", f"{etapa}. No se pudo obtener una respuesta válida. {info}. Consulta la actividad de modelos.")
+        raise Fallo(
+            "agotado",
+            f"{etapa}. No se pudo obtener una respuesta válida. {info}. Consulta la actividad de modelos.",
+            codigos_causa=tuple(codigos_fallo),
+        )

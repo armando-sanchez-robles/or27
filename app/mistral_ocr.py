@@ -401,13 +401,16 @@ def extraer_texto_documento_cascada(
             "texto_blindado": "",
         }
 
-    esc_inj = seguridad_llm.escanear_inyeccion_indirecta(texto_final, origen=ruta)
+    # B6: Pasar siempre el resultado del OCR/extracción por redacción DLP L1 antes de inyectarlo en cualquier prompt o CLI
+    red_l1 = seguridad_llm.redactar_pii_y_secretos_l1(texto_final, redactar_emails=True)
+    esc_inj = seguridad_llm.escanear_inyeccion_indirecta(red_l1["texto"], origen=ruta)
     sobre, _ = seguridad_llm.envolver_datos_no_confiables(esc_inj["texto_neutralizado"], fuente=ruta)
     return {
         "ruta": ruta,
         "escalon": escalon_usado,
         "motor": motor_usado,
         "opaco_o_cifrado": opaco,
+        "redacciones_dlp_l1": red_l1["total_redacciones"],
         "riesgo_inyeccion": esc_inj["riesgo"],
         "texto_limpio": esc_inj["texto_neutralizado"],
         "texto_blindado": sobre,

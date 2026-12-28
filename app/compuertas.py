@@ -206,6 +206,10 @@ def evaluar_g0(solicitud: str, adjuntos: list[dict] | None = None) -> dict:
             )
         if opaco_fail_closed:
             senales.append("adjunto_sensible:contenedor_opaco_fail_closed")
+        elif str(ruta or "").casefold().endswith(".pdf") and raw.startswith(b"%PDF") and not texto_adj.strip():
+            # B6: Un PDF escaneado sin capa de texto extraíble se trata preventivamente como sensible antes de salir a CLIs externos
+            if (os.getenv("OR27_PERMITIR_OCR_REMOTO_PDF_OPACO") or "").strip() != "1":
+                senales.append("adjunto_sensible:pdf_escaneado_sin_capa_texto_preventivo")
         if texto_adj:
             secretos_adj = [nombre for nombre, rx in PATRONES_SECRETOS if rx.search(texto_adj)]
             for nombre in secretos_adj:
@@ -256,8 +260,8 @@ def evaluar_g0(solicitud: str, adjuntos: list[dict] | None = None) -> dict:
                             round(float(esc_l2.get("probabilidad_l2", esc_l2.get("max_probabilidad_malicioso", 0.0)) or 0.0), 4),
                         )
                     )
-        except Exception:
-            pass
+        except Exception as exc_l2:
+            senales.append(f"prompt_guard_l2_error:{type(exc_l2).__name__}")
     return {
         "permitido": len(errores) == 0,
         "estado": "OK" if not errores else "RECHAZADO_G0",

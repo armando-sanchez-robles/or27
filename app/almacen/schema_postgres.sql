@@ -134,11 +134,13 @@ CREATE TABLE IF NOT EXISTS orquestador.event_log (
     payload JSONB NOT NULL DEFAULT '{}'::jsonb,
     prev_hash TEXT NOT NULL DEFAULT '',
     entry_hash TEXT NOT NULL DEFAULT '',
+    orden_tarea INTEGER NOT NULL DEFAULT 0,
     created DOUBLE PRECISION NOT NULL
 );
 
 ALTER TABLE orquestador.event_log ADD COLUMN IF NOT EXISTS prev_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE orquestador.event_log ADD COLUMN IF NOT EXISTS entry_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE orquestador.event_log ADD COLUMN IF NOT EXISTS orden_tarea INTEGER NOT NULL DEFAULT 0;
 
 CREATE OR REPLACE FUNCTION orquestador.impedir_mutacion_event_log()
 RETURNS TRIGGER AS $$
