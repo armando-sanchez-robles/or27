@@ -1,11 +1,13 @@
 """Ejecuta conversaciones reales contra OR27 sin consumir inferencia por omisión."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime
 import hashlib
 import json
 import os
 import shutil
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path, PurePosixPath
@@ -154,8 +156,17 @@ class Cliente:
 
 
 def comprobar_oraculos():
-    from .azure_oraculos import comprobar_oraculos as comprobar
-    return comprobar()
+    motor = (os.getenv("OR27_MOTOR_PRUEBAS") or "gcp").strip().casefold()
+    if motor != "azure":
+        from app import gcp_ejecucion
+
+        if gcp_ejecucion.gcp_runner_disponible()[0]:
+            from .gcp_oraculos import comprobar_oraculos as comprobar_gcp
+
+            return comprobar_gcp()
+    from .azure_oraculos import comprobar_oraculos as comprobar_az
+
+    return comprobar_az()
 
 
 def ejecutar_oraculo(backend, caso, directorio, turno):
@@ -400,6 +411,12 @@ def ejecutar_caso(cliente, backend, caso, raiz, max_turnos, preferencia, sin_ora
         except (ValueError, UnicodeError, URLError, HTTPError, OSError) as exc:
             turno.update(estado="error_entrega", error=str(exc))
         escribir_json(carpeta / "turno.json", turno)
+        print(
+            f"  [{raiz.name} · T{indice}/{max_turnos}] estado={turno['estado']} "
+            f"or27={turno.get('estado_orquestador')}/{turno.get('veredicto')} "
+            f"oraculo={turno['oraculo']['estado']} ({turno.get('duracion', 0)}s)",
+            flush=True,
+        )
         actual = proyecto
         if turno["oraculo"]["estado"] in ("no_ejecutado", "no_verificado"):
             break
@@ -448,10 +465,12 @@ def informe(salida, resultados):
               f"- Continuidad completa: {resumen['continuidad_completa']}/{resumen['casos']}",
               f"- Aprobados por OR27: {resumen['aprobados_por_or27']}/{resumen['casos']}",
               f"- Turnos superados: {resumen['turnos_superados']}/{resumen['turnos']}",
+              f"- pass@{k_max}: {pass_at_k_prom} · pass^{k_max}: {pass_hat_k_prom} (sobre {resumen['casos_unicos']} casos únicos)",
               f"- Costo conocido: {resumen['costo_conocido']} USD; hay costos desconocidos: {resumen['costo_desconocido']}", "",
-              "| Caso | Nivel | Turnos | Funcional | Chat | OR27 |", "|---|---:|---:|---|---|---|"]
-    for c in resultados:
-        lineas.append(f"| {c['id']} | {c['nivel']} | {len(c['turnos'])} | {c['exito_funcional']} | "
+              "| Caso | Rep | Nivel | Turnos | Funcional | Chat | OR27 |", "|---|---:|---:|---:|---|---|---|"]
+    for idx_r, c in enumerate(resultados, 1):
+        rep_tag = c.get("repeticion", 1)
+        lineas.append(f"| {c['id']} | {rep_tag} | {c['nivel']} | {len(c['turnos'])} | {c['exito_funcional']} | "
                       f"{c['continuidad']} | {c['aprobacion_orquestador']} |")
     (salida / "resumen.md").write_text("\n".join(lineas) + "\n", encoding="utf-8")
 
@@ -476,6 +495,7 @@ def main():
     p.add_argument("--nivel", type=int, choices=range(1, 6))
     p.add_argument("--categoria", choices=("analisis", "cambios", "creacion"))
     p.add_argument("--repeticiones", type=int, default=1, choices=range(1, 11))
+    p.add_argument("--concurrencia", type=int, default=1, choices=range(1, 9), help="Conversaciones independientes simultáneas")
     p.add_argument("--max-turnos", type=int, default=4, choices=range(1, 5))
     p.add_argument("--perfil", default="", help="Preferencia CLI:modelo para todos los turnos")
     p.add_argument("--timeout", type=int, default=1800, help="Espera máxima por turno, en segundos")
@@ -511,27 +531,61 @@ def main():
     marca = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     salida = args.salida / marca
     salida.mkdir(parents=True)
+    motor_oraculos = (
+        "omitidos"
+        if args.sin_oraculos
+        else ("azure" if type(backend).__name__ == "OraculosAzure" else "gcp_cloud_run")
+    )
     escribir_json(salida / "configuracion.json", {"url": args.url, "perfil": args.perfil,
                   "max_turnos": args.max_turnos, "repeticiones": args.repeticiones,
+                  "concurrencia": args.concurrencia,
                   "casos": [c["id"] for c in casos], "sin_oraculos": args.sin_oraculos,
-                  "oraculos": "omitidos" if args.sin_oraculos else "azure"})
+                  "oraculos": motor_oraculos})
+    trabajos = [(rep, caso) for rep in range(1, args.repeticiones + 1) for caso in casos]
     resultados = []
+    lock_inf = threading.Lock()
+
+    def _correr_uno(rep_num: int, caso_def: dict) -> dict:
+        cli_local = Cliente(args.url, args.timeout, args.sondeo)
+        print(f"[{caso_def['id']} · repetición {rep_num}/{args.repeticiones}] INICIO · {caso_def['titulo']}", flush=True)
+        res = ejecutar_caso(
+            cli_local,
+            backend,
+            caso_def,
+            salida / f"{caso_def['id']}-r{rep_num}",
+            args.max_turnos,
+            args.perfil,
+            args.sin_oraculos,
+        )
+        res["repeticion"] = rep_num
+        escribir_json(salida / f"{caso_def['id']}-r{rep_num}" / "resultado.json", res)
+        with lock_inf:
+            resultados.append(res)
+            resultados.sort(key=lambda x: (int(x.get("repeticion", 1)), str(x.get("id", ""))))
+            informe(salida, resultados)
+            ult = res["turnos"][-1] if res.get("turnos") else {}
+            print(
+                f"[{caso_def['id']} · repetición {rep_num}/{args.repeticiones}] FIN ({len(resultados)}/{len(trabajos)}) -> "
+                f"funcional={res['exito_funcional']} chat={res['continuidad']} or27={res['aprobacion_orquestador']} "
+                f"ult={ult.get('estado')}/{ult.get('oraculo', {}).get('estado')}",
+                flush=True,
+            )
+        return res
+
     try:
-        for repeticion in range(1, args.repeticiones + 1):
-            for caso in casos:
-                print(f"[{caso['id']} · repetición {repeticion}] {caso['titulo']}", flush=True)
-                resultado = ejecutar_caso(cliente, backend, caso,
-                          salida / f"{caso['id']}-r{repeticion}", args.max_turnos,
-                          args.perfil, args.sin_oraculos)
-                resultados.append(resultado)
-                informe(salida, resultados)
-                ultimo = resultado["turnos"][-1]
-                print(f"  {ultimo['estado']} · {ultimo.get('oraculo', {}).get('estado')}", flush=True)
+        if args.concurrencia <= 1:
+            for rep_num, caso_def in trabajos:
+                _correr_uno(rep_num, caso_def)
+        else:
+            with ThreadPoolExecutor(max_workers=args.concurrencia) as pool:
+                futs = [pool.submit(_correr_uno, rep_num, caso_def) for rep_num, caso_def in trabajos]
+                for fut in as_completed(futs):
+                    fut.result()
     except KeyboardInterrupt:
         print("Interrumpido; se conservan los resultados parciales", file=sys.stderr)
     informe(salida, resultados)
-    print(f"Resultados: {salida}")
-    return 0 if resultados and all(c["exito_funcional"] and c["continuidad"] for c in resultados) else 1
+    print(f"Resultados: {salida}", flush=True)
+    return 0 if len(resultados) == len(trabajos) and all(c["exito_funcional"] and c["continuidad"] for c in resultados) else 1
 
 
 if __name__ == "__main__":

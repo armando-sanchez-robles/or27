@@ -70,11 +70,13 @@ python -X utf8 -B -m app.ejecutar_pruebas --perfil integracion
 
 ### Batería Progresiva Multi-Turno Real (`15 casos × 4 turnos × k=3` · *Opt-In*)
 
-Para ejecutar la batería progresiva completa con inferencia real multi-familia y cálculo de métricas `pass@3` y `pass^3` (requiere autorización explícita de consumo de cuota):
+Para ejecutar la batería progresiva completa con inferencia real multi-familia, oráculos externos aislados en **Google Cloud Run (`or27-polyglot-runner`, `UID 65534`, `0 IAM`)** y cálculo automático de `pass@k` y `pass^k` (requiere autorización explícita de consumo de cuota):
 
 ```powershell
-python -X utf8 -B -m evaluacion.ejecutar --repeticiones 3 --confirmar-inferencia
+python -X utf8 -B -m evaluacion.ejecutar --repeticiones 3 --concurrencia 4 --confirmar-inferencia
 ```
+
+- **Línea base empírica `OR27 v7.0.0` sin selección de intentos (`20261227-095007-efd1c6` · `45` conversaciones / `10` familias):** **`pass@1 = 0.5333`** (`24/45`), **`pass@3 = 0.6667`** (`10/15`), **`pass^3 = 0.3333`** (`5/15`: `A1, A2, N2, N3, N4`), **`120/148` (`81.08 %`)** turnos evaluados superados (**Creación** `pass@3 = 0.80` / `pass^3 = 0.60`, **Análisis** `pass@3 = 0.80` / `pass^3 = 0.40`, **Cambios** `pass@3 = 0.40` / `pass^3 = 0.00`), aprobación interna completa `18/45` (`40.00 %`) y precisión de aprobación del juez frente al oráculo externo de **`82.24 %`** (`88 TP / 107`, evidencia en [evaluacion/resultados/20261227-095007-efd1c6/resumen.md](evaluacion/resultados/20261227-095007-efd1c6/resumen.md)).
 
 ---
 
