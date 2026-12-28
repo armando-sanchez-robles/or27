@@ -2,7 +2,7 @@
 
 **Fecha de la revisión:** 2026-12-27
 **Estado:** solo diagnóstico. No se modificó código de producción ni de pruebas.
-**Antecedente:** [MEJORAS_REVISION_PROFUNDA_2026-12-26.md](MEJORAS_REVISION_PROFUNDA_2026-12-26.md) (v6.9) y la Iteración 14 que la remedió ([PLAN_ITERACION_14.md](PLAN_ITERACION_14.md), `ADR-047`).
+**Antecedente:** [MEJORAS_REVISION_PROFUNDA_2026-12-26.md](MEJORAS_REVISION_PROFUNDA_2026-12-26.md) (v6.9) y la Iteración 14 que la remedió ([PLAN_ITERACION_14.md](docs/planes_historicos/PLAN_ITERACION_14.md), `ADR-047`).
 
 ## Cómo se hizo
 

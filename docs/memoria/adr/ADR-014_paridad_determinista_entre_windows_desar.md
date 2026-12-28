@@ -1,0 +1,3 @@
+### `ADR-014` · Paridad determinista entre Windows (desarrollo local) y Linux (GitHub Actions CI)
+- **Contexto (incidente de Paso 0 y cierre de Paso 3):** El CI en `ubuntu-latest` falló inicialmente por `import msvcrt` exclusivo de Windows, directorios `datos/` ignorados en Git y dependencias opcionales (`sqlite-vec`, `google-auth`).
+- **Decisión:** Abstraer bloqueos de archivo (`msvcrt` en Windows / `fcntl.flock` en POSIX), garantizar `mkdir(parents=True, exist_ok=True)` antes de crear archivos temporales bajo `datos/`, mantener degradación limpia cuando paquetes opcionales de nube no estén presentes e instalar explícitamente el stack de verificación en [.github/workflows/ci.yml](../../../.github/workflows/ci.yml).

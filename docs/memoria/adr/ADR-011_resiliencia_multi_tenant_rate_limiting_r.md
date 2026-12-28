@@ -1,0 +1,3 @@
+### `ADR-011` · Resiliencia Multi-Tenant: Rate Limiting RPM/TPM, Full Jitter y Circuit Breakers
+- **Contexto:** Un tenant ruidoso o un proveedor temporalmente degradado (`429`/`503`) no debe arrastrar al resto de las tareas ni generar tormentas de reintentos sincronizados.
+- **Decisión (`app/resiliencia.py`):** Ventanas deslizantes independientes de RPM y TPM por Virtual Key/tenant (`HTTP 429` + `Retry-After` + `X-RateLimit-*`), *Exponential Backoff + Full Jitter* y máquina de estados compartida `CLOSED → OPEN → HALF_OPEN` en `Selector` que conmuta en $0\text{ ms}$ hacia otra familia saludable.

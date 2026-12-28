@@ -2,7 +2,7 @@
 
 **Fecha:** 27 de diciembre de 2026  
 **Estado:** Aprobado por el usuario para ejecución bloque por bloque (empezando por Higiene PII/Git/CI + `P0` Bloques 1 y 2).  
-**Origen:** Fusión verificada en código fuente (~74,000 LOC) de la Auditoría Técnica Profunda de esta sesión (`42` hallazgos) + [MEJORAS_REVISION_PROFUNDA_2026-12-26.md](MEJORAS_REVISION_PROFUNDA_2026-12-26.md) (`52` mejoras), consolidando **66 mejoras únicas 100 % verificadas** a **costo incremental `$0.00`**.
+**Origen:** Fusión verificada en código fuente (~74,000 LOC) de la Auditoría Técnica Profunda de esta sesión (`42` hallazgos) + [MEJORAS_REVISION_PROFUNDA_2026-12-26.md](../../MEJORAS_REVISION_PROFUNDA_2026-12-26.md) (`52` mejoras), consolidando **66 mejoras únicas 100 % verificadas** a **costo incremental `$0.00`**.
 
 ---
 

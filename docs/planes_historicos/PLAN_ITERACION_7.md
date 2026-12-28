@@ -2,7 +2,7 @@
 
 **Fecha:** 2026-12-22  
 **Base actual:** OR27 v4.3 Enterprise GenAI (`or27-lab-2026`, `us-central1`) · **GitHub Actions CI 100 % en verde (`24/24` suites offline + Eval Gate + Caos MAST + UI)**  
-**Documento de origen:** [MEMORIA_DISENO_OR27.md](MEMORIA_DISENO_OR27.md) (*Sección 2: Inventarios vivos verificados de Google AI Ultra 20x [`agy 1.6.1`], Claude Max `max_5x` [`claude 2.1.354`], ChatGPT Pro \$200/mes [`codex 0.179.0`], Kimi Allegro \$99/mes [`kimi 2.10.0`], QwenCloud AI Token Plan [`qwen 0.30.8`: Qwen 4 + DeepSeek V4 + GLM 5.3], Z.ai GLM Coding Plan [`opencode 1.19.3`: GLM 5.4 Loop Transformer `1M/128k` Multimodal + MCPs `zread`/Vision], MiniMax M Plan `Explore` [`opencode` + `mmx 1.0.19`: MiniMax-M4 `2.74T MoE` `1M/256k` + Estudio H3 Video 2K / Speech 2.8 HD / Music 3.0], xAI Grok Build [`grok 1.0.116`: Grok 4.7 `500k` ctx en `1.34 s` API + Live X Search] y Mistral Vibe [`vibe 3.2.3`: Mistral Large 4 + Mistral 5 Flash/Nano `1.05M` ctx + Redundancia Europea + Mistral OCR 4.1] + Sección 6: Curaduría Grupo A y Grupo B*)  
+**Documento de origen:** [MEMORIA_DISENO_OR27.md](../../MEMORIA_DISENO_OR27.md) (*Sección 2: Inventarios vivos verificados de Google AI Ultra 20x [`agy 1.6.1`], Claude Max `max_5x` [`claude 2.1.354`], ChatGPT Pro \$200/mes [`codex 0.179.0`], Kimi Allegro \$99/mes [`kimi 2.10.0`], QwenCloud AI Token Plan [`qwen 0.30.8`: Qwen 4 + DeepSeek V4 + GLM 5.3], Z.ai GLM Coding Plan [`opencode 1.19.3`: GLM 5.4 Loop Transformer `1M/128k` Multimodal + MCPs `zread`/Vision], MiniMax M Plan `Explore` [`opencode` + `mmx 1.0.19`: MiniMax-M4 `2.74T MoE` `1M/256k` + Estudio H3 Video 2K / Speech 2.8 HD / Music 3.0], xAI Grok Build [`grok 1.0.116`: Grok 4.7 `500k` ctx en `1.34 s` API + Live X Search] y Mistral Vibe [`vibe 3.2.3`: Mistral Large 4 + Mistral 5 Flash/Nano `1.05M` ctx + Redundancia Europea + Mistral OCR 4.1] + Sección 6: Curaduría Grupo A y Grupo B*)  
 **Estado de este plan:** **Implementado y verificado al 100 % en OR27 v4.4 (`5cd7466` → `07de4dd` · `25/25` suites offline + Eval Gate LLMOps + Caos MAST + UI en verde; cero secretos y cero PII).**
 
 ---
@@ -35,7 +35,7 @@
    - Todas las tarifas de referencia viven únicamente en **`inventario/precios_modelos.json`** (protegido por AST en `app/verificar_finops.py`).
    - Toda ejecución de código generado ocurre aislada en **Cloud Run (`UID 65534`, 0 IAM)**, **Vertex AI Sandbox** o **Google Colab MCP**, y todo contenido externo MCP pasa por el escudo `<datos_no_confiables_or27 nonce="...">` y el redactor PII L1.
 6. **Commits atómicos, paridad Windows/Linux y CI siempre en verde:**
-   - Mantener en verde `node --check app/ui.js`, `python -X utf8 -B -m evaluacion.eval_gate` y `python -X utf8 -B -m app.ejecutar_pruebas`, actualizando [MEMORIA_DISENO_OR27.md](MEMORIA_DISENO_OR27.md), [README.md](README.md) y [PLAN_MAESTRO_OR27.md](PLAN_MAESTRO_OR27.md).
+   - Mantener en verde `node --check app/ui.js`, `python -X utf8 -B -m evaluacion.eval_gate` y `python -X utf8 -B -m app.ejecutar_pruebas`, actualizando [MEMORIA_DISENO_OR27.md](../../MEMORIA_DISENO_OR27.md), [README.md](../../README.md) y [PLAN_MAESTRO_OR27.md](../../PLAN_MAESTRO_OR27.md).
 
 ---
 

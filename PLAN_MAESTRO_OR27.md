@@ -133,7 +133,7 @@ Con base en `investigaciones/agentes-ia-confiables-produccion.md`, `investigacio
 
 ## 6. Iteración 6 · Capacidades Enterprise GenAI en Producción (FinOps, Gobierno de API Keys, Seguridad LLM y SRE)
 
-Documentación de referencia: **[MEMORIA_DISENO_OR27.md](MEMORIA_DISENO_OR27.md)** (*bitácora viva de decisiones, ADRs e ideas*), [INVESTIGACION_ENTERPRISE_GENAI.md](INVESTIGACION_ENTERPRISE_GENAI.md) y [PLAN_ITERACION_6.md](PLAN_ITERACION_6.md).
+Documentación de referencia: **[MEMORIA_DISENO_OR27.md](MEMORIA_DISENO_OR27.md)** (*bitácora viva de decisiones, ADRs e ideas*), [INVESTIGACION_ENTERPRISE_GENAI.md](INVESTIGACION_ENTERPRISE_GENAI.md) y [PLAN_ITERACION_6.md](docs/planes_historicos/PLAN_ITERACION_6.md).
 
 ### Capacidades completadas y evidencia para entrevistas de AI Solutions Architect
 - **6.1.1 · Catálogo Versionado de Precios y Motor FOCUS (`inventario/precios_modelos.json`, `app/finops.py`, `app/verificar_finops.py`):** elimina cualquier tarifa fija en código, versiona precios por modelo/tramo de contexto/caché/región con fecha y fuente oficial de Google Cloud, y calcula en paralelo `api_equivalente_usd` (*ListCost*), `gcp_bruto_usd` (*BilledCost*), `desembolso_neto_usd` (*EffectiveCost*) y `ahorro_ultra_usd` sin restringir el aprovechamiento de Google AI Ultra 20x.
@@ -153,7 +153,7 @@ Documentación de referencia: **[MEMORIA_DISENO_OR27.md](MEMORIA_DISENO_OR27.md)
 
 ## 7. Iteración 7 · Federación Multi-Nube de 10 Familias Frontera sobre 9 Suscripciones, Compuertas DevSecOps/UI/G2+, Perfiles MCP Zero-Bloat y Batch -50 % (OR27 v4.4)
 
-Documentación de referencia: **[PLAN_ITERACION_7.md](PLAN_ITERACION_7.md)** y **[MEMORIA_DISENO_OR27.md](MEMORIA_DISENO_OR27.md)** (`ADR-015`).
+Documentación de referencia: **[PLAN_ITERACION_7.md](docs/planes_historicos/PLAN_ITERACION_7.md)** y **[MEMORIA_DISENO_OR27.md](MEMORIA_DISENO_OR27.md)** (`ADR-015`).
 
 ### Capacidades completadas y verificadas (`25/25` suites offline en verde)
 - **7.1.1 · Adaptadores Resilientes SemVer `>=` para los 9 CLIs Activos, `kimi acp`, `structured_output`, Listas Blancas Planas y Aislamiento Efímero (`app/proveedores.py`, `app/cli_principales.py`, `app/cli_adicionales.py`, `app/minimax_multimodal.py`, `inventario/*.json`):** activa los 9 CLIs (`agy`, `claude`, `codex`, `kimi`, `qwen`, `opencode`, `mmx`, `grok`, `vibe`), migra Kimi `2.10.0+` a JSON-RPC `kimi acp` por `stdin`, elimina el fallo `rc=55` en Qwen `4 Max`, bloquea cobros accidentales Pay-as-You-Go (`zai/*`, 3P Grok, `MiniMax-M4-Highspeed`), aísla `GROK_CLAUDE_*_ENABLED=0` (`1.34 s` API), extrae `step_finish.tokens` en OpenCode y `export.json` en Mistral Vibe, y opera `mmx` determinísticamente con `MMX_CONFIG_DIR` efímero desde Secret Manager.

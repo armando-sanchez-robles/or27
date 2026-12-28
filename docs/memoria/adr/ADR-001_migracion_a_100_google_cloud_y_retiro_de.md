@@ -1,0 +1,3 @@
+### `ADR-001` · Migración a 100 % Google Cloud y retiro de Docker local / doble nube permanente
+- **Contexto:** OR27 inició con SQLite dentro de OneDrive, Docker Desktop local y un piloto intermedio en Azure ACI (`build-v1`). Mantener OneDrive sobre bases SQLite provocaba bloqueos de sincronización, Docker local no se usaría y sostener dos nubes duplicaba complejidad.
+- **Decisión:** Migrar persistencia, contenedores, multimodalidad, observabilidad y gobierno al 100 % sobre **Google Cloud (`or27-lab-2026`)** combinándolo con **Google AI Ultra 20x + 30 TB**. Los módulos históricos de Azure se conservan solo como compatibilidad de suite offline sin gasto activo.

@@ -1,0 +1,36 @@
+### Inventario vivo verificado de suscripción MiniMax M Plan (`Explore` · \$55/mes · `3x Go`) — `MiniMax-M4`, `MiniMax-H3` Video, `Speech 2.8 HD`, `mmx 1.0.19` y MiniMax Code
+
+> **Estado de integración en OR27:** *Discovery completado e integrado formalmente en [PLAN_ITERACION_7.md](../../../../docs/planes_historicos/PLAN_ITERACION_7.md) con **cero secretos almacenados en código, memoria ni logs** como la **7ma suscripción plana** y la **8va familia matemática frontera independiente (`minimax`)**, además del Estudio Generativo Multimodal (`MiniMax-H3` Video 2K + `speech-2.8-hd` + `music-3.0` + cuota en vivo `mmx quota`), en espera de inventariar la siguiente suscripción del usuario.*
+
+#### A. Identidad de suscripción, regla de cuotas `Explore` (`3x Go`) y telemetría oficial en vivo (`mmx quota show`)
+- **Suscripción confirmada:** **MiniMax M Plan — nivel `Explore` (\$55 USD/mes · `3× Go usage`)** autenticada mediante credencial M Plan (`sk-cp-*`, ya presente localmente en `~/.local/share/opencode/auth.json` bajo `minimax` apuntando a `https://api.minimax.io/anthropic/v1`).
+- **Ventaja operativa diferencial del nivel `Explore`:** **SIN límite móvil de 5 horas (`No 5-hour limit`)** sobre **`MiniMax-M4`**, la **familia `H3` (Video 2K + Imagen)** y **`DeepSeek V4.1 Flash`** — descuentan únicamente de la bolsa semanal de 7 días (`3x Go`), igualando a ChatGPT Pro \$200 como segundo pilar inmune a bloqueos de 5 horas.
+- **Telemetría oficial de cuota verificada hoy en vivo (`mmx quota show --output json`, `rc=0`):** devuelve en tiempo real `current_interval_remaining_percent = 99 %` y `current_weekly_remaining_percent = 99 %` (`status_msg = "success"`), permitiendo conectar una guarda exacta de cuota real en `app/finops.py` y `#finops`.
+
+#### B. Modelos frontera de texto/código/visión (`opencode -m minimax/*`) y motores generativos multimodales (`mmx 1.0.19`) verificados
+1. **Modelos de Razonamiento y Código sondeados hoy en vivo (`rc=0` por `stdin` en `opencode 1.19.3`):**
+
+| Modelo sondeado en vivo | Familia y Arquitectura | Ventana, salida máxima y modalidades | Variantes (`--variant`) y cuota `Explore` | Resultado sonda en vivo | Rol estratégico óptimo en OR27 |
+|---|---|---|---|---|---|
+| **`minimax/MiniMax-M4`** *(Flagship `2026-12-03`)* | **8va Familia Independiente (`minimax`)** · **`2.74T MoE`** (`66B` activos) | **`1,000,000` (1M) ctx** *(400k recomendado ahorro cuota)* · **`262,144` (`256k`) salida** · `texto + imagen + video` | `low`, `medium`, `high`, `xhigh`, `max` · **Sin tope de 5 h** | **`rc=0` en `6.68 s`** | **8va familia independiente** para ingeniería larga (salida continua de **`256k`**, el doble de Claude/GLM), análisis de video/imagen y consenso sin topes de 5 h |
+| **`minimax/DeepSeek-Flash`** *(`DeepSeek V4.1 Flash 1214`)* | **Familia `deepseek`** (redundancia cruzada con QwenCloud) | **`1,000,000` (1M) ctx** · **`393,216` (`384k`) salida** · `texto + imagen` | `low`, `high`, `max` · **Sin tope de 5 h** | **`rc=0` en `8.52 s`** | Respaldo entre nubes (`MiniMax` ↔ `QwenCloud`) para bucles rápidos de código/revisión sin gastar cuota de 5 h |
+| **`minimax/MiniMax-M3.1-Flash`** | Familia `minimax-m-flash` | **`1,000,000` (1M) ctx** · **`524,288` (`512k`) salida** · `texto + imagen + video` | `low`..`max` *(consume ventana 5 h + semanal)* | **`rc=0` en `7.13 s`** | Peldaño `economico` multimodal con salida masiva de hasta `512k` tokens |
+| **`minimax/MiniMax-M3`** | Familia `minimax-m` | **`1,000,000` (1M) ctx** · **`524,288` (`512k`) salida** · `texto + imagen + video` | `none`, `thinking` | **`rc=0` en `8.36 s`** | Respaldo estable adicional de la familia MiniMax |
+| `minimax/MiniMax-M4-Highspeed` | Tier superior fuera de `Explore` | `1M` ctx / `256k` out | Devuelve `APIError 2013 unknown model` en `Explore` | `rc=1` (`HTTP 400`) | **Excluir del catálogo activo** para evitar reintentos fallidos |
+
+2. **Capacidades Generativas Multimodales Exclusivas en Tarifa Plana (`mmx-cli 1.0.19` sobre `api.minimax.io`):**
+   - **Video IA 2K con Audio Estéreo Nativo (`mmx video generate --model MiniMax-H3`, sin límite de 5 h):** `4–15 s`, relaciones `21:9`, `16:9`, `9:16`, `1:1`, *text-to-video*, *image-to-video* (`--image`, `--last-frame` `Hailuo-02`), consistencia de personaje (`--subject-image` `S2V-01`) y referencias multimodales (`--reference-image/video/audio`). **Cubre por primera vez en OR27 la producción nativa de video `.mp4` en tarifa plana.**
+   - **Síntesis de Voz HD (`mmx speech synthesize` · `speech-2.8-hd`):** locución profesional `.mp3/.wav` desde archivo o `stdin`.
+   - **Generación Musical Completa (`mmx music generate` · `music-3.0`):** canciones vocales con etiquetas estructurales (`[Intro]`, `[Verse]`, `[Chorus]`) o pistas instrumentales hasta 5 min.
+   - **Generación de Imagen Consistente (`mmx image generate` · `H3 Image` / `image-01`):** `--subject-ref`, `--seed` reproducible y dimensiones `[512..2048]` cubiertas por el plan (ahorrando créditos Vertex `\$0.04/img` en lotes).
+   - **Búsqueda Web y Visión del Coding Plan (`mmx search query --output json` verificado hoy `rc=0` sobre `/v1/coding_plan/search` + `mmx vision describe`).**
+
+#### C. Estado local en `~/.minimax` y `~/.mmx`, alerta de privacidad/secretos y las 4 brechas actuales en OR27
+1. **Hallazgos de configuración y seguridad local:**
+   - **Bloqueo de `mmx 1.0.19` por OAuth caducado en `~/.mmx/config.json`:** `inventario/adicionales.json` tenía a `mmx` deshabilitado (*"Sin sesión autenticada"*) porque `~/.mmx/config.json` conserva un token OAuth expirado el `2026-08-13` que hace fallar a `mmx` con `rc=3` incluso si se define `MINIMAX_API_KEY`. Al aislar `MMX_CONFIG_DIR` en un directorio temporal efímero alimentado desde Secret Manager (`or27-minimax-mplan-key`), `mmx` respondió hoy `rc=0` inmediato.
+   - **Alerta de privacidad en `~/.minimax/config.yaml` (MiniMax Code Desktop/TUI):** la instalación local en `~/.minimax/` (con 30 `.builtin-skills` y `config.yaml`) tiene actualmente **`dataContribution.enabled: true`**. Por higiene Zero-Trust de OR27 debe cambiarse a `false`, y dado que la llave `sk-cp-*` fue pegada en el chat, se recomienda rotarla en la consola de MiniMax y guardarla únicamente en **Google Cloud Secret Manager (`or27-minimax-mplan-key`)**.
+2. **Las 4 brechas actuales en OR27:**
+   - Ningún perfil `minimax/*` (`MiniMax-M4`, `MiniMax-M3.1-Flash`, `DeepSeek-Flash`) está registrado en `inventario/perfiles_adicionales.json` (desperdiciando la **8va familia independiente sin límite de 5 horas**).
+   - `mmx` figura en `inventario/adicionales.json` solo con `MiniMax-M3` y marcado sin sesión, sin adaptador determinista en `app/` para generación asíncrona verificada de **Video `MiniMax-H3` + Voz `speech-2.8-hd` + Música `music-3.0`**.
+   - `app/finops.py` no consulta aún `mmx quota show --output json` para proteger la cuota semanal compartida entre video `H3` y código `M4`.
+   - `inventario/precios_modelos.json` no incluye la familia `"minimax"` (`MiniMax-M4`: `\$0.80` input / `\$0.05` caché / `\$3.10` output por 1M; `MiniMax-M3.1-Flash`: `\$0.15` / `\$0.015` / `\$0.60`; `MiniMax-H3`: `\$0.08/s` 768p y `\$0.13/s` 2K; `speech-2.8-hd`: `\$0.08/1k` chars; `music-3.0`: `\$0.15/pista`) ni cubre las rutas M Plan (`desembolso_neto_usd = $0.00`).

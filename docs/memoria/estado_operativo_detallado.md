@@ -1,0 +1,12 @@
+# Estado operativo detallado (cabecera histórica de la memoria)
+
+> Texto íntegro de la cabecera que tenía la memoria antes de partirla el 28-dic-2026. El resumen vigente está en [MEMORIA_DISENO_OR27.md](../../MEMORIA_DISENO_OR27.md) y [RECORDATORIO_SESION.md](../../RECORDATORIO_SESION.md).
+
+
+**Última actualización:** 2026-12-28  
+**Estado operativo:** **`OR27 v7.1.0` (`ADR-048`)** · **Plano de Control Local de Nodo Único en Windows 11 (`9` CLIs sobre `9` Suscripciones Planas + `10` Familias Matemáticas Primarias [+ `codebuddy` auxiliar] + Secretos y Llave HMAC `event_log` en DPAPI fuera de OneDrive + Auth Positiva sin Bypass CSRF + Multi-Tenant Transversal + `CSP` estricta `:8765` + Preview Aislado `:8766` con Ticket HMAC)** + **Persistencia Dual en Google Cloud (`or27-lab-2026`, `us-central1`: Cloud SQL PostgreSQL 16 + `pgvector` con migraciones transaccionales `0001..0007`, o SQLite WAL fuera de OneDrive respaldada en caliente contra Google Cloud Storage `gs://.../sqlite-sync/` con `SHA-256` y CAS `if_generation_match`)** + **Runner Políglota sin `curl` con `unshare(CLONE_NEWNET)` y `8` Carriles Canónicos** + **Módulo `#empresas` Congelado Intacto como Demo Experimental `v7.0.0`** · **Batería integral 100 % hermética en verde (`56/56` suites offline [incluida Suite #56 Adversaria] + `node --test app/test_ui_helpers.mjs` + `Eval Gate 6/6` [semillas E2E `dictaminar()` + Clopper-Pearson 95 %] + `Postgres 16 + pgvector` en GitHub Actions CI)**  
+**Documentos hermanos:** [README.md](../../README.md) · [PLAN_ITERACION_15.md](../../PLAN_ITERACION_15.md) · [PLAN_MAESTRO_OR27.md](../../PLAN_MAESTRO_OR27.md) · [PLAN_ITERACION_14.md](../../docs/planes_historicos/PLAN_ITERACION_14.md) · [INVESTIGACION_ENTERPRISE_GENAI.md](../../INVESTIGACION_ENTERPRISE_GENAI.md) · [INVESTIGACION_PROVEEDORES_ECOSISTEMA_OR27.md](../../INVESTIGACION_PROVEEDORES_ECOSISTEMA_OR27.md) · [PLAN_ITERACION_8.md](../../docs/planes_historicos/PLAN_ITERACION_8.md) · [RECORDATORIO_SESION.md](../../RECORDATORIO_SESION.md)
+
+> **Propósito de este documento:** servir como **memoria única y permanente de diseño** de OR27. Todo lo que se revise, decida, descarte, corrija o proponga en las sesiones de trabajo debe registrarse aquí (como *Architecture Decision Record* o entrada fechada en la bitácora) para conservar el contexto completo entre conversaciones y contar con respaldo técnico inmediato para entrevistas de **AI Solutions Architect**.
+
+---

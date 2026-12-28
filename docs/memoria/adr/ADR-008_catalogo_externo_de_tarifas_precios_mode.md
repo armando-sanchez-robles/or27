@@ -1,0 +1,3 @@
+### `ADR-008` · Catálogo externo de tarifas (`precios_modelos.json`) y conciliación BigQuery FOCUS 1.1
+- **Contexto:** Hardcodear precios de tokens en Python genera deuda técnica inmediata y fallos de auditoría financiera.
+- **Decisión:** Externalizar todas las tarifas, umbrales y multiplicadores regionales en [precios_modelos.json](../../../inventario/precios_modelos.json) con `fecha_vigencia` y `fuente_oficial_url`, protegido por una prueba AST (`verificar_finops.py`) que prohíbe literales flotantes de precios en `app/finops.py`. Conciliar contra BigQuery (`or27_finops.v_focus_1_1`) exigiendo filtros de partición temporal y `maximumBytesBilled = 50 MiB`.

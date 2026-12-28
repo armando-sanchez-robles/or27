@@ -1,0 +1,4 @@
+### `ADR-009` · Gobierno de API Keys a escala mediante Broker Nativo vs. Apigee X (Trade-off de costo)
+- **Contexto:** Apigee X + AI Gateway resuelve llaves virtuales corporativas pero cuesta ~USD \$300–\$1,500+/mes por entorno activo, inviable para un laboratorio personal permanente.
+- **Decisión (`app/gobierno_claves.py`):** Construir un broker nativo de **Virtual API Keys (`or27_vk_*`)** respaldado por Cloud SQL + *pepper* HMAC en Secret Manager (\$0/mes), con lista blanca `allowed_models`, cuotas RPM/TPM, presupuesto por `tenant_id`, **rotación dual con ventana de gracia sin caída** e inspector de restricciones en `apikeys.googleapis.com`.
+- **Qué se pierde (respuesta honesta de arquitecto):** distribución global en POPs de borde (*edge*), portal externo autogestionado para desarrolladores terceros y monetización nativa de Apigee.

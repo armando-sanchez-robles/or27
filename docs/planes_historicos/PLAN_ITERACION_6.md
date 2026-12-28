@@ -2,7 +2,7 @@
 
 **Fecha:** 2026-12-21  
 **Base actual:** OR27 v4.2 (`or27-lab-2026`, `us-central1`) · **CI en GitHub Actions en verde (19/19 suites offline + caos MAST + UI)**  
-**Documento de origen:** [INVESTIGACION_ENTERPRISE_GENAI.md](INVESTIGACION_ENTERPRISE_GENAI.md)  
+**Documento de origen:** [INVESTIGACION_ENTERPRISE_GENAI.md](../../INVESTIGACION_ENTERPRISE_GENAI.md)  
 **Estado de este plan:** **Propuesta en espera de aprobación del usuario (Paso 2 — cero código de producto modificado todavía).**
 
 ---

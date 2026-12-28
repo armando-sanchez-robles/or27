@@ -1,6 +1,6 @@
 # OR27 · Segunda iteración
 
-El [inventario operativo](inventario/README.md) determina los perfiles que se pueden usar. La prueba de regresión es la petición real de crear un archivo de texto con los patrones de diseño de agentes de IA.
+El [inventario operativo](../../inventario/README.md) determina los perfiles que se pueden usar. La prueba de regresión es la petición real de crear un archivo de texto con los patrones de diseño de agentes de IA.
 
 ## Problemas observados
 
