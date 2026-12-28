@@ -118,7 +118,33 @@ def validar_catalogo_precios(datos: dict) -> dict:
         if not math.isfinite(val) or val <= 0:
             raise ErrorCatalogoFinOps(f"presupuestos_defecto.{campo_pres} debe ser > 0.")
 
-    # U-3.2: Validar secciones de cuotas, bolsas, guardas y metadatos de vigencia/fuente oficial por sección
+    # U-3.2 + I15-3.1 (C2): Validar obligatoriamente metadatos por sección, por familia y tipo de cambio MXN->USD
+    fx_meta = datos.get("tipo_cambio_referencial")
+    if not isinstance(fx_meta, dict):
+        raise ErrorCatalogoFinOps("Falta la sección obligatoria 'tipo_cambio_referencial' con vigencia y fuente oficial.")
+    tc_val = float(fx_meta.get("mxn_por_usd", 0))
+    if not math.isfinite(tc_val) or tc_val <= 0.0:
+        raise ErrorCatalogoFinOps("tipo_cambio_referencial.mxn_por_usd debe ser > 0.")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(fx_meta.get("fecha_vigencia") or "")):
+        raise ErrorCatalogoFinOps("tipo_cambio_referencial.fecha_vigencia inválido.")
+    if not str(fx_meta.get("fuente_oficial_url") or "").startswith("https://"):
+        raise ErrorCatalogoFinOps("tipo_cambio_referencial.fuente_oficial_url debe ser HTTPS.")
+
+    meta_fam = datos.get("metadatos_familias")
+    if not isinstance(meta_fam, dict) or not meta_fam:
+        raise ErrorCatalogoFinOps("Falta la sección obligatoria 'metadatos_familias' con fecha_vigencia y fuente_oficial_url por familia.")
+    familias_usadas = {str(v["familia"]) for v in datos["familias_respaldo"].values()} | {
+        str(v["familia"]) for v in datos["modelos"].values()
+    }
+    for fam_k in sorted(familias_usadas):
+        info_f = meta_fam.get(fam_k)
+        if not isinstance(info_f, dict):
+            raise ErrorCatalogoFinOps(f"Faltan metadatos_familias para la familia {fam_k!r}.")
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(info_f.get("fecha_vigencia") or "")):
+            raise ErrorCatalogoFinOps(f"metadatos_familias.{fam_k}.fecha_vigencia inválido.")
+        if not str(info_f.get("fuente_oficial_url") or "").startswith("https://"):
+            raise ErrorCatalogoFinOps(f"metadatos_familias.{fam_k}.fuente_oficial_url debe ser HTTPS.")
+
     secciones_cuotas = (
         "bolsas_creditos_api",
         "cuotas_modal",
@@ -139,18 +165,21 @@ def validar_catalogo_precios(datos: dict) -> dict:
         "cuotas_kaggle",
         "guardas_cuota",
         "conectores_cero_cuenta_fase1",
+        "gobierno_claves_defecto",
+        "conciliacion_focus",
     )
     meta_sec = datos.get("metadatos_secciones")
-    if isinstance(meta_sec, dict):
-        for sec in secciones_cuotas:
-            if sec in datos:
-                info_m = meta_sec.get(sec)
-                if not isinstance(info_m, dict):
-                    raise ErrorCatalogoFinOps(f"Faltan metadatos_secciones para {sec!r}.")
-                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(info_m.get("fecha_vigencia") or "")):
-                    raise ErrorCatalogoFinOps(f"metadatos_secciones.{sec}.fecha_vigencia inválido.")
-                if not str(info_m.get("fuente_oficial_url") or "").startswith("https://"):
-                    raise ErrorCatalogoFinOps(f"metadatos_secciones.{sec}.fuente_oficial_url debe ser HTTPS.")
+    if not isinstance(meta_sec, dict):
+        raise ErrorCatalogoFinOps("Falta la sección obligatoria 'metadatos_secciones'.")
+    for sec in secciones_cuotas:
+        if sec in datos:
+            info_m = meta_sec.get(sec)
+            if not isinstance(info_m, dict):
+                raise ErrorCatalogoFinOps(f"Faltan metadatos_secciones para {sec!r}.")
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(info_m.get("fecha_vigencia") or "")):
+                raise ErrorCatalogoFinOps(f"metadatos_secciones.{sec}.fecha_vigencia inválido.")
+            if not str(info_m.get("fuente_oficial_url") or "").startswith("https://"):
+                raise ErrorCatalogoFinOps(f"metadatos_secciones.{sec}.fuente_oficial_url debe ser HTTPS.")
     for sec in secciones_cuotas:
         bloque = datos.get(sec)
         if bloque is None:
@@ -216,7 +245,7 @@ def _inferir_familia(identificador: str) -> str:
     ):
         if pref in limpio:
             return fam
-    return "gemini"
+    return "desconocida"
 
 
 def resolver_tarifa_modelo(
@@ -225,7 +254,7 @@ def resolver_tarifa_modelo(
     familia: str = "",
     catalogo: dict | None = None,
 ) -> tuple[str, dict]:
-    """Resuelve la tarifa aplicable buscando coincidencia exacta, prefijo normalizado o respaldo de familia."""
+    """Resuelve la tarifa aplicable buscando coincidencia exacta, prefijo normalizado o respaldo explícito (sin caer a gemini en silencio)."""
     cat = catalogo or cargar_catalogo_precios()
     modelos = cat["modelos"]
     respaldos = cat["familias_respaldo"]
@@ -251,8 +280,9 @@ def resolver_tarifa_modelo(
     fam_efectiva = (familia or _inferir_familia(candidato)).casefold()
     if fam_efectiva in respaldos:
         return f"familia:{fam_efectiva}", respaldos[fam_efectiva]
-    primera_fam = next(iter(respaldos))
-    return f"familia:{primera_fam}", respaldos[primera_fam]
+    if "desconocida" in respaldos:
+        return "familia:desconocida", respaldos["desconocida"]
+    raise ErrorCatalogoFinOps(f"No existe tarifa ni respaldo 'desconocida' para el modelo {modelo!r}.")
 
 
 def estimar_tokens_texto(texto: str, *, catalogo: dict | None = None) -> int:
@@ -327,9 +357,8 @@ def calcular_costo_operacion(
     tasa_img = float(tarifa["imagen_por_unidad_usd"])
 
     mult_map = cat["multiplicadores_region"]
-    mult_reg = float(mult_map.get(region, mult_map.get("global", 1.0)))
-    bolsas = cat.get("bolsas_creditos_api") if isinstance(cat.get("bolsas_creditos_api"), dict) else {}
-    factor_batch = float(bolsas.get("descuento_batch_api_ratio", 1.0)) if es_batch else 1.0
+    mult_reg = float(mult_map[region] if region in mult_map else mult_map["global"])
+    factor_batch = float(valor_catalogo("bolsas_creditos_api", "descuento_batch_api_ratio", catalogo=cat)) if es_batch else 1.0
 
     costo_in = (in_tok / ESCALA_MILLON) * tasa_in * mult_reg * factor_batch
     costo_out = (out_tok / ESCALA_MILLON) * tasa_out * mult_reg * factor_batch
@@ -339,22 +368,26 @@ def calcular_costo_operacion(
     costo_img = imgs * tasa_img
 
     inf = cat["infraestructura"]
-    costo_compute = (
-        max(0.0, float(vcpu_segundos)) * float(inf["cloud_run_vcpu_segundo_usd"])
-        + max(0.0, float(gib_segundos)) * float(inf["cloud_run_gib_segundo_usd"])
-        + max(0.0, float(gpu_l4_segundos)) * float(inf["cloud_run_l4_gpu_segundo_usd"])
-        + max(0.0, float(colab_ccu)) * float(inf["colab_ccu_unidad_usd"])
-    )
+    cli_norm = (proveedor_cli or "").strip().casefold()
+    rutas_gcp = {x.casefold() for x in cat.get("rutas_facturadas_gcp_creditos", ())}
+    # C3: Solo imputar cómputo Cloud Run/Colab cuando el proveedor pertenece realmente a GCP (nunca en E2B/Modal externos)
+    if cli_norm == "e2b-sandbox":
+        costo_compute = 0.0
+    else:
+        costo_compute = (
+            max(0.0, float(vcpu_segundos)) * float(inf["cloud_run_vcpu_segundo_usd"])
+            + max(0.0, float(gib_segundos)) * float(inf["cloud_run_gib_segundo_usd"])
+            + max(0.0, float(gpu_l4_segundos)) * float(inf["cloud_run_l4_gpu_segundo_usd"])
+            + max(0.0, float(colab_ccu)) * float(inf["colab_ccu_unidad_usd"])
+        )
 
     calculado_lista = costo_in + costo_out + costo_cr + costo_cw + costo_rs + costo_img + costo_compute
-    cli_norm = (proveedor_cli or "").strip().casefold()
     if cli_norm in ("kaggle-ai-models", "kaggle-compute", "modal-compute", "deepgram-api", "e2b-sandbox", "gemini-api", "vertex") and costo_reportado_proveedor_usd is not None and costo_reportado_proveedor_usd > 0:
         api_equivalente = max(calculado_lista, float(costo_reportado_proveedor_usd))
     elif costo_reportado_proveedor_usd is not None and costo_reportado_proveedor_usd > 0 and calculado_lista == 0.0:
         api_equivalente = float(costo_reportado_proveedor_usd)
     else:
         api_equivalente = calculado_lista
-    rutas_gcp = {x.casefold() for x in cat.get("rutas_facturadas_gcp_creditos", ())}
     suscripcion_plana = resolver_suscripcion_plana(proveedor_cli, modelo, catalogo=cat)
 
     # U-3.6: Mistral Vibe autenticado por API key sin suscripción pagada (has_paid_vibe_entitlement=False) NO es $0 plano
@@ -451,7 +484,7 @@ def calcular_costo_operacion(
         desembolso_neto = 0.0
         modalidad_cobertura = "upstash_free_sin_tarjeta"
     elif cli_norm == "e2b-sandbox":
-        gcp_bruto = costo_compute
+        gcp_bruto = 0.0
         desembolso_neto, modalidad_cobertura = _aplicar_bolsa_creditos(api_equivalente, "e2b_hobby_creditos_100usd", "e2b_payg_excedente")
     elif cli_norm == "gemini-api":
         gcp_bruto = costo_compute
@@ -464,6 +497,7 @@ def calcular_costo_operacion(
 
     ahorro_ultra = max(0.0, api_equivalente - desembolso_neto)
 
+    meta_fam = (cat.get("metadatos_familias") or {}).get(tarifa["familia"]) or {}
     return {
         "api_equivalente_usd": round(api_equivalente, 8),
         "gcp_bruto_usd": round(gcp_bruto, 8),
@@ -477,8 +511,8 @@ def calcular_costo_operacion(
         "region": region,
         "multiplicador_region": mult_reg,
         "pricing_version": cat["version_catalogo"],
-        "fecha_vigencia": cat["fecha_vigencia"],
-        "fuente_oficial_url": cat["fuente_oficial_url"],
+        "fecha_vigencia": str(tarifa.get("fecha_vigencia") or meta_fam.get("fecha_vigencia") or cat["fecha_vigencia"]),
+        "fuente_oficial_url": str(tarifa.get("fuente_oficial_url") or meta_fam.get("fuente_oficial_url") or cat["fuente_oficial_url"]),
         "tokens": {
             "input": in_tok,
             "output": out_tok,
@@ -577,13 +611,14 @@ def extraer_tokens_dict_uso(uso: dict | None) -> dict:
     rs_separado = _entero_no_negativo(
         uso.get("reasoning_tokens")
         or uso.get("reasoningTokens")
-        or uso.get("reasoning_output_tokens")
         or uso.get("thoughtsTokenCount")
         or uso.get("reasoning")
     )
+    # C3: En OpenAI Responses / Codex CLI `reasoning_output_tokens` ya viene incluido dentro de `output_tokens`
     rs_incluido = _entero_no_negativo(
         comp_details.get("reasoning_tokens")
         or out_details.get("reasoning_tokens")
+        or uso.get("reasoning_output_tokens")
     )
     if rs_separado > 0 and rs_incluido == 0:
         rs_tok = rs_separado
@@ -794,6 +829,322 @@ def conteo_ledger_proveedor_periodo(*, proveedor: str, desde_ts: float, hasta_ts
     return int(round(_sumar_columna_ledger_sql(columna=col, desde_ts=desde_ts, hasta_ts=hasta_ts, proveedor=proveedor)))
 
 
+_RESERVAS_TABLA_LISTA: set[str] = set()
+_RESERVA_CUOTA_LOCK = threading.Lock()
+
+
+def asegurar_tabla_reservas_cuota() -> None:
+    clave_db = "postgres" if es_postgres() else f"sqlite:{db.DB}"
+    with _TABLA_LOCK:
+        if clave_db in _RESERVAS_TABLA_LISTA:
+            return
+        if es_postgres():
+            from .almacen import postgres
+
+            with postgres.conexion_pg() as conn:
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS orquestador.connector_quota_reservations (
+                        id TEXT PRIMARY KEY,
+                        provider TEXT NOT NULL,
+                        metric TEXT NOT NULL,
+                        model_scope TEXT NOT NULL DEFAULT '',
+                        units DOUBLE PRECISION NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'reserved',
+                        expires_at DOUBLE PRECISION NOT NULL,
+                        created DOUBLE PRECISION NOT NULL
+                    )"""
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS connector_quota_res_idx ON orquestador.connector_quota_reservations (provider, metric, status, expires_at)"
+                )
+        else:
+            db.DB.parent.mkdir(parents=True, exist_ok=True)
+            with db.conexion() as conn:
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS connector_quota_reservations (
+                        id TEXT PRIMARY KEY,
+                        provider TEXT NOT NULL,
+                        metric TEXT NOT NULL,
+                        model_scope TEXT NOT NULL DEFAULT '',
+                        units REAL NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'reserved',
+                        expires_at REAL NOT NULL,
+                        created REAL NOT NULL
+                    )"""
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS connector_quota_res_idx ON connector_quota_reservations (provider, metric, status, expires_at)"
+                )
+        _RESERVAS_TABLA_LISTA.add(clave_db)
+
+
+def _expr_metrica_cuota_sql(metrica: str) -> str:
+    mapa = {
+        "operaciones_count": "COUNT(*)",
+        "api_equivalente_usd": "COALESCE(SUM(api_equivalente_usd), 0)",
+        "input_tokens": "COALESCE(SUM(CASE WHEN input_tokens > 0 THEN input_tokens ELSE 1 END), 0)",
+        "total_tokens_activos": "COALESCE(SUM(input_tokens + output_tokens + reasoning_tokens), 0)",
+        "imagenes": "COALESCE(SUM(imagenes), 0)",
+    }
+    if metrica not in mapa:
+        raise ValueError(f"Métrica de cuota SQL desconocida: {metrica!r}")
+    return mapa[metrica]
+
+
+def _construir_where_cuota_sql(
+    *,
+    proveedor: str,
+    desde_ts: float,
+    hasta_ts: float,
+    modelo_contiene: str = "",
+    modelos_excluir: tuple[str, ...] = (),
+    ph: str = "?",
+) -> tuple[str, tuple]:
+    clauses = [f"created >= {ph}", f"created <= {ph}", f"LOWER(provider) = {ph}"]
+    params: list = [float(desde_ts), float(hasta_ts), proveedor.strip().casefold()]
+    if modelo_contiene:
+        clauses.append(f"LOWER(model) LIKE {ph}")
+        params.append(f"%{modelo_contiene.strip().casefold()}%")
+    for excl in modelos_excluir or ():
+        if excl.strip():
+            clauses.append(f"LOWER(model) NOT LIKE {ph}")
+            params.append(f"%{excl.strip().casefold()}%")
+    return " AND ".join(clauses), tuple(params)
+
+
+def consultar_uso_conector_sql(
+    proveedor: str,
+    *,
+    tope_preventivo: float,
+    metrica: str = "operaciones_count",
+    desde_ts: float = 0.0,
+    hasta_ts: float | None = None,
+    modelo_contiene: str = "",
+    modelos_excluir: tuple[str, ...] = (),
+) -> dict:
+    """Consulta uso directo en SQL (incluyendo reservas activas) con semántica estricta FAIL-CLOSED (C4)."""
+    prov = (proveedor or "").strip().casefold()
+    tope = float(tope_preventivo)
+    expr = _expr_metrica_cuota_sql(metrica)
+    ahora = time.time()
+    fin = float(hasta_ts) if hasta_ts is not None else (ahora + 60)
+    scope = (modelo_contiene or ("!" + ",".join(modelos_excluir) if modelos_excluir else "")).strip().casefold()
+    try:
+        asegurar_tabla_finops()
+        asegurar_tabla_reservas_cuota()
+        if es_postgres():
+            from .almacen import postgres
+
+            where_sql, params = _construir_where_cuota_sql(
+                proveedor=prov,
+                desde_ts=desde_ts,
+                hasta_ts=fin,
+                modelo_contiene=modelo_contiene,
+                modelos_excluir=modelos_excluir,
+                ph="%s",
+            )
+            with postgres.conexion_pg() as conn:
+                fila = conn.execute(f"SELECT {expr} AS val FROM orquestador.cost_ledger WHERE {where_sql}", params).fetchone()
+                fila_r = conn.execute(
+                    """SELECT COALESCE(SUM(units), 0) AS rval FROM orquestador.connector_quota_reservations
+                       WHERE provider = %s AND metric = %s AND model_scope = %s AND status = 'reserved' AND expires_at > %s AND created >= %s""",
+                    (prov, metrica, scope, ahora, float(desde_ts)),
+                ).fetchone()
+                usado = float((fila or {}).get("val") or 0.0) + float((fila_r or {}).get("rval") or 0.0)
+        else:
+            where_sql, params = _construir_where_cuota_sql(
+                proveedor=prov,
+                desde_ts=desde_ts,
+                hasta_ts=fin,
+                modelo_contiene=modelo_contiene,
+                modelos_excluir=modelos_excluir,
+                ph="?",
+            )
+            with db.conexion() as conn:
+                fila = conn.execute(f"SELECT {expr} AS val FROM cost_ledger WHERE {where_sql}", params).fetchone()
+                fila_r = conn.execute(
+                    """SELECT COALESCE(SUM(units), 0) AS rval FROM connector_quota_reservations
+                       WHERE provider = ? AND metric = ? AND model_scope = ? AND status = 'reserved' AND expires_at > ? AND created >= ?""",
+                    (prov, metrica, scope, ahora, float(desde_ts)),
+                ).fetchone()
+                usado = float(fila["val"] or 0.0) + float(fila_r["rval"] or 0.0)
+        return {
+            "proveedor": prov,
+            "metrica": metrica,
+            "usado": round(usado, 8),
+            "tope_preventivo": tope,
+            "restante_preventivo": round(max(0.0, tope - usado), 8),
+            "permitido": usado < tope,
+        }
+    except Exception as exc:
+        return {
+            "proveedor": prov,
+            "metrica": metrica,
+            "usado": tope,
+            "tope_preventivo": tope,
+            "restante_preventivo": 0.0,
+            "permitido": False,
+            "error_fail_closed": type(exc).__name__,
+        }
+
+
+def verificar_y_reservar_cuota_conector(
+    proveedor: str,
+    *,
+    tope_preventivo: float,
+    unidades: float = 1.0,
+    metrica: str = "operaciones_count",
+    desde_ts: float = 0.0,
+    hasta_ts: float | None = None,
+    modelo_contiene: str = "",
+    modelos_excluir: tuple[str, ...] = (),
+    ttl_reserva_s: int = 180,
+) -> dict:
+    """Verifica y reserva cuota atómicamente en SQL (`BEGIN IMMEDIATE` / advisory lock) y falla cerrado ante errores (C4)."""
+    import sqlite3
+    import uuid
+
+    prov = (proveedor or "").strip().casefold()
+    tope = float(tope_preventivo)
+    req_u = max(0.0, float(unidades))
+    expr = _expr_metrica_cuota_sql(metrica)
+    ahora = time.time()
+    fin = float(hasta_ts) if hasta_ts is not None else (ahora + 60)
+    expira = ahora + max(1, int(ttl_reserva_s))
+    scope = (modelo_contiene or ("!" + ",".join(modelos_excluir) if modelos_excluir else "")).strip().casefold()
+    res_id = f"qres-{uuid.uuid4().hex}"
+
+    with _RESERVA_CUOTA_LOCK:
+        try:
+            asegurar_tabla_finops()
+            asegurar_tabla_reservas_cuota()
+            if es_postgres():
+                from .almacen import postgres
+
+                where_sql, params = _construir_where_cuota_sql(
+                    proveedor=prov,
+                    desde_ts=desde_ts,
+                    hasta_ts=fin,
+                    modelo_contiene=modelo_contiene,
+                    modelos_excluir=modelos_excluir,
+                    ph="%s",
+                )
+                with postgres.conexion_pg() as conn:
+                    conn.execute("SELECT pg_advisory_xact_lock(270099)")
+                    conn.execute(
+                        "DELETE FROM orquestador.connector_quota_reservations WHERE expires_at <= %s",
+                        (ahora,),
+                    )
+                    fila = conn.execute(f"SELECT {expr} AS val FROM orquestador.cost_ledger WHERE {where_sql}", params).fetchone()
+                    fila_r = conn.execute(
+                        """SELECT COALESCE(SUM(units), 0) AS rval FROM orquestador.connector_quota_reservations
+                           WHERE provider = %s AND metric = %s AND model_scope = %s AND status = 'reserved' AND expires_at > %s AND created >= %s""",
+                        (prov, metrica, scope, ahora, float(desde_ts)),
+                    ).fetchone()
+                    usado = float((fila or {}).get("val") or 0.0) + float((fila_r or {}).get("rval") or 0.0)
+                    proyectado = round(usado + req_u, 8)
+                    if proyectado <= tope:
+                        conn.execute(
+                            """INSERT INTO orquestador.connector_quota_reservations
+                               (id, provider, metric, model_scope, units, status, expires_at, created)
+                               VALUES (%s, %s, %s, %s, %s, 'reserved', %s, %s)""",
+                            (res_id, prov, metrica, scope, req_u, expira, ahora),
+                        )
+                        permitido = True
+                    else:
+                        res_id = ""
+                        permitido = False
+            else:
+                where_sql, params = _construir_where_cuota_sql(
+                    proveedor=prov,
+                    desde_ts=desde_ts,
+                    hasta_ts=fin,
+                    modelo_contiene=modelo_contiene,
+                    modelos_excluir=modelos_excluir,
+                    ph="?",
+                )
+                conn_sq = sqlite3.connect(db.DB, timeout=30, isolation_level=None)
+                conn_sq.row_factory = sqlite3.Row
+                try:
+                    conn_sq.execute("PRAGMA busy_timeout=30000")
+                    conn_sq.execute("BEGIN IMMEDIATE")
+                    conn_sq.execute("DELETE FROM connector_quota_reservations WHERE expires_at <= ?", (ahora,))
+                    fila = conn_sq.execute(f"SELECT {expr} AS val FROM cost_ledger WHERE {where_sql}", params).fetchone()
+                    fila_r = conn_sq.execute(
+                        """SELECT COALESCE(SUM(units), 0) AS rval FROM connector_quota_reservations
+                           WHERE provider = ? AND metric = ? AND model_scope = ? AND status = 'reserved' AND expires_at > ? AND created >= ?""",
+                        (prov, metrica, scope, ahora, float(desde_ts)),
+                    ).fetchone()
+                    usado = float(fila["val"] or 0.0) + float(fila_r["rval"] or 0.0)
+                    proyectado = round(usado + req_u, 8)
+                    if proyectado <= tope:
+                        conn_sq.execute(
+                            """INSERT INTO connector_quota_reservations
+                               (id, provider, metric, model_scope, units, status, expires_at, created)
+                               VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?)""",
+                            (res_id, prov, metrica, scope, req_u, expira, ahora),
+                        )
+                        conn_sq.execute("COMMIT")
+                        permitido = True
+                    else:
+                        conn_sq.execute("ROLLBACK")
+                        res_id = ""
+                        permitido = False
+                except Exception:
+                    try:
+                        conn_sq.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                    raise
+                finally:
+                    conn_sq.close()
+
+            return {
+                "proveedor": prov,
+                "metrica": metrica,
+                "usado": round(usado, 8),
+                "unidades_solicitadas": req_u,
+                "proyectado": proyectado,
+                "tope_preventivo": tope,
+                "restante_preventivo": round(max(0.0, tope - (proyectado if permitido else usado)), 8),
+                "permitido": permitido,
+                "reserva_id": res_id,
+            }
+        except Exception as exc:
+            return {
+                "proveedor": prov,
+                "metrica": metrica,
+                "usado": tope,
+                "unidades_solicitadas": req_u,
+                "proyectado": round(tope + req_u, 8),
+                "tope_preventivo": tope,
+                "restante_preventivo": 0.0,
+                "permitido": False,
+                "reserva_id": "",
+                "error_fail_closed": type(exc).__name__,
+            }
+
+
+def liberar_reserva_cuota_conector(reserva_id: str) -> None:
+    """Elimina una reserva temporal una vez que la operación se asentó en cost_ledger o abortó antes de consumir."""
+    rid = (reserva_id or "").strip()
+    if not rid:
+        return
+    with _RESERVA_CUOTA_LOCK:
+        try:
+            asegurar_tabla_reservas_cuota()
+            if es_postgres():
+                from .almacen import postgres
+
+                with postgres.conexion_pg() as conn:
+                    conn.execute("DELETE FROM orquestador.connector_quota_reservations WHERE id = %s", (rid,))
+            else:
+                with db.conexion() as conn:
+                    conn.execute("DELETE FROM connector_quota_reservations WHERE id = ?", (rid,))
+        except Exception:
+            pass
+
+
 def listar_costos_tarea(task_id: str) -> list[dict]:
     if not task_id:
         return []
@@ -978,6 +1329,19 @@ def registrar_uso_y_costo(
         "acumulado_tarea": acumulado,
         "created": ahora,
     }
+    if calculo["familia"] == "desconocida":
+        eventos.BUS.emitir(
+            task_id or "finops-sistema",
+            "DIAGNOSTIC_SIGNAL",
+            {
+                "signal": "FINOPS_UNCATEGORIZED_MODEL",
+                "provider": proveedor_cli,
+                "model": modelo,
+                "tarifa_resuelta": calculo["tarifa_resuelta"],
+            },
+            turno=int(turno or 1),
+            actor="finops",
+        )
     if emitir_sse and task_id:
         eventos.BUS.emitir(
             task_id,
@@ -1526,6 +1890,12 @@ def resumen_tablero_finops(*, tenant_id: str = "", limite_tareas: int = 25, ahor
     costo_no_aprobadas = round(sum(v["api_equivalente_usd"] for v in no_aprobadas), 8)
     promedio_aprobada = round(costo_aprobadas / len(aprobadas), 8) if aprobadas else 0.0
 
+    federacion = estado_suscripciones_y_guardas(filas_mes=filas, catalogo=cat, ahora_ts=ts_ref)
+    costo_subs_declarado = float(federacion["costo_suscripciones_mensual_declarado_usd"])
+    api_lista_mes = float(mes["api_equivalente_usd"])
+    desembolso_mes = float(mes["desembolso_neto_usd"])
+    ahorro_neto_real = round(api_lista_mes - desembolso_mes - costo_subs_declarado, 8)
+
     return {
         "generado_ts": ts_ref,
         "catalogo": {
@@ -1536,9 +1906,13 @@ def resumen_tablero_finops(*, tenant_id: str = "", limite_tareas: int = 25, ahor
         },
         "hoy": hoy,
         "mes": mes,
+        "api_lista_equivalente_usd": api_lista_mes,
+        "costo_suscripciones_mensual_declarado_usd": costo_subs_declarado,
+        "ahorro_bruto_lista_vs_desembolso_usd": round(api_lista_mes - desembolso_mes, 8),
+        "ahorro_neto_real_usd": ahorro_neto_real,
         "presupuesto": presupuesto,
         "alerta_cloud_billing": ultima_alerta_cloud_billing(),
-        "federacion_suscripciones": estado_suscripciones_y_guardas(filas_mes=filas, catalogo=cat, ahora_ts=ts_ref),
+        "federacion_suscripciones": federacion,
         "economia_unitaria": {
             "tareas_con_costo": len(por_tarea_acc),
             "tareas_aprobadas": len(aprobadas),
@@ -1746,6 +2120,7 @@ def estado_suscripciones_y_guardas(
             catalogo_subs[s["id"]] = {
                 "id": s["id"],
                 "nombre": s.get("nombre") or s["id"],
+                "costo_mensual_declarado_usd": float(s.get("costo_mensual_declarado_usd") or 0.0),
                 "operaciones": 0,
                 "total_tokens": 0,
                 "ahorro_usd": 0.0,
@@ -1777,17 +2152,15 @@ def estado_suscripciones_y_guardas(
         if cob in ("mistral_vibe", "mistral_api_key_payg") or str(f.get("provider") or "").casefold() == "vibe":
             gasto_vibe_mes = round(gasto_vibe_mes + api_eq, 8)
 
-    guardas_cfg = cat.get("guardas_cuota") if isinstance(cat.get("guardas_cuota"), dict) else {}
-    bolsas_cfg = cat.get("bolsas_creditos_api") if isinstance(cat.get("bolsas_creditos_api"), dict) else {}
     vibe_auth = inspeccionar_modo_autenticacion_vibe()
-    tope_grok = float(guardas_cfg.get("grok_semanal_max_api_eq_usd", 1.0))
-    tope_vibe_api = float(guardas_cfg.get("vibe_api_key_mensual_max_api_eq_usd", 1.0))
+    tope_grok = float(valor_catalogo("guardas_cuota", "grok_semanal_max_api_eq_usd", catalogo=cat))
+    tope_vibe_api = float(valor_catalogo("guardas_cuota", "vibe_api_key_mensual_max_api_eq_usd", catalogo=cat))
 
     cuota_mmx = {"disponible": False, "consultada": False}
     if incluir_cuota_viva_mmx:
         from . import minimax_multimodal
 
-        umbral_mm = int(guardas_cfg.get("minimax_semanal_min_pct", 1))
+        umbral_mm = int(valor_catalogo("guardas_cuota", "minimax_semanal_min_pct", catalogo=cat))
         cuota_mmx = {"consultada": True, **minimax_multimodal.consultar_cuota_minimax(umbral_alerta_semanal_pct=umbral_mm)}
 
     gasto_gcp_mes = round(
@@ -1853,45 +2226,51 @@ def estado_suscripciones_y_guardas(
     estado_ti = {k: v for k, v in estado_ti_raw.items() if k != "lista_simbolos_mes"}
     estado_nv = nvidia_nim_integracion.estado_cuota_mensual_nvidia_nim(ahora_ts=ts_ref, catalogo=cat)
 
+    costo_subs_total = round(sum(float(v["costo_mensual_declarado_usd"]) for v in catalogo_subs.values()), 8)
+    api_eq_subs_mes = round(sum(float(v["api_equivalente_usd"]) for v in catalogo_subs.values()), 8)
+
     return {
         "total_suscripciones_registradas": len(catalogo_subs),
+        "costo_suscripciones_mensual_declarado_usd": costo_subs_total,
+        "api_lista_equivalente_suscripciones_usd": api_eq_subs_mes,
+        "ahorro_neto_suscripciones_usd": round(api_eq_subs_mes - costo_subs_total, 8),
         "suscripciones": list(catalogo_subs.values()),
         "bolsas_creditos_mensuales": {
             "gcp_100usd": {
-                "credito_usd": float(bolsas_cfg.get("gcp_creditos_mensuales_usd", 1.0)),
+                "credito_usd": float(valor_catalogo("bolsas_creditos_api", "gcp_creditos_mensuales_usd", catalogo=cat)),
                 "consumido_usd": gasto_gcp_mes,
             },
             "anthropic_api_100usd": {
-                "credito_usd": float(bolsas_cfg.get("anthropic_api_creditos_mensuales_usd", 1.0)),
-                "tope_preventivo_usd": float(bolsas_cfg.get("anthropic_api_tope_preventivo_usd", 1.0)),
+                "credito_usd": float(valor_catalogo("bolsas_creditos_api", "anthropic_api_creditos_mensuales_usd", catalogo=cat)),
+                "tope_preventivo_usd": float(valor_catalogo("bolsas_creditos_api", "anthropic_api_tope_preventivo_usd", catalogo=cat)),
                 "consumido_usd": gasto_claude_api,
             },
             "openai_api_200usd": {
-                "credito_usd": float(bolsas_cfg.get("openai_api_creditos_mensuales_usd", 1.0)),
-                "tope_preventivo_usd": float(bolsas_cfg.get("openai_api_tope_preventivo_usd", 1.0)),
+                "credito_usd": float(valor_catalogo("bolsas_creditos_api", "openai_api_creditos_mensuales_usd", catalogo=cat)),
+                "tope_preventivo_usd": float(valor_catalogo("bolsas_creditos_api", "openai_api_tope_preventivo_usd", catalogo=cat)),
                 "consumido_usd": gasto_openai_api,
             },
             "kaggle_ai_models_100usd": {
-                "credito_usd": float(bolsas_cfg.get("kaggle_ai_models_mensual_usd", 1.0)),
-                "tope_preventivo_usd": float(bolsas_cfg.get("kaggle_ai_models_mensual_tope_preventivo_usd", 1.0)),
-                "diario_credito_usd": float(bolsas_cfg.get("kaggle_ai_models_diario_usd", 1.0)),
-                "diario_tope_preventivo_usd": float(bolsas_cfg.get("kaggle_ai_models_diario_tope_preventivo_usd", 1.0)),
+                "credito_usd": float(valor_catalogo("bolsas_creditos_api", "kaggle_ai_models_mensual_usd", catalogo=cat)),
+                "tope_preventivo_usd": float(valor_catalogo("bolsas_creditos_api", "kaggle_ai_models_mensual_tope_preventivo_usd", catalogo=cat)),
+                "diario_credito_usd": float(valor_catalogo("bolsas_creditos_api", "kaggle_ai_models_diario_usd", catalogo=cat)),
+                "diario_tope_preventivo_usd": float(valor_catalogo("bolsas_creditos_api", "kaggle_ai_models_diario_tope_preventivo_usd", catalogo=cat)),
                 "consumido_hoy_usd": gasto_kaggle_dia,
                 "consumido_usd": gasto_kaggle_mes,
             },
             "modal_starter_30usd": {
-                "credito_usd": float(bolsas_cfg.get("modal_starter_creditos_mensuales_usd", 1.0)),
-                "tope_preventivo_usd": float(bolsas_cfg.get("modal_starter_tope_preventivo_usd", 1.0)),
+                "credito_usd": float(valor_catalogo("bolsas_creditos_api", "modal_starter_creditos_mensuales_usd", catalogo=cat)),
+                "tope_preventivo_usd": float(valor_catalogo("bolsas_creditos_api", "modal_starter_tope_preventivo_usd", catalogo=cat)),
                 "consumido_usd": gasto_modal_mes,
             },
             "deepgram_200usd_sin_caducidad": {
-                "credito_usd": float(bolsas_cfg.get("deepgram_creditos_sin_caducidad_usd", 1.0)),
-                "tope_preventivo_usd": float(bolsas_cfg.get("deepgram_tope_preventivo_usd", 1.0)),
+                "credito_usd": float(valor_catalogo("bolsas_creditos_api", "deepgram_creditos_sin_caducidad_usd", catalogo=cat)),
+                "tope_preventivo_usd": float(valor_catalogo("bolsas_creditos_api", "deepgram_tope_preventivo_usd", catalogo=cat)),
                 "consumido_acumulado_usd": gasto_deepgram_acum,
             },
             "e2b_hobby_100usd_unico": {
-                "credito_usd": float(bolsas_cfg.get("e2b_hobby_creditos_unicos_usd", 1.0)),
-                "tope_preventivo_usd": float(bolsas_cfg.get("e2b_hobby_tope_preventivo_usd", 1.0)),
+                "credito_usd": float(valor_catalogo("bolsas_creditos_api", "e2b_hobby_creditos_unicos_usd", catalogo=cat)),
+                "tope_preventivo_usd": float(valor_catalogo("bolsas_creditos_api", "e2b_hobby_tope_preventivo_usd", catalogo=cat)),
                 "consumido_acumulado_usd": gasto_e2b_acum,
             },
         },

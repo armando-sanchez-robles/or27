@@ -51,10 +51,58 @@ def puerto_preview_local() -> int:
     return PUERTO_PREVIEW_DEFECTO
 
 
-def url_preview_local(task_id: str, subpath: str = "") -> str:
+def url_preview_local(task_id: str, subpath: str = "", *, pv_ticket: str = "") -> str:
     sufijo = (subpath or "").lstrip("/")
     base = f"http://127.0.0.1:{puerto_preview_local()}/preview/{task_id}/"
-    return base + sufijo if sufijo else base
+    url = base + sufijo if sufijo else base
+    if pv_ticket:
+        sep = "&" if "?" in url else "?"
+        url = f"{url}{sep}pv_ticket={pv_ticket}"
+    return url
+
+
+def generar_ticket_preview_hmac(
+    task_id: str,
+    tenant_id: str,
+    *,
+    ttl_s: int = 7200,
+    ahora_ts: float | None = None,
+) -> str:
+    """Emite un ticket efímero HMAC-SHA256 que vincula una sesión `:8766/preview/{tid}/` a su tenant propietario (C5)."""
+    import hmac
+    from . import secretos_gcp
+
+    pepper, _ = secretos_gcp.obtener_pepper_hmac_claves()
+    exp = int((time.time() if ahora_ts is None else float(ahora_ts)) + max(60, int(ttl_s)))
+    ten = (tenant_id or "personal").strip() or "personal"
+    msg = f"pv-v1|{task_id}|{ten}|{exp}".encode("utf-8")
+    sig = hmac.new(pepper, msg, hashlib.sha256).hexdigest()
+    return f"pv1.{exp}.{sig}"
+
+
+def verificar_ticket_preview_hmac(
+    task_id: str,
+    tenant_id: str,
+    ticket: str,
+    *,
+    ahora_ts: float | None = None,
+) -> bool:
+    """Verifica el ticket HMAC efímero de acceso al sandbox `:8766/preview/{tid}/`."""
+    import hmac
+    from . import secretos_gcp
+
+    partes = (ticket or "").strip().split(".")
+    if len(partes) != 3 or partes[0] != "pv1" or not partes[1].isdigit():
+        return False
+    exp = int(partes[1])
+    ahora = time.time() if ahora_ts is None else float(ahora_ts)
+    if ahora > exp:
+        return False
+    pepper, _ = secretos_gcp.obtener_pepper_hmac_claves()
+    ten = (tenant_id or "personal").strip() or "personal"
+    msg = f"pv-v1|{task_id}|{ten}|{exp}".encode("utf-8")
+    esperado = hmac.new(pepper, msg, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(partes[2], esperado)
 
 
 class ErrorPreviewGCP(RuntimeError):

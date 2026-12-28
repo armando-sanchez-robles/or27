@@ -102,9 +102,11 @@ def consultar_cuota_minimax(
     *,
     runner=None,
     gestor: secretos_gcp.GestorSecretosGCP | None = None,
-    umbral_alerta_semanal_pct: int = 20,
+    umbral_alerta_semanal_pct: int | None = None,
 ) -> dict:
     """Consulta en vivo `mmx quota show --output json` devolviendo porcentajes restantes de ventana e intervalo semanal."""
+    if umbral_alerta_semanal_pct is None:
+        umbral_alerta_semanal_pct = int(finops.valor_catalogo("guardas_cuota", "minimax_semanal_min_pct"))
     cmd_base = _binario_mmx() if runner is None else ("mmx",)
     if not cmd_base:
         return {

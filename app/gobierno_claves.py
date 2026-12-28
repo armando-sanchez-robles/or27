@@ -17,10 +17,13 @@ from .almacen import es_postgres
 from .seguridad_gcp import ErrorSeguridadGCP, PROYECTO_AUTORIZADO, cargar_config_gcp, credenciales_gcp
 
 PREFIJO_VIRTUAL_KEY = "or27_vk_"
-MAX_EDAD_CLAVE_GCP_DIAS = 90
 _TABLAS_GOB_LISTAS: set[str] = set()
 _GOB_LOCK = threading.Lock()
 _CALLBACKS_AUDITORIA: list = []
+
+
+def _max_edad_clave_gcp_dias() -> int:
+    return int(finops.valor_catalogo("gobierno_claves_defecto", "max_edad_clave_gcp_dias"))
 
 
 class ErrorGobiernoClave(PermissionError):
@@ -66,9 +69,9 @@ def asegurar_tablas_gobierno() -> None:
                             nombre TEXT NOT NULL,
                             tenant_id TEXT NOT NULL,
                             allowed_models JSONB NOT NULL DEFAULT '[]'::jsonb,
-                            rpm_limit INTEGER NOT NULL DEFAULT 60,
-                            tpm_limit INTEGER NOT NULL DEFAULT 250000,
-                            max_daily_usd DOUBLE PRECISION NOT NULL DEFAULT 15.0,
+                            rpm_limit INTEGER NOT NULL DEFAULT 0,
+                            tpm_limit INTEGER NOT NULL DEFAULT 0,
+                            max_daily_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0,
                             modo_finops TEXT NOT NULL DEFAULT 'simulacion_paralela',
                             status TEXT NOT NULL DEFAULT 'active',
                             replaced_by TEXT NOT NULL DEFAULT '',
@@ -109,9 +112,9 @@ def asegurar_tablas_gobierno() -> None:
                         nombre TEXT NOT NULL,
                         tenant_id TEXT NOT NULL,
                         allowed_models TEXT NOT NULL DEFAULT '[]',
-                        rpm_limit INTEGER NOT NULL DEFAULT 60,
-                        tpm_limit INTEGER NOT NULL DEFAULT 250000,
-                        max_daily_usd REAL NOT NULL DEFAULT 15.0,
+                        rpm_limit INTEGER NOT NULL DEFAULT 0,
+                        tpm_limit INTEGER NOT NULL DEFAULT 0,
+                        max_daily_usd REAL NOT NULL DEFAULT 0.0,
                         modo_finops TEXT NOT NULL DEFAULT 'simulacion_paralela',
                         status TEXT NOT NULL DEFAULT 'active',
                         replaced_by TEXT NOT NULL DEFAULT '',
@@ -166,16 +169,18 @@ def _normalizar_fila_vk(fila: dict) -> dict:
             modelos = []
     if not isinstance(modelos, list):
         modelos = []
+    cat_def = finops.cargar_catalogo_precios().get("gobierno_claves_defecto") or {}
     return {
         "id": fila["id"],
         "key_prefix": fila["key_prefix"],
         "nombre": fila["nombre"],
         "tenant_id": fila["tenant_id"],
         "allowed_models": [str(x) for x in modelos if str(x).strip()],
-        "rpm_limit": int(fila["rpm_limit"] or 60),
-        "tpm_limit": int(fila["tpm_limit"] or 250000),
-        "max_daily_usd": float(fila["max_daily_usd"] or 15.0),
+        "rpm_limit": int(fila["rpm_limit"] or cat_def["rpm_limit"]),
+        "tpm_limit": int(fila["tpm_limit"] or cat_def["tpm_limit"]),
+        "max_daily_usd": float(fila["max_daily_usd"] or cat_def["max_daily_usd"]),
         "modo_finops": fila["modo_finops"] or "simulacion_paralela",
+        "rol": str(fila.get("rol") or "tenant"),
         "status": fila["status"],
         "replaced_by": fila.get("replaced_by") or "",
         "grace_until": fila.get("grace_until"),
@@ -210,9 +215,9 @@ def emitir_clave_virtual(
     nombre: str,
     tenant_id: str,
     allowed_models: list[str] | None = None,
-    rpm_limit: int = 60,
-    tpm_limit: int = 250_000,
-    max_daily_usd: float = 15.0,
+    rpm_limit: int | None = None,
+    tpm_limit: int | None = None,
+    max_daily_usd: float | None = None,
     modo_finops: str = "simulacion_paralela",
     ttl_dias: float | None = 90.0,
     actor: str = "admin_local",
@@ -238,9 +243,12 @@ def emitir_clave_virtual(
 
     lista_modelos = [str(m).strip() for m in (allowed_models or []) if str(m).strip()]
     expira = (ahora + float(ttl_dias) * 86400.0) if ttl_dias is not None and float(ttl_dias) > 0 else None
-    rpm = max(1, min(10_000, int(rpm_limit)))
-    tpm = max(1_000, min(50_000_000, int(tpm_limit)))
-    tope_usd = max(0.05, min(50_000.0, float(max_daily_usd)))
+    rpm_val = int(finops.valor_catalogo("gobierno_claves_defecto", "rpm_limit")) if rpm_limit is None else int(rpm_limit)
+    tpm_val = int(finops.valor_catalogo("gobierno_claves_defecto", "tpm_limit")) if tpm_limit is None else int(tpm_limit)
+    usd_val = float(finops.valor_catalogo("gobierno_claves_defecto", "max_daily_usd")) if max_daily_usd is None else float(max_daily_usd)
+    rpm = max(1, min(10_000, rpm_val))
+    tpm = max(1_000, min(50_000_000, tpm_val))
+    tope_usd = max(0.05, min(50_000.0, usd_val))
 
     if es_postgres():
         from .almacen import postgres
@@ -339,9 +347,9 @@ def emitir_clave_virtual_kimi_claw(
         nombre="external_claw_trigger · Kimi Claw Zero-Trust Bridge",
         tenant_id=tenant_id,
         allowed_models=list(MODELOS_PERMITIDOS_KIMI_CLAW_TRIGGER),
-        rpm_limit=12,
-        tpm_limit=120_000,
-        max_daily_usd=3.0,
+        rpm_limit=int(finops.valor_catalogo("gobierno_claves_defecto", "kimi_claw_rpm_limit")),
+        tpm_limit=int(finops.valor_catalogo("gobierno_claves_defecto", "kimi_claw_tpm_limit")),
+        max_daily_usd=float(finops.valor_catalogo("gobierno_claves_defecto", "kimi_claw_max_daily_usd")),
         modo_finops="simulacion_paralela",
         ttl_dias=ttl_dias,
         actor=actor,
@@ -724,7 +732,7 @@ def auditar_gcp_api_keys(*, keys_fetcher=None, ahora_ts: float | None = None) ->
                 problemas.append("SIN_RESTRICCION_API_TARGETS")
             if not tiene_red_o_app:
                 problemas.append("SIN_RESTRICCION_IP_O_APLICACION")
-        if edad_dias > MAX_EDAD_CLAVE_GCP_DIAS:
+        if edad_dias > _max_edad_clave_gcp_dias():
             problemas.append("ROTACION_VENCIDA_MAS_90_DIAS")
 
         item = {

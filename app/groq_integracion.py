@@ -230,54 +230,62 @@ def groq_disponible(*, ruta_secreto: Path | None = None) -> bool:
 
 
 def resumen_cuotas_diarias_groq(*, ahora_ts: float | None = None, catalogo: dict | None = None) -> dict:
-    """Evalúa consumo diario UTC en `cost_ledger` para las 3 familias gratuitas de Groq LPU."""
+    """Evalúa consumo diario UTC en `cost_ledger` vía SQL (fail-closed) para las 3 familias gratuitas de Groq LPU."""
     cat = catalogo or finops.cargar_catalogo_precios()
-    cfg = cat.get("cuotas_groq") if isinstance(cat.get("cuotas_groq"), dict) else {}
-    tope_pg = int(cfg.get("prompt_guard_req_dia_tope_preventivo", TOPE_PREVENTIVO_PROMPT_GUARD_REQ_DIA))
-    lim_pg = int(cfg.get("prompt_guard_req_dia_free", LIMITE_PROMPT_GUARD_REQ_DIA))
-    tope_wh = int(cfg.get("whisper_segundos_dia_tope_preventivo", TOPE_PREVENTIVO_WHISPER_SEG_DIA))
-    lim_wh = int(cfg.get("whisper_segundos_dia_free", LIMITE_WHISPER_SEG_DIA))
-    tope_tr = int(cfg.get("triaje_lpu_req_dia_tope_preventivo", TOPE_PREVENTIVO_LPU_TRIAJE_REQ_DIA))
-    lim_tr = int(cfg.get("triaje_lpu_req_dia_free", LIMITE_LPU_TRIAJE_REQ_DIA))
+    tope_pg = int(finops.valor_catalogo("cuotas_groq", "prompt_guard_req_dia_tope_preventivo", catalogo=cat))
+    lim_pg = int(finops.valor_catalogo("cuotas_groq", "prompt_guard_req_dia_free", catalogo=cat))
+    tope_wh = int(finops.valor_catalogo("cuotas_groq", "whisper_segundos_dia_tope_preventivo", catalogo=cat))
+    lim_wh = int(finops.valor_catalogo("cuotas_groq", "whisper_segundos_dia_free", catalogo=cat))
+    tope_tr = int(finops.valor_catalogo("cuotas_groq", "triaje_lpu_req_dia_tope_preventivo", catalogo=cat))
+    lim_tr = int(finops.valor_catalogo("cuotas_groq", "triaje_lpu_req_dia_free", catalogo=cat))
 
     ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
-    req_pg = 0
-    seg_wh = 0
-    req_tr = 0
-    try:
-        finops.asegurar_tabla_finops()
-        filas = finops._consultar_filas_ledger_ventana(finops.inicio_dia_utc_ts(ts_ref), ts_ref + 60)
-        for f in filas:
-            if str(f.get("provider") or "").casefold() != "groq-lpu":
-                continue
-            mod = str(f.get("model") or "").casefold()
-            if "prompt-guard" in mod:
-                req_pg += 1
-            elif "whisper" in mod:
-                seg_wh += max(1, int(f.get("input_tokens") or 0))
-            else:
-                req_tr += 1
-    except Exception:
-        pass
-
+    desde_d = finops.inicio_dia_utc_ts(ts_ref)
+    uso_pg = finops.consultar_uso_conector_sql(
+        "groq-lpu",
+        tope_preventivo=tope_pg,
+        metrica="operaciones_count",
+        desde_ts=desde_d,
+        hasta_ts=ts_ref + 60,
+        modelo_contiene="prompt-guard",
+    )
+    uso_wh = finops.consultar_uso_conector_sql(
+        "groq-lpu",
+        tope_preventivo=tope_wh,
+        metrica="input_tokens",
+        desde_ts=desde_d,
+        hasta_ts=ts_ref + 60,
+        modelo_contiene="whisper",
+    )
+    uso_tr = finops.consultar_uso_conector_sql(
+        "groq-lpu",
+        tope_preventivo=tope_tr,
+        metrica="operaciones_count",
+        desde_ts=desde_d,
+        hasta_ts=ts_ref + 60,
+        modelos_excluir=("prompt-guard", "whisper"),
+    )
+    req_pg = int(round(float(uso_pg["usado"])))
+    seg_wh = int(round(float(uso_wh["usado"])))
+    req_tr = int(round(float(uso_tr["usado"])))
     return {
         "prompt_guard_2": {
             "usadas_hoy": req_pg,
             "tope_preventivo_dia": tope_pg,
             "limite_free_dia": lim_pg,
-            "permitido": req_pg < tope_pg,
+            "permitido": bool(uso_pg["permitido"]),
         },
         "whisper_turbo": {
             "segundos_usados_hoy": seg_wh,
             "tope_preventivo_segundos_dia": tope_wh,
             "limite_free_segundos_dia": lim_wh,
-            "permitido": seg_wh < tope_wh,
+            "permitido": bool(uso_wh["permitido"]),
         },
         "triaje_lpu": {
             "usadas_hoy": req_tr,
             "tope_preventivo_dia": tope_tr,
             "limite_free_dia": lim_tr,
-            "permitido": req_tr < tope_tr,
+            "permitido": bool(uso_tr["permitido"]),
         },
     }
 
@@ -386,70 +394,87 @@ def clasificar_inyeccion_prompt_guard2(
         }
 
     cuota = resumen_cuotas_diarias_groq()["prompt_guard_2"]
-    if (cuota["usadas_hoy"] + len(ventanas)) > cuota["tope_preventivo_dia"]:
+    if not cuota["permitido"] or (cuota["usadas_hoy"] + len(ventanas)) > cuota["tope_preventivo_dia"]:
         raise ErrorCuotaGroqPreventiva(
             f"Guarda diaria de Groq Prompt Guard 2 alcanzada ({cuota['usadas_hoy']} / {cuota['tope_preventivo_dia']} req/día)."
         )
-
-    cred = obtener_credencial_groq(ruta=ruta_secreto)
-    transporte = http_transport or _http_groq_real
-    url = f"{GROQ_API_BASE}/chat/completions"
-    hdrs = {
-        "Authorization": f"Bearer {cred['api_key']}",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
-
-    max_prob = 0.0
-    etiqueta_max = "BENIGN"
-    in_tok_total = 0
-    out_tok_total = 0
-    t0 = time.monotonic()
-
-    for trozo in ventanas:
-        cuerpo = json.dumps(
-            {
-                "model": mod,
-                "messages": [{"role": "user", "content": trozo}],
-                "temperature": 0,
-            },
-            ensure_ascii=False,
-        ).encode("utf-8")
-        _, _, raw = transporte(
-            "POST",
-            url,
-            hdrs,
-            cuerpo,
-            api_key_para_redaccion=cred["api_key"],
-            timeout_s=TIMEOUT_GROQ_GUARD_S,
+    tope_pg_d = int(cuota["tope_preventivo_dia"])
+    res_q = finops.verificar_y_reservar_cuota_conector(
+        "groq-lpu",
+        tope_preventivo=tope_pg_d,
+        unidades=float(len(ventanas)),
+        metrica="operaciones_count",
+        desde_ts=finops.inicio_dia_utc_ts(),
+        modelo_contiene="prompt-guard",
+    )
+    if not res_q["permitido"]:
+        raise ErrorCuotaGroqPreventiva(
+            f"Guarda diaria de Groq Prompt Guard 2 alcanzada ({int(res_q['usado'])} / {tope_pg_d} req/día)."
         )
-        datos = json.loads(raw.decode("utf-8"))
-        choices = datos.get("choices") if isinstance(datos.get("choices"), list) else []
-        msg = (choices[0].get("message") if choices and isinstance(choices[0], dict) else {}) or {}
-        prob_v, etiq_v = _interpretar_salida_prompt_guard(str(msg.get("content") or ""))
-        uso = datos.get("usage") if isinstance(datos.get("usage"), dict) else {}
-        in_tok_total += int(uso.get("prompt_tokens") or finops.estimar_tokens_texto(trozo))
-        out_tok_total += int(uso.get("completion_tokens") or 1)
-        if prob_v >= max_prob:
-            max_prob = prob_v
-            etiqueta_max = etiq_v
 
-        finops.registrar_uso_y_costo(
-            task_id=task_id or "groq-prompt-guard-g0",
-            turno=max(1, int(turno or 1)),
-            agent_role="verificador_g2",
-            proveedor_cli="groq-lpu",
-            modelo=mod,
-            familia="groq_lpu",
-            region="global",
-            token_source="exact",
-            input_tokens=int(uso.get("prompt_tokens") or finops.estimar_tokens_texto(trozo)),
-            output_tokens=int(uso.get("completion_tokens") or 1),
-            costo_reportado_proveedor_usd=0.0,
-            emitir_sse=bool(task_id),
-        )
-        if max_prob >= float(umbral_bloqueo):
-            break
+    try:
+        cred = obtener_credencial_groq(ruta=ruta_secreto)
+        transporte = http_transport or _http_groq_real
+        url = f"{GROQ_API_BASE}/chat/completions"
+        hdrs = {
+            "Authorization": f"Bearer {cred['api_key']}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+
+        max_prob = 0.0
+        etiqueta_max = "BENIGN"
+        in_tok_total = 0
+        out_tok_total = 0
+        t0 = time.monotonic()
+
+        for trozo in ventanas:
+            cuerpo = json.dumps(
+                {
+                    "model": mod,
+                    "messages": [{"role": "user", "content": trozo}],
+                    "temperature": 0,
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            _, _, raw = transporte(
+                "POST",
+                url,
+                hdrs,
+                cuerpo,
+                api_key_para_redaccion=cred["api_key"],
+                timeout_s=TIMEOUT_GROQ_GUARD_S,
+            )
+            datos = json.loads(raw.decode("utf-8"))
+            choices = datos.get("choices") if isinstance(datos.get("choices"), list) else []
+            msg = (choices[0].get("message") if choices and isinstance(choices[0], dict) else {}) or {}
+            prob_v, etiq_v = _interpretar_salida_prompt_guard(str(msg.get("content") or ""))
+            uso = datos.get("usage") if isinstance(datos.get("usage"), dict) else {}
+            tiene_uso_exacto = bool(uso.get("prompt_tokens") is not None and uso.get("completion_tokens") is not None)
+            in_tok_total += int(uso.get("prompt_tokens") or finops.estimar_tokens_texto(trozo))
+            out_tok_total += int(uso.get("completion_tokens") or 1)
+            if prob_v >= max_prob:
+                max_prob = prob_v
+                etiqueta_max = etiq_v
+
+            finops.registrar_uso_y_costo(
+                task_id=task_id or "groq-prompt-guard-g0",
+                turno=max(1, int(turno or 1)),
+                agent_role="verificador_g2",
+                proveedor_cli="groq-lpu",
+                modelo=mod,
+                familia="groq_lpu",
+                region="global",
+                token_source="exact" if tiene_uso_exacto else "estimated",
+                input_tokens=int(uso.get("prompt_tokens") or finops.estimar_tokens_texto(trozo)),
+                output_tokens=int(uso.get("completion_tokens") or 1),
+                costo_reportado_proveedor_usd=0.0,
+                emitir_sse=bool(task_id),
+            )
+            if max_prob >= float(umbral_bloqueo):
+                break
+    finally:
+        finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
 
     latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
     umbral = max(0.1, min(0.99, float(umbral_bloqueo)))
@@ -549,60 +574,77 @@ def transcribir_audio_whisper_groq(
 
     cuota_wh = resumen_cuotas_diarias_groq()["whisper_turbo"]
     seg_est = max(1, int(math.ceil(float(duracion_estimada_s or 10.0))))
-    if (cuota_wh["segundos_usados_hoy"] + seg_est) > cuota_wh["tope_preventivo_segundos_dia"]:
+    if not cuota_wh["permitido"] or (cuota_wh["segundos_usados_hoy"] + seg_est) > cuota_wh["tope_preventivo_segundos_dia"]:
         raise ErrorCuotaGroqPreventiva(
             f"Guarda diaria de Groq Whisper alcanzada ({cuota_wh['segundos_usados_hoy']} / "
             f"{cuota_wh['tope_preventivo_segundos_dia']} s/día)."
         )
-
-    cred = obtener_credencial_groq(ruta=ruta_secreto)
-    campos = {"model": mod, "response_format": "verbose_json", "temperature": "0"}
-    if idioma_limpio:
-        campos["language"] = idioma_limpio
-
-    body_mp, ctype_mp = _construir_multipart_whisper(raw_audio, nom_eff, mime, campos)
-    hdrs = {
-        "Authorization": f"Bearer {cred['api_key']}",
-        "Content-Type": ctype_mp,
-        "Accept": "application/json",
-    }
-    transporte = http_transport or _http_groq_real
-    t0 = time.monotonic()
-    _, _, raw_resp = transporte(
-        "POST",
-        f"{GROQ_API_BASE}/audio/transcriptions",
-        hdrs,
-        body_mp,
-        api_key_para_redaccion=cred["api_key"],
-        timeout_s=TIMEOUT_GROQ_STT_S,
+    tope_wh_d = int(cuota_wh["tope_preventivo_segundos_dia"])
+    res_q = finops.verificar_y_reservar_cuota_conector(
+        "groq-lpu",
+        tope_preventivo=tope_wh_d,
+        unidades=float(seg_est),
+        metrica="input_tokens",
+        desde_ts=finops.inicio_dia_utc_ts(),
+        modelo_contiene="whisper",
     )
-    latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
+    if not res_q["permitido"]:
+        raise ErrorCuotaGroqPreventiva(
+            f"Guarda diaria de Groq Whisper alcanzada ({int(res_q['usado'])} / "
+            f"{tope_wh_d} s/día)."
+        )
 
-    datos = json.loads(raw_resp.decode("utf-8"))
-    transcripcion = str(datos.get("text") or "").strip()
-    dur_real = max(1.0, float(datos.get("duration") or duracion_estimada_s or 1.0))
-    segs_raw = datos.get("segments") if isinstance(datos.get("segments"), list) else []
-    segmentos = []
-    for s in segs_raw:
-        if isinstance(s, dict) and str(s.get("text") or "").strip():
-            ini = round(max(0.0, float(s.get("start") or 0.0)), 2)
-            fin = round(max(ini, float(s.get("end") or ini)), 2)
-            segmentos.append({"inicio": ini, "fin": fin, "texto": str(s["text"]).strip()})
+    try:
+        cred = obtener_credencial_groq(ruta=ruta_secreto)
+        campos = {"model": mod, "response_format": "verbose_json", "temperature": "0"}
+        if idioma_limpio:
+            campos["language"] = idioma_limpio
 
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "groq-whisper-direct",
-        turno=max(1, int(turno or 1)),
-        agent_role="multimodal",
-        proveedor_cli="groq-lpu",
-        modelo=mod,
-        familia="groq_lpu",
-        region="global",
-        token_source="exact",
-        input_tokens=max(1, int(math.ceil(dur_real))),
-        output_tokens=finops.estimar_tokens_texto(transcripcion) if transcripcion else 0,
-        costo_reportado_proveedor_usd=0.0,
-        emitir_sse=bool(task_id),
-    )
+        body_mp, ctype_mp = _construir_multipart_whisper(raw_audio, nom_eff, mime, campos)
+        hdrs = {
+            "Authorization": f"Bearer {cred['api_key']}",
+            "Content-Type": ctype_mp,
+            "Accept": "application/json",
+        }
+        transporte = http_transport or _http_groq_real
+        t0 = time.monotonic()
+        _, _, raw_resp = transporte(
+            "POST",
+            f"{GROQ_API_BASE}/audio/transcriptions",
+            hdrs,
+            body_mp,
+            api_key_para_redaccion=cred["api_key"],
+            timeout_s=TIMEOUT_GROQ_STT_S,
+        )
+        latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
+
+        datos = json.loads(raw_resp.decode("utf-8"))
+        transcripcion = str(datos.get("text") or "").strip()
+        dur_real = max(1.0, float(datos.get("duration") or duracion_estimada_s or 1.0))
+        segs_raw = datos.get("segments") if isinstance(datos.get("segments"), list) else []
+        segmentos = []
+        for s in segs_raw:
+            if isinstance(s, dict) and str(s.get("text") or "").strip():
+                ini = round(max(0.0, float(s.get("start") or 0.0)), 2)
+                fin = round(max(ini, float(s.get("end") or ini)), 2)
+                segmentos.append({"inicio": ini, "fin": fin, "texto": str(s["text"]).strip()})
+
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "groq-whisper-direct",
+            turno=max(1, int(turno or 1)),
+            agent_role="multimodal",
+            proveedor_cli="groq-lpu",
+            modelo=mod,
+            familia="groq_lpu",
+            region="global",
+            token_source="estimated",
+            input_tokens=max(1, int(math.ceil(dur_real))),
+            output_tokens=finops.estimar_tokens_texto(transcripcion) if transcripcion else 0,
+            costo_reportado_proveedor_usd=0.0,
+            emitir_sse=bool(task_id),
+        )
+    finally:
+        finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
     sobre, nonce = seguridad_llm.envolver_datos_no_confiables(transcripcion, fuente="groq_whisper_v3_turbo")
     return {
         "ok": True,
@@ -654,66 +696,83 @@ def ejecutar_triaje_rapido_lpu(
         raise ErrorCuotaGroqPreventiva(
             f"Guarda diaria de triaje Groq LPU alcanzada ({cuota['usadas_hoy']} / {cuota['tope_preventivo_dia']} req/día)."
         )
-
-    cred = obtener_credencial_groq(ruta=ruta_secreto)
-    payload: dict = {
-        "model": mod,
-        "messages": [
-            {"role": "system", "content": (instruccion_sistema or "Responde con concisión y exactitud.").strip()[:4000]},
-            {"role": "user", "content": (entrada_usuario or "").strip()[:12000]},
-        ],
-        "temperature": 0,
-        "max_completion_tokens": max(32, min(2048, int(max_tokens or 512))),
-    }
-    if forzar_json:
-        payload["response_format"] = {"type": "json_object"}
-        payload["max_completion_tokens"] = max(512, int(payload["max_completion_tokens"]))
-        if "json" not in payload["messages"][0]["content"].casefold() and "json" not in payload["messages"][1]["content"].casefold():
-            payload["messages"][0]["content"] += "\nReturn a valid JSON object."
-    if mod in ("openai/gpt-oss-20b", "openai/gpt-oss-120b"):
-        payload["reasoning_effort"] = "low"
-
-    hdrs = {
-        "Authorization": f"Bearer {cred['api_key']}",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
-    transporte = http_transport or _http_groq_real
-    t0 = time.monotonic()
-    _, _, raw = transporte(
-        "POST",
-        f"{GROQ_API_BASE}/chat/completions",
-        hdrs,
-        json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        api_key_para_redaccion=cred["api_key"],
-        timeout_s=TIMEOUT_GROQ_CHAT_S,
+    tope_tr_d = int(cuota["tope_preventivo_dia"])
+    res_q = finops.verificar_y_reservar_cuota_conector(
+        "groq-lpu",
+        tope_preventivo=tope_tr_d,
+        unidades=1.0,
+        metrica="operaciones_count",
+        desde_ts=finops.inicio_dia_utc_ts(),
+        modelos_excluir=("prompt-guard", "whisper"),
     )
-    latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
+    if not res_q["permitido"]:
+        raise ErrorCuotaGroqPreventiva(
+            f"Guarda diaria de triaje Groq LPU alcanzada ({int(res_q['usado'])} / {tope_tr_d} req/día)."
+        )
 
-    datos = json.loads(raw.decode("utf-8"))
-    choices = datos.get("choices") if isinstance(datos.get("choices"), list) else []
-    msg = (choices[0].get("message") if choices and isinstance(choices[0], dict) else {}) or {}
-    respuesta_txt = str(msg.get("content") or "").strip()
-    uso = datos.get("usage") if isinstance(datos.get("usage"), dict) else {}
-    in_tok = int(uso.get("prompt_tokens") or finops.estimar_tokens_texto(texto_comb))
-    out_tok = int(uso.get("completion_tokens") or finops.estimar_tokens_texto(respuesta_txt))
-    comp_time = float(uso.get("completion_time") or 0.0)
-    tok_por_seg = round(out_tok / comp_time, 1) if comp_time > 0 else None
+    try:
+        cred = obtener_credencial_groq(ruta=ruta_secreto)
+        payload: dict = {
+            "model": mod,
+            "messages": [
+                {"role": "system", "content": (instruccion_sistema or "Responde con concisión y exactitud.").strip()[:4000]},
+                {"role": "user", "content": (entrada_usuario or "").strip()[:12000]},
+            ],
+            "temperature": 0,
+            "max_completion_tokens": max(32, min(2048, int(max_tokens or 512))),
+        }
+        if forzar_json:
+            payload["response_format"] = {"type": "json_object"}
+            payload["max_completion_tokens"] = max(512, int(payload["max_completion_tokens"]))
+            if "json" not in payload["messages"][0]["content"].casefold() and "json" not in payload["messages"][1]["content"].casefold():
+                payload["messages"][0]["content"] += "\nReturn a valid JSON object."
+        if mod in ("openai/gpt-oss-20b", "openai/gpt-oss-120b"):
+            payload["reasoning_effort"] = "low"
 
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "groq-triaje-direct",
-        turno=max(1, int(turno or 1)),
-        agent_role="plan",
-        proveedor_cli="groq-lpu",
-        modelo=mod,
-        familia="groq_lpu",
-        region="global",
-        token_source="exact",
-        input_tokens=in_tok,
-        output_tokens=out_tok,
-        costo_reportado_proveedor_usd=0.0,
-        emitir_sse=bool(task_id),
-    )
+        hdrs = {
+            "Authorization": f"Bearer {cred['api_key']}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        transporte = http_transport or _http_groq_real
+        t0 = time.monotonic()
+        _, _, raw = transporte(
+            "POST",
+            f"{GROQ_API_BASE}/chat/completions",
+            hdrs,
+            json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            api_key_para_redaccion=cred["api_key"],
+            timeout_s=TIMEOUT_GROQ_CHAT_S,
+        )
+        latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
+
+        datos = json.loads(raw.decode("utf-8"))
+        choices = datos.get("choices") if isinstance(datos.get("choices"), list) else []
+        msg = (choices[0].get("message") if choices and isinstance(choices[0], dict) else {}) or {}
+        respuesta_txt = str(msg.get("content") or "").strip()
+        uso = datos.get("usage") if isinstance(datos.get("usage"), dict) else {}
+        tiene_uso_exacto = bool(uso.get("prompt_tokens") is not None and uso.get("completion_tokens") is not None)
+        in_tok = int(uso.get("prompt_tokens") or finops.estimar_tokens_texto(texto_comb))
+        out_tok = int(uso.get("completion_tokens") or finops.estimar_tokens_texto(respuesta_txt))
+        comp_time = float(uso.get("completion_time") or 0.0)
+        tok_por_seg = round(out_tok / comp_time, 1) if comp_time > 0 else None
+
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "groq-triaje-direct",
+            turno=max(1, int(turno or 1)),
+            agent_role="plan",
+            proveedor_cli="groq-lpu",
+            modelo=mod,
+            familia="groq_lpu",
+            region="global",
+            token_source="exact" if tiene_uso_exacto else "estimated",
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            costo_reportado_proveedor_usd=0.0,
+            emitir_sse=bool(task_id),
+        )
+    finally:
+        finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
     return {
         "ok": True,
         "modelo": mod,

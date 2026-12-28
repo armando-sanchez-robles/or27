@@ -208,43 +208,67 @@ def tiingo_disponible(*, ruta_secreto: Path | None = None) -> bool:
 
 
 def estado_cuota_tiingo(*, ahora_ts: float | None = None, catalogo: dict | None = None) -> dict:
-    """Evalúa la triple guarda de Tiingo Starter Free (45/50 req/h, 900/1,000 req/día, 450/500 símbolos/mes)."""
+    """Evalúa la triple guarda de Tiingo Starter Free en SQL (fail-closed): 45/50 req/h, 900/1,000 req/día, 450/500 símbolos/mes."""
     cat = catalogo or finops.cargar_catalogo_precios()
-    cfg = cat.get("cuotas_tiingo") if isinstance(cat.get("cuotas_tiingo"), dict) else {}
-    lim_h = int(cfg.get("req_hora_free", LIMITE_TIINGO_REQ_HORA))
-    tope_h = int(cfg.get("req_hora_tope_preventivo", TOPE_PREVENTIVO_TIINGO_REQ_HORA))
-    lim_d = int(cfg.get("req_dia_free", LIMITE_TIINGO_REQ_DIA))
-    tope_d = int(cfg.get("req_dia_tope_preventivo", TOPE_PREVENTIVO_TIINGO_REQ_DIA))
-    lim_s = int(cfg.get("simbolos_mes_free", LIMITE_TIINGO_SIMBOLOS_MES))
-    tope_s = int(cfg.get("simbolos_mes_tope_preventivo", TOPE_PREVENTIVO_TIINGO_SIMBOLOS_MES))
+    lim_h = int(finops.valor_catalogo("cuotas_tiingo", "req_hora_free", catalogo=cat))
+    tope_h = int(finops.valor_catalogo("cuotas_tiingo", "req_hora_tope_preventivo", catalogo=cat))
+    lim_d = int(finops.valor_catalogo("cuotas_tiingo", "req_dia_free", catalogo=cat))
+    tope_d = int(finops.valor_catalogo("cuotas_tiingo", "req_dia_tope_preventivo", catalogo=cat))
+    lim_s = int(finops.valor_catalogo("cuotas_tiingo", "simbolos_mes_free", catalogo=cat))
+    tope_s = int(finops.valor_catalogo("cuotas_tiingo", "simbolos_mes_tope_preventivo", catalogo=cat))
 
     ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
     inicio_dia = finops.inicio_dia_utc_ts(ts_ref)
+    inicio_mes = finops.inicio_mes_utc_ts(ts_ref)
     corte_1h = ts_ref - 3600.0
-    req_1h = 0
-    req_hoy = 0
+    uso_1h = finops.consultar_uso_conector_sql(
+        "tiingo-market",
+        tope_preventivo=tope_h,
+        metrica="operaciones_count",
+        desde_ts=corte_1h,
+        hasta_ts=ts_ref + 60,
+    )
+    uso_hoy = finops.consultar_uso_conector_sql(
+        "tiingo-market",
+        tope_preventivo=tope_d,
+        metrica="operaciones_count",
+        desde_ts=inicio_dia,
+        hasta_ts=ts_ref + 60,
+    )
+    req_1h = int(round(float(uso_1h["usado"])))
+    req_hoy = int(round(float(uso_hoy["usado"])))
     simbolos_mes: set[str] = set()
-    try:
-        finops.asegurar_tabla_finops()
-        filas = finops._consultar_filas_ledger_ventana(finops.inicio_mes_utc_ts(ts_ref), ts_ref + 60)
-        for f in filas:
-            if str(f.get("provider") or "").casefold() != "tiingo-market":
-                continue
-            creado = float(f.get("created") or 0.0)
-            if creado >= inicio_dia:
-                req_hoy += 1
-            if creado >= corte_1h:
-                req_1h += 1
-            mod = str(f.get("model") or "")
-            if mod.startswith("tiingo:"):
-                for tk_part in mod[7:].split(","):
-                    tk_clean = tk_part.strip().upper()
-                    if tk_clean:
-                        simbolos_mes.add(tk_clean)
-    except Exception:
-        pass
+    fallo_sql = ("error_fail_closed" in uso_1h) or ("error_fail_closed" in uso_hoy)
+    if not fallo_sql:
+        try:
+            from .almacen import es_postgres
+            from . import estado as db
 
-    permitido = (req_1h < tope_h) and (req_hoy < tope_d) and (len(simbolos_mes) < tope_s)
+            if es_postgres():
+                from .almacen import postgres
+
+                with postgres.conexion_pg() as conn:
+                    filas_m = conn.execute(
+                        "SELECT DISTINCT model FROM orquestador.cost_ledger WHERE LOWER(provider) = 'tiingo-market' AND created >= %s AND created <= %s",
+                        (inicio_mes, ts_ref + 60),
+                    ).fetchall()
+            else:
+                with db.conexion() as conn:
+                    filas_m = conn.execute(
+                        "SELECT DISTINCT model FROM cost_ledger WHERE LOWER(provider) = 'tiingo-market' AND created >= ? AND created <= ?",
+                        (inicio_mes, ts_ref + 60),
+                    ).fetchall()
+            for fm in filas_m:
+                mod = str(fm["model"] or "")
+                if mod.startswith("tiingo:"):
+                    for tk_part in mod[7:].split(","):
+                        tk_clean = tk_part.strip().upper()
+                        if tk_clean:
+                            simbolos_mes.add(tk_clean)
+        except Exception:
+            fallo_sql = True
+
+    permitido = (not fallo_sql) and bool(uso_1h["permitido"]) and bool(uso_hoy["permitido"]) and (len(simbolos_mes) < tope_s)
     return {
         "req_hora_free": lim_h,
         "tope_preventivo_req_hora": tope_h,
@@ -254,13 +278,13 @@ def estado_cuota_tiingo(*, ahora_ts: float | None = None, catalogo: dict | None 
         "req_usadas_hoy": req_hoy,
         "simbolos_mes_free": lim_s,
         "tope_preventivo_simbolos_mes": tope_s,
-        "simbolos_unicos_mes": len(simbolos_mes),
+        "simbolos_unicos_mes": tope_s if fallo_sql else len(simbolos_mes),
         "lista_simbolos_mes": sorted(simbolos_mes),
         "permitido": permitido,
     }
 
 
-def _verificar_guarda_tiingo(nuevos_simbolos: list[str]) -> dict:
+def _reservar_guarda_tiingo(nuevos_simbolos: list[str]) -> tuple[dict, str]:
     cuota = estado_cuota_tiingo()
     if cuota["req_usadas_1h"] >= cuota["tope_preventivo_req_hora"]:
         raise ErrorCuotaTiingoPreventiva(
@@ -276,7 +300,30 @@ def _verificar_guarda_tiingo(nuevos_simbolos: list[str]) -> dict:
         raise ErrorCuotaTiingoPreventiva(
             f"Guarda mensual de símbolos únicos en Tiingo Starter alcanzada ({len(proyectados)} > {cuota['tope_preventivo_simbolos_mes']} de {cuota['simbolos_mes_free']})."
         )
-    return cuota
+    ahora = time.time()
+    res_h = finops.verificar_y_reservar_cuota_conector(
+        "tiingo-market",
+        tope_preventivo=cuota["tope_preventivo_req_hora"],
+        unidades=1.0,
+        metrica="operaciones_count",
+        desde_ts=ahora - 3600.0,
+    )
+    if not res_h["permitido"]:
+        raise ErrorCuotaTiingoPreventiva(
+            f"Guarda horaria de Tiingo Starter alcanzada ({int(res_h['usado'])} / {cuota['tope_preventivo_req_hora']} req/h)."
+        )
+    uso_d = finops.consultar_uso_conector_sql(
+        "tiingo-market",
+        tope_preventivo=cuota["tope_preventivo_req_dia"],
+        metrica="operaciones_count",
+        desde_ts=finops.inicio_dia_utc_ts(ahora),
+    )
+    if int(round(float(uso_d["usado"]))) > cuota["tope_preventivo_req_dia"] or "error_fail_closed" in uso_d:
+        finops.liberar_reserva_cuota_conector(res_h["reserva_id"])
+        raise ErrorCuotaTiingoPreventiva(
+            f"Guarda diaria de Tiingo Starter alcanzada ({int(uso_d['usado'])} / {cuota['tope_preventivo_req_dia']} req/día)."
+        )
+    return cuota, res_h["reserva_id"]
 
 
 def _http_tiingo_real(
@@ -360,44 +407,48 @@ def obtener_precios_diarios_tiingo(
         if vf and not _FECHA_ISO_RE.fullmatch(vf.strip()):
             raise ValueError(f"{et} debe tener formato YYYY-MM-DD.")
 
-    _verificar_guarda_tiingo([tk])
-    cred = obtener_credencial_tiingo(ruta=ruta_secreto)
-    tope = max(1, min(365, int(limite or 30)))
+    _, res_id_eod = _reservar_guarda_tiingo([tk])
+    try:
+        cred = obtener_credencial_tiingo(ruta=ruta_secreto)
+        tope = max(1, min(365, int(limite or 30)))
 
-    if not fecha_inicio:
-        dias_ventana = max(60, tope * (35 if freq == "monthly" else 10 if freq == "weekly" else 370 if freq == "annually" else 2))
-        inicio_dt = datetime.now(tz=timezone.utc) - timedelta(days=min(3650, dias_ventana))
-        f_ini = inicio_dt.strftime("%Y-%m-%d")
-    else:
-        f_ini = fecha_inicio.strip()
+        if not fecha_inicio:
+            dias_ventana = max(60, tope * (35 if freq == "monthly" else 10 if freq == "weekly" else 370 if freq == "annually" else 2))
+            inicio_dt = datetime.now(tz=timezone.utc) - timedelta(days=min(3650, dias_ventana))
+            f_ini = inicio_dt.strftime("%Y-%m-%d")
+        else:
+            f_ini = fecha_inicio.strip()
 
-    params: dict[str, str] = {"startDate": f_ini, "resampleFreq": freq}
-    if fecha_fin:
-        params["endDate"] = fecha_fin.strip()
+        params: dict[str, str] = {"startDate": f_ini, "resampleFreq": freq}
+        if fecha_fin:
+            params["endDate"] = fecha_fin.strip()
 
-    transporte = http_transport or _http_tiingo_real
-    t0 = time.monotonic()
-    url_precios = f"{TIINGO_API_BASE}/tiingo/daily/{tk}/prices?{urllib.parse.urlencode(params)}"
-    datos_raw = transporte(url_precios, cred["token"])
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "tiingo-eod-p1",
-        turno=max(1, int(turno or 1)),
-        agent_role="plan",
-        proveedor_cli="tiingo-market",
-        modelo=f"tiingo:{tk}",
-        familia="tiingo",
-        region="global",
-        token_source="exact",
-        input_tokens=1,
-        output_tokens=len(datos_raw) if isinstance(datos_raw, list) else 1,
-        costo_reportado_proveedor_usd=0.0,
-        emitir_sse=bool(task_id),
-    )
+        transporte = http_transport or _http_tiingo_real
+        t0 = time.monotonic()
+        url_precios = f"{TIINGO_API_BASE}/tiingo/daily/{tk}/prices?{urllib.parse.urlencode(params)}"
+        datos_raw = transporte(url_precios, cred["token"])
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "tiingo-eod-p1",
+            turno=max(1, int(turno or 1)),
+            agent_role="plan",
+            proveedor_cli="tiingo-market",
+            modelo=f"tiingo:{tk}",
+            familia="tiingo",
+            region="global",
+            token_source="compute",
+            input_tokens=1,
+            output_tokens=len(datos_raw) if isinstance(datos_raw, list) else 1,
+            costo_reportado_proveedor_usd=0.0,
+            emitir_sse=bool(task_id),
+        )
+    finally:
+        finops.liberar_reserva_cuota_conector(res_id_eod)
 
     meta_emisor: dict = {"nombre": tk, "bolsa": "", "moneda": "USD"}
     if incluir_metadatos:
+        res_id_meta = ""
         try:
-            _verificar_guarda_tiingo([tk])
+            _, res_id_meta = _reservar_guarda_tiingo([tk])
             url_meta = f"{TIINGO_API_BASE}/tiingo/daily/{tk}"
             datos_meta = transporte(url_meta, cred["token"])
             if isinstance(datos_meta, dict):
@@ -416,7 +467,7 @@ def obtener_precios_diarios_tiingo(
                 modelo=f"tiingo:{tk}",
                 familia="tiingo",
                 region="global",
-                token_source="exact",
+                token_source="compute",
                 input_tokens=1,
                 output_tokens=1,
                 costo_reportado_proveedor_usd=0.0,
@@ -424,6 +475,8 @@ def obtener_precios_diarios_tiingo(
             )
         except (ErrorTiingoOR27, ErrorCuotaTiingoPreventiva):
             pass
+        finally:
+            finops.liberar_reserva_cuota_conector(res_id_meta)
     latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
     barras_lista = datos_raw if isinstance(datos_raw, list) else []
@@ -490,45 +543,48 @@ def obtener_cotizacion_iex_tiingo(
     if not lista_tks or len(lista_tks) > 10:
         raise ValueError("Especifica entre 1 y 10 tickers bursátiles para Tiingo IEX.")
 
-    _verificar_guarda_tiingo(lista_tks)
-    cred = obtener_credencial_tiingo(ruta=ruta_secreto)
-    transporte = http_transport or _http_tiingo_real
-    t0 = time.monotonic()
-    datos = transporte(f"{TIINGO_API_BASE}/iex/{','.join(lista_tks)}", cred["token"])
-    latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
+    _, res_id_iex = _reservar_guarda_tiingo(lista_tks)
+    try:
+        cred = obtener_credencial_tiingo(ruta=ruta_secreto)
+        transporte = http_transport or _http_tiingo_real
+        t0 = time.monotonic()
+        datos = transporte(f"{TIINGO_API_BASE}/iex/{','.join(lista_tks)}", cred["token"])
+        latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
-    filas = datos if isinstance(datos, list) else ([datos] if isinstance(datos, dict) else [])
-    cotizaciones = []
-    for c in filas:
-        if not isinstance(c, dict):
-            continue
-        cotizaciones.append(
-            {
-                "ticker": str(c.get("ticker") or "").upper(),
-                "timestamp": str(c.get("timestamp") or ""),
-                "ultimo": c.get("tngoLast") if c.get("tngoLast") is not None else c.get("last"),
-                "cierre_previo": c.get("prevClose"),
-                "open": c.get("open"),
-                "high": c.get("high"),
-                "low": c.get("low"),
-                "volume": c.get("volume"),
-            }
+        filas = datos if isinstance(datos, list) else ([datos] if isinstance(datos, dict) else [])
+        cotizaciones = []
+        for c in filas:
+            if not isinstance(c, dict):
+                continue
+            cotizaciones.append(
+                {
+                    "ticker": str(c.get("ticker") or "").upper(),
+                    "timestamp": str(c.get("timestamp") or ""),
+                    "ultimo": c.get("tngoLast") if c.get("tngoLast") is not None else c.get("last"),
+                    "cierre_previo": c.get("prevClose"),
+                    "open": c.get("open"),
+                    "high": c.get("high"),
+                    "low": c.get("low"),
+                    "volume": c.get("volume"),
+                }
+            )
+
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "tiingo-iex-p1",
+            turno=max(1, int(turno or 1)),
+            agent_role="plan",
+            proveedor_cli="tiingo-market",
+            modelo=f"tiingo:{','.join(lista_tks)}",
+            familia="tiingo",
+            region="global",
+            token_source="compute",
+            input_tokens=1,
+            output_tokens=len(cotizaciones),
+            costo_reportado_proveedor_usd=0.0,
+            emitir_sse=bool(task_id),
         )
-
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "tiingo-iex-p1",
-        turno=max(1, int(turno or 1)),
-        agent_role="plan",
-        proveedor_cli="tiingo-market",
-        modelo=f"tiingo:{','.join(lista_tks)}",
-        familia="tiingo",
-        region="global",
-        token_source="exact",
-        input_tokens=1,
-        output_tokens=len(cotizaciones),
-        costo_reportado_proveedor_usd=0.0,
-        emitir_sse=bool(task_id),
-    )
+    finally:
+        finops.liberar_reserva_cuota_conector(res_id_iex)
 
     resumen = {
         "ok": True,
@@ -568,49 +624,52 @@ def obtener_precios_cripto_tiingo(
     if freq not in FRECUENCIAS_CRIPTO_VALIDAS:
         raise ValueError(f"Frecuencia cripto inválida: {frecuencia!r}")
 
-    _verificar_guarda_tiingo([par.upper()])
-    cred = obtener_credencial_tiingo(ruta=ruta_secreto)
-    tope = max(1, min(120, int(limite or 30)))
-    inicio_dt = datetime.now(tz=timezone.utc) - timedelta(days=max(7, tope + 5))
-    params = {
-        "tickers": par,
-        "startDate": inicio_dt.strftime("%Y-%m-%d"),
-        "resampleFreq": freq,
-    }
-    transporte = http_transport or _http_tiingo_real
-    t0 = time.monotonic()
-    datos = transporte(f"{TIINGO_API_BASE}/tiingo/crypto/prices?{urllib.parse.urlencode(params)}", cred["token"])
-    latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
-
-    nodo = datos[0] if isinstance(datos, list) and datos and isinstance(datos[0], dict) else {}
-    price_data = nodo.get("priceData") if isinstance(nodo.get("priceData"), list) else []
-    barras = [
-        {
-            "fecha": str(p.get("date") or ""),
-            "open": p.get("open"),
-            "high": p.get("high"),
-            "low": p.get("low"),
-            "close": p.get("close"),
-            "volume": p.get("volume"),
+    _, res_id_cr = _reservar_guarda_tiingo([par.upper()])
+    try:
+        cred = obtener_credencial_tiingo(ruta=ruta_secreto)
+        tope = max(1, min(120, int(limite or 30)))
+        inicio_dt = datetime.now(tz=timezone.utc) - timedelta(days=max(7, tope + 5))
+        params = {
+            "tickers": par,
+            "startDate": inicio_dt.strftime("%Y-%m-%d"),
+            "resampleFreq": freq,
         }
-        for p in reversed(price_data[-tope:])
-        if isinstance(p, dict)
-    ]
+        transporte = http_transport or _http_tiingo_real
+        t0 = time.monotonic()
+        datos = transporte(f"{TIINGO_API_BASE}/tiingo/crypto/prices?{urllib.parse.urlencode(params)}", cred["token"])
+        latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "tiingo-crypto-p1",
-        turno=max(1, int(turno or 1)),
-        agent_role="plan",
-        proveedor_cli="tiingo-market",
-        modelo=f"tiingo:{par.upper()}",
-        familia="tiingo",
-        region="global",
-        token_source="exact",
-        input_tokens=1,
-        output_tokens=len(barras),
-        costo_reportado_proveedor_usd=0.0,
-        emitir_sse=bool(task_id),
-    )
+        nodo = datos[0] if isinstance(datos, list) and datos and isinstance(datos[0], dict) else {}
+        price_data = nodo.get("priceData") if isinstance(nodo.get("priceData"), list) else []
+        barras = [
+            {
+                "fecha": str(p.get("date") or ""),
+                "open": p.get("open"),
+                "high": p.get("high"),
+                "low": p.get("low"),
+                "close": p.get("close"),
+                "volume": p.get("volume"),
+            }
+            for p in reversed(price_data[-tope:])
+            if isinstance(p, dict)
+        ]
+
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "tiingo-crypto-p1",
+            turno=max(1, int(turno or 1)),
+            agent_role="plan",
+            proveedor_cli="tiingo-market",
+            modelo=f"tiingo:{par.upper()}",
+            familia="tiingo",
+            region="global",
+            token_source="compute",
+            input_tokens=1,
+            output_tokens=len(barras),
+            costo_reportado_proveedor_usd=0.0,
+            emitir_sse=bool(task_id),
+        )
+    finally:
+        finops.liberar_reserva_cuota_conector(res_id_cr)
 
     resumen = {
         "ok": True,

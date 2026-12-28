@@ -206,29 +206,32 @@ def cerebras_disponible(*, ruta_secreto: Path | None = None) -> bool:
 
 
 def resumen_cuota_diaria_cerebras(*, ahora_ts: float | None = None, catalogo: dict | None = None) -> dict:
-    """Contabiliza tokens y peticiones diarias UTC de Cerebras CS-3 contra el tope preventivo (900k / 1M tok)."""
+    """Contabiliza tokens y peticiones diarias UTC de Cerebras CS-3 en SQL (fail-closed) contra el tope preventivo."""
     cat = catalogo or finops.cargar_catalogo_precios()
-    cfg = cat.get("cuotas_cerebras") if isinstance(cat.get("cuotas_cerebras"), dict) else {}
-    lim_tok = int(cfg.get("tokens_dia_free", LIMITE_CEREBRAS_TOKENS_DIA))
-    tope_tok = int(cfg.get("tokens_dia_tope_preventivo", TOPE_PREVENTIVO_CEREBRAS_TOKENS_DIA))
-    lim_req = int(cfg.get("req_dia_free", LIMITE_CEREBRAS_REQ_DIA))
-    tope_req = int(cfg.get("req_dia_tope_preventivo", TOPE_PREVENTIVO_CEREBRAS_REQ_DIA))
+    lim_tok = int(finops.valor_catalogo("cuotas_cerebras", "tokens_dia_free", catalogo=cat))
+    tope_tok = int(finops.valor_catalogo("cuotas_cerebras", "tokens_dia_tope_preventivo", catalogo=cat))
+    lim_req = int(finops.valor_catalogo("cuotas_cerebras", "req_dia_free", catalogo=cat))
+    tope_req = int(finops.valor_catalogo("cuotas_cerebras", "req_dia_tope_preventivo", catalogo=cat))
 
     ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
-    toks_hoy = 0
-    reqs_hoy = 0
-    try:
-        finops.asegurar_tabla_finops()
-        filas = finops._consultar_filas_ledger_ventana(finops.inicio_dia_utc_ts(ts_ref), ts_ref + 60)
-        for f in filas:
-            if str(f.get("provider") or "").casefold() != "cerebras-cs3":
-                continue
-            reqs_hoy += 1
-            toks_hoy += int(f.get("input_tokens") or 0) + int(f.get("output_tokens") or 0) + int(f.get("reasoning_tokens") or 0)
-    except Exception:
-        pass
-
-    permitido = (toks_hoy < tope_tok) and (reqs_hoy < tope_req)
+    desde_d = finops.inicio_dia_utc_ts(ts_ref)
+    uso_tok = finops.consultar_uso_conector_sql(
+        "cerebras-cs3",
+        tope_preventivo=tope_tok,
+        metrica="total_tokens_activos",
+        desde_ts=desde_d,
+        hasta_ts=ts_ref + 60,
+    )
+    uso_req = finops.consultar_uso_conector_sql(
+        "cerebras-cs3",
+        tope_preventivo=tope_req,
+        metrica="operaciones_count",
+        desde_ts=desde_d,
+        hasta_ts=ts_ref + 60,
+    )
+    toks_hoy = int(round(float(uso_tok["usado"])))
+    reqs_hoy = int(round(float(uso_req["usado"])))
+    permitido = bool(uso_tok["permitido"]) and bool(uso_req["permitido"])
     return {
         "tokens_usados_hoy": toks_hoy,
         "tope_preventivo_tokens_dia": tope_tok,
@@ -334,82 +337,115 @@ def ejecutar_inferencia_cerebras_cs3(
             f"Guarda diaria de Cerebras CS-3 alcanzada ({cuota['tokens_usados_hoy']} + {est_tokens_reserva} > "
             f"{cuota['tope_preventivo_tokens_dia']} de {cuota['limite_free_tokens_dia']} tokens/día gratis)."
         )
-
-    cred = obtener_credencial_cerebras(ruta=ruta_secreto)
-    payload: dict = {
-        "model": mod,
-        "messages": [
-            {"role": "system", "content": sys_clean},
-            {"role": "user", "content": usr_clean},
-        ],
-        "temperature": 0,
-        "max_completion_tokens": max_out,
-    }
-    if forzar_json:
-        payload["response_format"] = {"type": "json_object"}
-    if mod == "gpt-oss-120b":
-        payload["reasoning_effort"] = "low"
-
-    hdrs = {
-        "Authorization": f"Bearer {cred['api_key']}",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
-    transporte = http_transport or _http_cerebras_real
-    url = f"{CEREBRAS_API_BASE}/chat/completions"
-
-    t0 = time.monotonic()
-    try:
-        _, resp_hdrs, raw = transporte(
-            "POST",
-            url,
-            hdrs,
-            json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            api_key_para_redaccion=cred["api_key"],
-            timeout_s=TIMEOUT_CEREBRAS_S,
-        )
-    except ErrorCerebrasOR27 as exc_first:
-        if "reasoning_effort" not in payload or "HTTP 400" not in str(exc_first) and "HTTP 422" not in str(exc_first):
-            raise
-        payload.pop("reasoning_effort", None)
-        _, resp_hdrs, raw = transporte(
-            "POST",
-            url,
-            hdrs,
-            json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            api_key_para_redaccion=cred["api_key"],
-            timeout_s=TIMEOUT_CEREBRAS_S,
-        )
-    latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
-
-    datos = json.loads(raw.decode("utf-8"))
-    choices = datos.get("choices") if isinstance(datos.get("choices"), list) else []
-    msg = (choices[0].get("message") if choices and isinstance(choices[0], dict) else {}) or {}
-    respuesta_txt = str(msg.get("content") or "").strip()
-    uso = datos.get("usage") if isinstance(datos.get("usage"), dict) else {}
-    in_tok = int(uso.get("prompt_tokens") or finops.estimar_tokens_texto(combinado))
-    out_tok = int(uso.get("completion_tokens") or finops.estimar_tokens_texto(respuesta_txt))
-    tinfo = datos.get("time_info") if isinstance(datos.get("time_info"), dict) else {}
-    comp_time = float(tinfo.get("completion_time") or tinfo.get("total_time") or 0.0)
-    tok_por_seg = round(out_tok / comp_time, 1) if comp_time > 0 else None
-
-    rem_tok_hdr = resp_hdrs.get("x-ratelimit-remaining-tokens-day", "")
-    rem_tok_remoto = int(rem_tok_hdr) if str(rem_tok_hdr).isdigit() else None
-
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "cerebras-cs3-direct",
-        turno=max(1, int(turno or 1)),
-        agent_role="plan",
-        proveedor_cli="cerebras-cs3",
-        modelo=mod,
-        familia="cerebras_cs3",
-        region="global",
-        token_source="exact",
-        input_tokens=in_tok,
-        output_tokens=out_tok,
-        costo_reportado_proveedor_usd=0.0,
-        emitir_sse=bool(task_id),
+    desde_hoy = finops.inicio_dia_utc_ts()
+    tope_tok_cb = int(cuota["tope_preventivo_tokens_dia"])
+    lim_tok_cb = int(cuota["limite_free_tokens_dia"])
+    tope_req_cb = int(cuota["tope_preventivo_req_dia"])
+    res_req = finops.verificar_y_reservar_cuota_conector(
+        "cerebras-cs3",
+        tope_preventivo=tope_req_cb,
+        unidades=1.0,
+        metrica="operaciones_count",
+        desde_ts=desde_hoy,
     )
+    if not res_req["permitido"]:
+        raise ErrorCuotaCerebrasPreventiva(
+            f"Guarda diaria de peticiones Cerebras CS-3 alcanzada ({int(res_req['usado'])} / {tope_req_cb} req/día)."
+        )
+    res_tok = finops.verificar_y_reservar_cuota_conector(
+        "cerebras-cs3",
+        tope_preventivo=tope_tok_cb,
+        unidades=float(est_tokens_reserva),
+        metrica="total_tokens_activos",
+        desde_ts=desde_hoy,
+    )
+    if not res_tok["permitido"]:
+        finops.liberar_reserva_cuota_conector(res_req["reserva_id"])
+        raise ErrorCuotaCerebrasPreventiva(
+            f"Guarda diaria de Cerebras CS-3 alcanzada ({int(res_tok['usado'])} + {est_tokens_reserva} > "
+            f"{tope_tok_cb} de {lim_tok_cb} tokens/día gratis)."
+        )
+
+    try:
+        cred = obtener_credencial_cerebras(ruta=ruta_secreto)
+        payload: dict = {
+            "model": mod,
+            "messages": [
+                {"role": "system", "content": sys_clean},
+                {"role": "user", "content": usr_clean},
+            ],
+            "temperature": 0,
+            "max_completion_tokens": max_out,
+        }
+        if forzar_json:
+            payload["response_format"] = {"type": "json_object"}
+        if mod == "gpt-oss-120b":
+            payload["reasoning_effort"] = "low"
+
+        hdrs = {
+            "Authorization": f"Bearer {cred['api_key']}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        transporte = http_transport or _http_cerebras_real
+        url = f"{CEREBRAS_API_BASE}/chat/completions"
+
+        t0 = time.monotonic()
+        try:
+            _, resp_hdrs, raw = transporte(
+                "POST",
+                url,
+                hdrs,
+                json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                api_key_para_redaccion=cred["api_key"],
+                timeout_s=TIMEOUT_CEREBRAS_S,
+            )
+        except ErrorCerebrasOR27 as exc_first:
+            if "reasoning_effort" not in payload or "HTTP 400" not in str(exc_first) and "HTTP 422" not in str(exc_first):
+                raise
+            payload.pop("reasoning_effort", None)
+            _, resp_hdrs, raw = transporte(
+                "POST",
+                url,
+                hdrs,
+                json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                api_key_para_redaccion=cred["api_key"],
+                timeout_s=TIMEOUT_CEREBRAS_S,
+            )
+        latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
+
+        datos = json.loads(raw.decode("utf-8"))
+        choices = datos.get("choices") if isinstance(datos.get("choices"), list) else []
+        msg = (choices[0].get("message") if choices and isinstance(choices[0], dict) else {}) or {}
+        respuesta_txt = str(msg.get("content") or "").strip()
+        uso = datos.get("usage") if isinstance(datos.get("usage"), dict) else {}
+        tiene_uso_exacto = bool(uso.get("prompt_tokens") is not None and uso.get("completion_tokens") is not None)
+        in_tok = int(uso.get("prompt_tokens") or finops.estimar_tokens_texto(combinado))
+        out_tok = int(uso.get("completion_tokens") or finops.estimar_tokens_texto(respuesta_txt))
+        tinfo = datos.get("time_info") if isinstance(datos.get("time_info"), dict) else {}
+        comp_time = float(tinfo.get("completion_time") or tinfo.get("total_time") or 0.0)
+        tok_por_seg = round(out_tok / comp_time, 1) if comp_time > 0 else None
+
+        rem_tok_hdr = resp_hdrs.get("x-ratelimit-remaining-tokens-day", "")
+        rem_tok_remoto = int(rem_tok_hdr) if str(rem_tok_hdr).isdigit() else None
+
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "cerebras-cs3-direct",
+            turno=max(1, int(turno or 1)),
+            agent_role="plan",
+            proveedor_cli="cerebras-cs3",
+            modelo=mod,
+            familia="cerebras_cs3",
+            region="global",
+            token_source="exact" if tiene_uso_exacto else "estimated",
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            costo_reportado_proveedor_usd=0.0,
+            emitir_sse=bool(task_id),
+        )
+    finally:
+        finops.liberar_reserva_cuota_conector(res_tok["reserva_id"])
+        finops.liberar_reserva_cuota_conector(res_req["reserva_id"])
 
     return {
         "ok": True,

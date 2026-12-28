@@ -202,27 +202,26 @@ def cohere_disponible(*, ruta_secreto: Path | None = None) -> bool:
 
 
 def estado_cuota_mensual_cohere(*, ahora_ts: float | None = None, catalogo: dict | None = None) -> dict:
-    """Contabiliza llamadas mensuales UTC de Cohere Rerank contra el tope preventivo (900 / 1,000)."""
+    """Contabiliza llamadas mensuales UTC de Cohere Rerank en SQL (fail-closed) contra el tope preventivo (900 / 1,000)."""
     cat = catalogo or finops.cargar_catalogo_precios()
-    cfg = cat.get("cuotas_cohere") if isinstance(cat.get("cuotas_cohere"), dict) else {}
-    lim_free = int(cfg.get("llamadas_mes_free", LIMITE_COHERE_LLAMADAS_MES))
-    tope_prev = int(cfg.get("llamadas_tope_preventivo", TOPE_PREVENTIVO_COHERE_LLAMADAS_MES))
+    lim_free = int(finops.valor_catalogo("cuotas_cohere", "llamadas_mes_free", catalogo=cat))
+    tope_prev = int(finops.valor_catalogo("cuotas_cohere", "llamadas_tope_preventivo", catalogo=cat))
 
     ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
-    usadas = 0
-    try:
-        finops.asegurar_tabla_finops()
-        filas = finops._consultar_filas_ledger_ventana(finops.inicio_mes_utc_ts(ts_ref), ts_ref + 60)
-        usadas = sum(1 for f in filas if str(f.get("provider") or "").casefold() == "cohere-rerank")
-    except Exception:
-        pass
-
+    uso = finops.consultar_uso_conector_sql(
+        "cohere-rerank",
+        tope_preventivo=tope_prev,
+        metrica="operaciones_count",
+        desde_ts=finops.inicio_mes_utc_ts(ts_ref),
+        hasta_ts=ts_ref + 60,
+    )
+    usadas = int(round(float(uso["usado"])))
     return {
         "llamadas_mes_free": lim_free,
         "tope_preventivo_llamadas": tope_prev,
         "llamadas_usadas_mes": usadas,
         "llamadas_restantes_preventivo": max(0, tope_prev - usadas),
-        "permitido": usadas < tope_prev,
+        "permitido": bool(uso["permitido"]),
     }
 
 
@@ -311,61 +310,78 @@ def reordenar_documentos_cohere(
             f"Guarda mensual de Cohere Rerank alcanzada ({cuota['llamadas_usadas_mes']} / "
             f"{cuota['tope_preventivo_llamadas']} de {cuota['llamadas_mes_free']} llamadas/mes)."
         )
-
-    cred = obtener_credencial_cohere(ruta=ruta_secreto)
-    limite_n = max(1, min(len(docs_limpios), int(top_n or len(docs_limpios))))
-    payload = {
-        "model": mod,
-        "query": q_limpia[:2000],
-        "documents": docs_limpios,
-        "top_n": limite_n,
-    }
-    hdrs = {
-        "Authorization": f"Bearer {cred['api_key']}",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
-    transporte = http_transport or _http_cohere_real
-    t0 = time.monotonic()
-    _, _, raw = transporte(
-        "POST",
-        COHERE_API_V2_RERANK,
-        hdrs,
-        json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        api_key_para_redaccion=cred["api_key"],
+    tope_co = int(cuota["tope_preventivo_llamadas"])
+    lim_co = int(cuota["llamadas_mes_free"])
+    res_q = finops.verificar_y_reservar_cuota_conector(
+        "cohere-rerank",
+        tope_preventivo=tope_co,
+        unidades=1.0,
+        metrica="operaciones_count",
+        desde_ts=finops.inicio_mes_utc_ts(),
     )
-    latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
+    if not res_q["permitido"]:
+        raise ErrorCuotaCoherePreventiva(
+            f"Guarda mensual de Cohere Rerank alcanzada ({int(res_q['usado'])} / "
+            f"{tope_co} de {lim_co} llamadas/mes)."
+        )
 
-    datos = json.loads(raw.decode("utf-8"))
-    resultados_raw = datos.get("results") if isinstance(datos.get("results"), list) else []
-    ranking = []
-    for item in resultados_raw:
-        if not isinstance(item, dict):
-            continue
-        idx = int(item.get("index", 0))
-        if 0 <= idx < len(docs_limpios):
-            ranking.append(
-                {
-                    "index_original": idx,
-                    "relevance_score": round(float(item.get("relevance_score") or 0.0), 6),
-                    "documento": docs_limpios[idx],
-                }
-            )
+    try:
+        cred = obtener_credencial_cohere(ruta=ruta_secreto)
+        limite_n = max(1, min(len(docs_limpios), int(top_n or len(docs_limpios))))
+        payload = {
+            "model": mod,
+            "query": q_limpia[:2000],
+            "documents": docs_limpios,
+            "top_n": limite_n,
+        }
+        hdrs = {
+            "Authorization": f"Bearer {cred['api_key']}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        transporte = http_transport or _http_cohere_real
+        t0 = time.monotonic()
+        _, _, raw = transporte(
+            "POST",
+            COHERE_API_V2_RERANK,
+            hdrs,
+            json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            api_key_para_redaccion=cred["api_key"],
+        )
+        latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "cohere-rerank-direct",
-        turno=max(1, int(turno or 1)),
-        agent_role="plan",
-        proveedor_cli="cohere-rerank",
-        modelo=mod,
-        familia="cohere",
-        region="global",
-        token_source="exact",
-        input_tokens=finops.estimar_tokens_texto(muestra_combinada[:24000]),
-        output_tokens=len(ranking),
-        costo_reportado_proveedor_usd=0.0,
-        emitir_sse=bool(task_id),
-    )
+        datos = json.loads(raw.decode("utf-8"))
+        resultados_raw = datos.get("results") if isinstance(datos.get("results"), list) else []
+        ranking = []
+        for item in resultados_raw:
+            if not isinstance(item, dict):
+                continue
+            idx = int(item.get("index", 0))
+            if 0 <= idx < len(docs_limpios):
+                ranking.append(
+                    {
+                        "index_original": idx,
+                        "relevance_score": round(float(item.get("relevance_score") or 0.0), 6),
+                        "documento": docs_limpios[idx],
+                    }
+                )
+
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "cohere-rerank-direct",
+            turno=max(1, int(turno or 1)),
+            agent_role="plan",
+            proveedor_cli="cohere-rerank",
+            modelo=mod,
+            familia="cohere",
+            region="global",
+            token_source="estimated",
+            input_tokens=finops.estimar_tokens_texto(muestra_combinada[:24000]),
+            output_tokens=len(ranking),
+            costo_reportado_proveedor_usd=0.0,
+            emitir_sse=bool(task_id),
+        )
+    finally:
+        finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
 
     return {
         "ok": True,

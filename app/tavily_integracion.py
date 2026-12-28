@@ -424,29 +424,26 @@ def aprovisionar_y_sellar_tavily(
 
 
 def estado_cuota_mensual_tavily(*, ahora_ts: float | None = None, catalogo: dict | None = None) -> dict:
-    """Contabiliza créditos mensuales UTC consumidos en `cost_ledger` contra el tope preventivo (900 / 1,000)."""
+    """Contabiliza créditos mensuales UTC consumidos en `cost_ledger` vía SQL (fail-closed) contra el tope preventivo (900 / 1,000)."""
     cat = catalogo or finops.cargar_catalogo_precios()
-    cfg = cat.get("cuotas_tavily") if isinstance(cat.get("cuotas_tavily"), dict) else {}
-    lim_free = int(cfg.get("creditos_mes_free", LIMITE_TAVILY_CREDITOS_MES))
-    tope_prev = int(cfg.get("creditos_mes_tope_preventivo", TOPE_PREVENTIVO_TAVILY_CREDITOS_MES))
+    lim_free = int(finops.valor_catalogo("cuotas_tavily", "creditos_mes_free", catalogo=cat))
+    tope_prev = int(finops.valor_catalogo("cuotas_tavily", "creditos_mes_tope_preventivo", catalogo=cat))
 
     ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
-    usados = 0
-    try:
-        finops.asegurar_tabla_finops()
-        filas = finops._consultar_filas_ledger_ventana(finops.inicio_mes_utc_ts(ts_ref), ts_ref + 60)
-        for f in filas:
-            if str(f.get("provider") or "").casefold() == "tavily-search":
-                usados += max(1, int(f.get("input_tokens") or 1))
-    except Exception:
-        pass
-
+    uso = finops.consultar_uso_conector_sql(
+        "tavily-search",
+        tope_preventivo=tope_prev,
+        metrica="input_tokens",
+        desde_ts=finops.inicio_mes_utc_ts(ts_ref),
+        hasta_ts=ts_ref + 60,
+    )
+    usados = int(round(float(uso["usado"])))
     return {
         "creditos_mes_free": lim_free,
         "tope_preventivo_creditos": tope_prev,
         "creditos_usados_mes": usados,
         "creditos_restantes_preventivo": max(0, tope_prev - usados),
-        "permitido": usados < tope_prev,
+        "permitido": bool(uso["permitido"]),
     }
 
 
@@ -502,103 +499,127 @@ def buscar_web_tavily(
     if tema not in ("general", "news", "finance"):
         raise ValueError("topic debe ser 'general', 'news' o 'finance'.")
 
-    creditos_op = 2 if depth == "advanced" else 1
-    cuota = estado_cuota_mensual_tavily()
-    if (cuota["creditos_usados_mes"] + creditos_op) > cuota["tope_preventivo_creditos"]:
+    cat_tv = finops.cargar_catalogo_precios()
+    creditos_op = int(
+        finops.valor_catalogo(
+            "cuotas_tavily",
+            "creditos_busqueda_advanced" if depth == "advanced" else "creditos_busqueda_basic",
+            catalogo=cat_tv,
+        )
+    )
+    cuota = estado_cuota_mensual_tavily(catalogo=cat_tv)
+    if not cuota["permitido"] or (cuota["creditos_usados_mes"] + creditos_op) > cuota["tope_preventivo_creditos"]:
         raise ErrorCuotaTavilyPreventiva(
             f"Guarda mensual de Tavily alcanzada ({cuota['creditos_usados_mes']} + {creditos_op} > "
             f"{cuota['tope_preventivo_creditos']} de {cuota['creditos_mes_free']} créditos/mes)."
         )
-
-    cred = obtener_credencial_tavily(ruta=ruta_secreto)
-    payload = {
-        "query": limpia,
-        "search_depth": depth,
-        "topic": tema,
-        "max_results": max(1, min(15, int(max_results or 5))),
-        "include_answer": bool(include_answer),
-    }
-    hdrs = {
-        "Authorization": f"Bearer {cred['api_key']}",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
-    transporte = http_transport or _http_tavily_real
-    t0 = time.monotonic()
-    _, _, raw = transporte(
-        "POST",
-        f"{TAVILY_API_BASE}/search",
-        hdrs,
-        json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        api_key_para_redaccion=cred["api_key"],
+    tope_tv = int(cuota["tope_preventivo_creditos"])
+    lim_tv = int(cuota["creditos_mes_free"])
+    res_q = finops.verificar_y_reservar_cuota_conector(
+        "tavily-search",
+        tope_preventivo=tope_tv,
+        unidades=float(creditos_op),
+        metrica="input_tokens",
+        desde_ts=finops.inicio_mes_utc_ts(),
     )
-    latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
-
-    datos = json.loads(raw.decode("utf-8"))
-    resultados_raw = datos.get("results") if isinstance(datos.get("results"), list) else []
-    resultados = []
-    for r in resultados_raw:
-        if not isinstance(r, dict):
-            continue
-        resultados.append(
-            {
-                "titulo": str(r.get("title") or "")[:300],
-                "url": str(r.get("url") or "")[:600],
-                "contenido": str(r.get("content") or "")[:3000],
-                "score": round(float(r.get("score") or 0.0), 4),
-            }
+    if not res_q["permitido"]:
+        raise ErrorCuotaTavilyPreventiva(
+            f"Guarda mensual de Tavily alcanzada ({int(res_q['usado'])} + {creditos_op} > "
+            f"{tope_tv} de {lim_tv} créditos/mes)."
         )
-    respuesta_sintesis = str(datos.get("answer") or "").strip()
 
-    rerank_aplicado = False
-    if rerank_cohere and len(resultados) > 1:
-        from . import cohere_integracion
+    try:
+        cred = obtener_credencial_tavily(ruta=ruta_secreto)
+        payload = {
+            "query": limpia,
+            "search_depth": depth,
+            "topic": tema,
+            "max_results": max(1, min(15, int(max_results or 5))),
+            "include_answer": bool(include_answer),
+        }
+        hdrs = {
+            "Authorization": f"Bearer {cred['api_key']}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        transporte = http_transport or _http_tavily_real
+        t0 = time.monotonic()
+        _, _, raw = transporte(
+            "POST",
+            f"{TAVILY_API_BASE}/search",
+            hdrs,
+            json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            api_key_para_redaccion=cred["api_key"],
+        )
+        latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
-        if http_transport_cohere is not None or cohere_integracion.cohere_disponible(ruta_secreto=ruta_secreto_cohere):
-            try:
-                res_rk = cohere_integracion.reordenar_documentos_cohere(
-                    limpia,
-                    [f"{r['titulo']}\n{r['contenido']}" for r in resultados],
-                    modelo=modelo_rerank,
-                    top_n=len(resultados),
-                    task_id=task_id,
-                    turno=turno,
-                    contiene_sensibles=contiene_sensibles,
-                    strict_region=strict_region,
-                    ruta_secreto=ruta_secreto_cohere,
-                    http_transport=http_transport_cohere,
-                )
-                orden_nuevo = []
-                for item in res_rk.get("resultados") or []:
-                    idx_rk = int(item.get("index_original", -1))
-                    if 0 <= idx_rk < len(resultados):
-                        copia_r = dict(resultados[idx_rk], rerank_score=item["relevance_score"])
-                        orden_nuevo.append(copia_r)
-                if orden_nuevo:
-                    resultados = orden_nuevo
-                    rerank_aplicado = True
-            except (
-                cohere_integracion.ErrorCohereOR27,
-                cohere_integracion.ErrorSeguridadCohere,
-                cohere_integracion.ErrorCuotaCoherePreventiva,
-                ValueError,
-            ):
-                rerank_aplicado = False
+        datos = json.loads(raw.decode("utf-8"))
+        resultados_raw = datos.get("results") if isinstance(datos.get("results"), list) else []
+        resultados = []
+        for r in resultados_raw:
+            if not isinstance(r, dict):
+                continue
+            resultados.append(
+                {
+                    "titulo": str(r.get("title") or "")[:300],
+                    "url": str(r.get("url") or "")[:600],
+                    "contenido": str(r.get("content") or "")[:3000],
+                    "score": round(float(r.get("score") or 0.0), 4),
+                }
+            )
+        respuesta_sintesis = str(datos.get("answer") or "").strip()
 
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "tavily-search-p1",
-        turno=max(1, int(turno or 1)),
-        agent_role="plan",
-        proveedor_cli="tavily-search",
-        modelo=f"tavily-search-{depth}",
-        familia="tavily",
-        region="global",
-        token_source="exact",
-        input_tokens=creditos_op,
-        output_tokens=len(resultados),
-        costo_reportado_proveedor_usd=0.0,
-        emitir_sse=bool(task_id),
-    )
+        rerank_aplicado = False
+        if rerank_cohere and len(resultados) > 1:
+            from . import cohere_integracion
+
+            if http_transport_cohere is not None or cohere_integracion.cohere_disponible(ruta_secreto=ruta_secreto_cohere):
+                try:
+                    res_rk = cohere_integracion.reordenar_documentos_cohere(
+                        limpia,
+                        [f"{r['titulo']}\n{r['contenido']}" for r in resultados],
+                        modelo=modelo_rerank,
+                        top_n=len(resultados),
+                        task_id=task_id,
+                        turno=turno,
+                        contiene_sensibles=contiene_sensibles,
+                        strict_region=strict_region,
+                        ruta_secreto=ruta_secreto_cohere,
+                        http_transport=http_transport_cohere,
+                    )
+                    orden_nuevo = []
+                    for item in res_rk.get("resultados") or []:
+                        idx_rk = int(item.get("index_original", -1))
+                        if 0 <= idx_rk < len(resultados):
+                            copia_r = dict(resultados[idx_rk], rerank_score=item["relevance_score"])
+                            orden_nuevo.append(copia_r)
+                    if orden_nuevo:
+                        resultados = orden_nuevo
+                        rerank_aplicado = True
+                except (
+                    cohere_integracion.ErrorCohereOR27,
+                    cohere_integracion.ErrorSeguridadCohere,
+                    cohere_integracion.ErrorCuotaCoherePreventiva,
+                    ValueError,
+                ):
+                    rerank_aplicado = False
+
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "tavily-search-p1",
+            turno=max(1, int(turno or 1)),
+            agent_role="plan",
+            proveedor_cli="tavily-search",
+            modelo=f"tavily-search-{depth}",
+            familia="tavily",
+            region="global",
+            token_source="compute",
+            input_tokens=creditos_op,
+            output_tokens=len(resultados),
+            costo_reportado_proveedor_usd=0.0,
+            emitir_sse=bool(task_id),
+        )
+    finally:
+        finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
 
     cuerpo_serializado = json.dumps({"respuesta": respuesta_sintesis, "resultados": resultados}, ensure_ascii=False)
     blindado = perfiles_mcp.blindar_respuesta_conector_externo(cuerpo_serializado, conector="tavily_ai_search")
@@ -643,56 +664,81 @@ def extraer_urls_tavily(
     if depth not in ("basic", "advanced"):
         raise ValueError("extract_depth debe ser 'basic' o 'advanced'.")
 
-    creditos_op = max(1, int(math.ceil(len(urls_limpias) / 5.0))) * (2 if depth == "advanced" else 1)
-    cuota = estado_cuota_mensual_tavily()
-    if (cuota["creditos_usados_mes"] + creditos_op) > cuota["tope_preventivo_creditos"]:
+    cat_tv = finops.cargar_catalogo_precios()
+    urls_por_cred = max(1, int(finops.valor_catalogo("cuotas_tavily", "urls_por_credito_extract", catalogo=cat_tv)))
+    mult_depth = int(
+        finops.valor_catalogo(
+            "cuotas_tavily",
+            "creditos_busqueda_advanced" if depth == "advanced" else "creditos_busqueda_basic",
+            catalogo=cat_tv,
+        )
+    )
+    creditos_op = max(1, int(math.ceil(len(urls_limpias) / float(urls_por_cred)))) * mult_depth
+    cuota = estado_cuota_mensual_tavily(catalogo=cat_tv)
+    if not cuota["permitido"] or (cuota["creditos_usados_mes"] + creditos_op) > cuota["tope_preventivo_creditos"]:
         raise ErrorCuotaTavilyPreventiva(
             f"Guarda mensual de Tavily alcanzada ({cuota['creditos_usados_mes']} + {creditos_op} > "
             f"{cuota['tope_preventivo_creditos']} créditos/mes)."
         )
-
-    cred = obtener_credencial_tavily(ruta=ruta_secreto)
-    hdrs = {
-        "Authorization": f"Bearer {cred['api_key']}",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
-    transporte = http_transport or _http_tavily_real
-    t0 = time.monotonic()
-    _, _, raw = transporte(
-        "POST",
-        f"{TAVILY_API_BASE}/extract",
-        hdrs,
-        json.dumps({"urls": urls_limpias, "extract_depth": depth}, ensure_ascii=False).encode("utf-8"),
-        api_key_para_redaccion=cred["api_key"],
+    tope_tv = int(cuota["tope_preventivo_creditos"])
+    res_q = finops.verificar_y_reservar_cuota_conector(
+        "tavily-search",
+        tope_preventivo=tope_tv,
+        unidades=float(creditos_op),
+        metrica="input_tokens",
+        desde_ts=finops.inicio_mes_utc_ts(),
     )
-    latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
+    if not res_q["permitido"]:
+        raise ErrorCuotaTavilyPreventiva(
+            f"Guarda mensual de Tavily alcanzada ({int(res_q['usado'])} + {creditos_op} > "
+            f"{tope_tv} créditos/mes)."
+        )
 
-    datos = json.loads(raw.decode("utf-8"))
-    extraidos = []
-    for item in (datos.get("results") or []):
-        if isinstance(item, dict):
-            extraidos.append(
-                {
-                    "url": str(item.get("url") or "")[:600],
-                    "contenido_limpio": str(item.get("raw_content") or "")[:12000],
-                }
-            )
+    try:
+        cred = obtener_credencial_tavily(ruta=ruta_secreto)
+        hdrs = {
+            "Authorization": f"Bearer {cred['api_key']}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        transporte = http_transport or _http_tavily_real
+        t0 = time.monotonic()
+        _, _, raw = transporte(
+            "POST",
+            f"{TAVILY_API_BASE}/extract",
+            hdrs,
+            json.dumps({"urls": urls_limpias, "extract_depth": depth}, ensure_ascii=False).encode("utf-8"),
+            api_key_para_redaccion=cred["api_key"],
+        )
+        latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "tavily-extract-p1",
-        turno=max(1, int(turno or 1)),
-        agent_role="plan",
-        proveedor_cli="tavily-search",
-        modelo=f"tavily-extract-{depth}",
-        familia="tavily",
-        region="global",
-        token_source="exact",
-        input_tokens=creditos_op,
-        output_tokens=len(extraidos),
-        costo_reportado_proveedor_usd=0.0,
-        emitir_sse=bool(task_id),
-    )
+        datos = json.loads(raw.decode("utf-8"))
+        extraidos = []
+        for item in (datos.get("results") or []):
+            if isinstance(item, dict):
+                extraidos.append(
+                    {
+                        "url": str(item.get("url") or "")[:600],
+                        "contenido_limpio": str(item.get("raw_content") or "")[:12000],
+                    }
+                )
+
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "tavily-extract-p1",
+            turno=max(1, int(turno or 1)),
+            agent_role="plan",
+            proveedor_cli="tavily-search",
+            modelo=f"tavily-extract-{depth}",
+            familia="tavily",
+            region="global",
+            token_source="compute",
+            input_tokens=creditos_op,
+            output_tokens=len(extraidos),
+            costo_reportado_proveedor_usd=0.0,
+            emitir_sse=bool(task_id),
+        )
+    finally:
+        finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
     blindado = perfiles_mcp.blindar_respuesta_conector_externo(
         json.dumps(extraidos, ensure_ascii=False), conector="tavily_extract"
     )

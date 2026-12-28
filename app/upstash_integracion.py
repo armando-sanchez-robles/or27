@@ -61,7 +61,7 @@ _LOCK_CONTADORES = threading.Lock()
 _CONTADOR_QSTASH_DIA: dict[str, int] = {}
 _CONTADOR_REDIS_MES: dict[str, int] = {}
 _UPSTASH_REINICIO_TEST_TS: float = 0.0
-_DB_PRODUCCION_DEFECTO = db.ROOT / "datos" / "tareas.sqlite"
+_DB_PRODUCCION_DEFECTO = db.ROOT / "datos" / "orquestador.sqlite"
 
 
 class ErrorUpstashOR27(RuntimeError):
@@ -445,12 +445,16 @@ def comandos_redis_usados_mes() -> int:
     with _LOCK_CONTADORES:
         mem = int(_CONTADOR_REDIS_MES.get(mes, 0))
         desde_test = _UPSTASH_REINICIO_TEST_TS
-    if es_postgres() or (db.DB != _DB_PRODUCCION_DEFECTO and db.DB.is_file()):
-        try:
-            desde = max(finops.inicio_mes_utc_ts(), desde_test)
-            return max(mem, finops.conteo_ledger_proveedor_periodo(proveedor="upstash-redis", desde_ts=desde))
-        except Exception:
-            return mem
+    if es_postgres() or db.DB.is_file():
+        tope_r = int(finops.valor_catalogo("cuotas_upstash", "redis_comandos_tope_preventivo"))
+        desde = max(finops.inicio_mes_utc_ts(), desde_test)
+        uso = finops.consultar_uso_conector_sql(
+            "upstash-redis",
+            tope_preventivo=tope_r,
+            metrica="operaciones_count",
+            desde_ts=desde,
+        )
+        return max(mem, int(round(float(uso["usado"]))))
     return mem
 
 
@@ -459,12 +463,16 @@ def mensajes_qstash_usados_hoy() -> int:
     with _LOCK_CONTADORES:
         mem = int(_CONTADOR_QSTASH_DIA.get(dia, 0))
         desde_test = _UPSTASH_REINICIO_TEST_TS
-    if es_postgres() or (db.DB != _DB_PRODUCCION_DEFECTO and db.DB.is_file()):
-        try:
-            desde = max(finops.inicio_dia_utc_ts(), desde_test)
-            return max(mem, finops.conteo_ledger_proveedor_periodo(proveedor="upstash-qstash", desde_ts=desde))
-        except Exception:
-            return mem
+    if es_postgres() or db.DB.is_file():
+        tope_q = int(finops.valor_catalogo("cuotas_upstash", "qstash_mensajes_tope_preventivo"))
+        desde = max(finops.inicio_dia_utc_ts(), desde_test)
+        uso = finops.consultar_uso_conector_sql(
+            "upstash-qstash",
+            tope_preventivo=tope_q,
+            metrica="operaciones_count",
+            desde_ts=desde,
+        )
+        return max(mem, int(round(float(uso["usado"]))))
     return mem
 
 
@@ -491,29 +499,45 @@ def ejecutar_comando_redis(
 
     mes = _clave_mes_utc()
     tope_redis = int(finops.valor_catalogo("cuotas_upstash", "redis_comandos_tope_preventivo"))
+    usar_sql_r = _persistencia_upstash_activa(es_transporte_simulado=(http_transport is not None))
+    res_r_id = ""
+    if usar_sql_r:
+        desde_r = max(finops.inicio_mes_utc_ts(), _UPSTASH_REINICIO_TEST_TS)
+        res_r = finops.verificar_y_reservar_cuota_conector(
+            "upstash-redis",
+            tope_preventivo=tope_redis,
+            unidades=1.0,
+            metrica="operaciones_count",
+            desde_ts=desde_r,
+        )
+        if not res_r["permitido"]:
+            raise ErrorSeguridadUpstash(
+                f"Guarda preventiva mensual de Upstash Redis alcanzada ({int(res_r['usado'])}/{tope_redis} comandos)."
+            )
+        res_r_id = res_r["reserva_id"]
     usados = comandos_redis_usados_mes()
-    if usados + 1 > tope_redis:
+    if (not usar_sql_r) and (usados + 1 > tope_redis):
         raise ErrorSeguridadUpstash(
             f"Guarda preventiva mensual de Upstash Redis alcanzada ({usados}/{tope_redis} comandos)."
         )
 
-    cred = obtener_credencial_upstash(ruta=ruta_secreto)
-    url = validar_url_upstash_segura(cred["redis_rest_url"])
-    tok = cred["redis_read_only_token"] if (solo_lectura and cred.get("redis_read_only_token")) else cred["redis_rest_token"]
-    if not tok:
-        raise ErrorUpstashOR27("No hay token REST de Redis configurado en DPAPI.")
+    try:
+        cred = obtener_credencial_upstash(ruta=ruta_secreto)
+        url = validar_url_upstash_segura(cred["redis_rest_url"])
+        tok = cred["redis_read_only_token"] if (solo_lectura and cred.get("redis_read_only_token")) else cred["redis_rest_token"]
+        if not tok:
+            raise ErrorUpstashOR27("No hay token REST de Redis configurado en DPAPI.")
 
-    hdrs = {"Authorization": f"Bearer {tok}"}
-    cuerpo = [str(x) for x in comando]
-    resp = http_transport("POST", url, hdrs, cuerpo) if http_transport is not None else _http_upstash_real("POST", url, headers=hdrs, payload=cuerpo)
-    if not isinstance(resp, dict) or ("error" in resp and resp["error"]):
-        err_txt = seguridad_llm.redactar_pii_y_secretos_l1(str((resp or {}).get("error") or "Error Redis REST"))["texto"]
-        raise ErrorUpstashOR27(f"Error en comando Upstash Redis ({verbo}): {err_txt[:200]}")
+        hdrs = {"Authorization": f"Bearer {tok}"}
+        cuerpo = [str(x) for x in comando]
+        resp = http_transport("POST", url, hdrs, cuerpo) if http_transport is not None else _http_upstash_real("POST", url, headers=hdrs, payload=cuerpo)
+        if not isinstance(resp, dict) or ("error" in resp and resp["error"]):
+            err_txt = seguridad_llm.redactar_pii_y_secretos_l1(str((resp or {}).get("error") or "Error Redis REST"))["texto"]
+            raise ErrorUpstashOR27(f"Error en comando Upstash Redis ({verbo}): {err_txt[:200]}")
 
-    with _LOCK_CONTADORES:
-        _CONTADOR_REDIS_MES[mes] = _CONTADOR_REDIS_MES.get(mes, 0) + 1
-    if _persistencia_upstash_activa(es_transporte_simulado=(http_transport is not None)):
-        try:
+        with _LOCK_CONTADORES:
+            _CONTADOR_REDIS_MES[mes] = _CONTADOR_REDIS_MES.get(mes, 0) + 1
+        if usar_sql_r:
             finops.registrar_uso_y_costo(
                 task_id="upstash-redis",
                 agent_role="conector_upstash",
@@ -523,8 +547,8 @@ def ejecutar_comando_redis(
                 token_source="compute",
                 emitir_sse=False,
             )
-        except Exception:
-            pass
+    finally:
+        finops.liberar_reserva_cuota_conector(res_r_id)
 
     return {"ok": True, "comando": verbo, "result": resp.get("result")}
 
@@ -589,40 +613,56 @@ def publicar_mensaje_qstash(
     dest_ok = validar_destino_webhook_qstash(destino_url)
     dia = _clave_dia_utc()
     tope_qstash = int(finops.valor_catalogo("cuotas_upstash", "qstash_mensajes_tope_preventivo"))
+    usar_sql_q = _persistencia_upstash_activa(es_transporte_simulado=(http_transport is not None))
+    res_q_id = ""
+    if usar_sql_q:
+        desde_q = max(finops.inicio_dia_utc_ts(), _UPSTASH_REINICIO_TEST_TS)
+        res_q = finops.verificar_y_reservar_cuota_conector(
+            "upstash-qstash",
+            tope_preventivo=tope_qstash,
+            unidades=1.0,
+            metrica="operaciones_count",
+            desde_ts=desde_q,
+        )
+        if not res_q["permitido"]:
+            raise ErrorSeguridadUpstash(
+                f"Guarda preventiva diaria de QStash alcanzada ({int(res_q['usado'])}/{tope_qstash} mensajes hoy)."
+            )
+        res_q_id = res_q["reserva_id"]
     usados_hoy = mensajes_qstash_usados_hoy()
-    if usados_hoy + 1 > tope_qstash:
+    if (not usar_sql_q) and (usados_hoy + 1 > tope_qstash):
         raise ErrorSeguridadUpstash(
             f"Guarda preventiva diaria de QStash alcanzada ({usados_hoy}/{tope_qstash} mensajes hoy)."
         )
 
-    cred = obtener_credencial_upstash(ruta=ruta_secreto)
-    if not cred.get("qstash_token"):
-        raise ErrorUpstashOR27("No hay token QStash sellado en DPAPI.")
+    try:
+        cred = obtener_credencial_upstash(ruta=ruta_secreto)
+        if not cred.get("qstash_token"):
+            raise ErrorUpstashOR27("No hay token QStash sellado en DPAPI.")
 
-    url_pub = validar_url_upstash_segura(f"{QSTASH_API_BASE}/publish/{dest_ok}")
-    hdrs: dict[str, str] = {
-        "Authorization": f"Bearer {cred['qstash_token']}",
-        "Upstash-Retries": str(max(0, min(3, int(reintentos)))),
-    }
-    if int(delay_segundos or 0) > 0:
-        hdrs["Upstash-Delay"] = f"{min(604800, int(delay_segundos))}s"
+        url_pub = validar_url_upstash_segura(f"{QSTASH_API_BASE}/publish/{dest_ok}")
+        hdrs: dict[str, str] = {
+            "Authorization": f"Bearer {cred['qstash_token']}",
+            "Upstash-Retries": str(max(0, min(3, int(reintentos)))),
+        }
+        if int(delay_segundos or 0) > 0:
+            hdrs["Upstash-Delay"] = f"{min(604800, int(delay_segundos))}s"
 
-    cuerpo_envio: dict | list | bytes = payload.encode("utf-8") if isinstance(payload, str) else payload
-    if isinstance(cuerpo_envio, bytes):
-        hdrs["Content-Type"] = "text/plain; charset=utf-8"
+        cuerpo_envio: dict | list | bytes = payload.encode("utf-8") if isinstance(payload, str) else payload
+        if isinstance(cuerpo_envio, bytes):
+            hdrs["Content-Type"] = "text/plain; charset=utf-8"
 
-    resp = (
-        http_transport("POST", url_pub, hdrs, cuerpo_envio)
-        if http_transport is not None
-        else _http_upstash_real("POST", url_pub, headers=hdrs, payload=cuerpo_envio)
-    )
-    if not isinstance(resp, dict) or not resp.get("messageId"):
-        raise ErrorUpstashOR27("QStash no devolvió un messageId válido.")
+        resp = (
+            http_transport("POST", url_pub, hdrs, cuerpo_envio)
+            if http_transport is not None
+            else _http_upstash_real("POST", url_pub, headers=hdrs, payload=cuerpo_envio)
+        )
+        if not isinstance(resp, dict) or not resp.get("messageId"):
+            raise ErrorUpstashOR27("QStash no devolvió un messageId válido.")
 
-    with _LOCK_CONTADORES:
-        _CONTADOR_QSTASH_DIA[dia] = _CONTADOR_QSTASH_DIA.get(dia, 0) + 1
-    if _persistencia_upstash_activa(es_transporte_simulado=(http_transport is not None)):
-        try:
+        with _LOCK_CONTADORES:
+            _CONTADOR_QSTASH_DIA[dia] = _CONTADOR_QSTASH_DIA.get(dia, 0) + 1
+        if usar_sql_q:
             finops.registrar_uso_y_costo(
                 task_id="upstash-qstash",
                 agent_role="conector_upstash",
@@ -632,8 +672,8 @@ def publicar_mensaje_qstash(
                 token_source="compute",
                 emitir_sse=False,
             )
-        except Exception:
-            pass
+    finally:
+        finops.liberar_reserva_cuota_conector(res_q_id)
 
     return {
         "encolado": True,

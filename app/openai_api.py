@@ -18,7 +18,10 @@ from .seguridad_gcp import ErrorSeguridadGCP
 SECRETO_OPENAI_API_CREDITS = "or27-openai-api-credits-key"
 ENDPOINT_OPENAI_RESPONSES = "https://api.openai.com/v1/responses"
 ENDPOINT_OPENAI_FILES = "https://api.openai.com/v1/files"
-LIMITE_GRATUITO_VECTOR_STORE_BYTES = 1_073_741_824  # 1 GiB estricto ($0.00)
+
+
+def _limite_gratuito_vector_store_bytes() -> int:
+    return int(finops.valor_catalogo("bolsas_creditos_api", "openai_vector_store_free_max_bytes"))
 
 
 class ErrorOpenAICredits(RuntimeError):
@@ -27,7 +30,7 @@ class ErrorOpenAICredits(RuntimeError):
 
 def validar_staging_vector_store(bytes_totales: int) -> None:
     """Bloquea mecánicamente indexar > 1 GiB en OpenAI Vector Stores para evitar cargos de $0.10/GB/día."""
-    if int(bytes_totales or 0) > LIMITE_GRATUITO_VECTOR_STORE_BYTES:
+    if int(bytes_totales or 0) > _limite_gratuito_vector_store_bytes():
         raise ErrorOpenAICredits(
             f"Bloqueado: {bytes_totales} bytes supera la capa gratuita de 1 GiB en OpenAI Vector Stores. Usa Cloud SQL pgvector + GCS."
         )

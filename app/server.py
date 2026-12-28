@@ -258,14 +258,49 @@ async def middleware_preview_aislado(request: Request, call_next):
     return response
 
 
+def _exigir_ticket_preview_si_aplica(request: Request, tid: str, t: dict) -> str:
+    """Exige ticket HMAC efímero en `:8766/preview/{tid}/` cuando la tarea pertenece a un tenant o `OR27_REQUIRE_AUTH=1` (C5)."""
+    tenant_t = str((t.get("flujo") or {}).get("tenant_id") or "personal").strip() or "personal"
+    requiere_ticket = (tenant_t != "personal") or ((os.getenv("OR27_REQUIRE_AUTH") or "").strip() == "1")
+    cookie_name = f"or27_pv_{tid[:24]}"
+    ticket_q = (request.query_params.get("pv_ticket") or "").strip()
+    ticket_h = (request.headers.get("x-or27-preview-ticket") or "").strip()
+    ticket_c = (request.cookies.get(cookie_name) or "").strip()
+    candidato = ticket_q or ticket_h or ticket_c
+    if requiere_ticket and not gcp_preview.verificar_ticket_preview_hmac(tid, tenant_t, candidato):
+        raise HTTPException(
+            403,
+            "Acceso al preview bloqueado por aislamiento multi-tenant: ticket HMAC ausente, expirado o perteneciente a otro tenant.",
+        )
+    return ticket_q if (ticket_q and gcp_preview.verificar_ticket_preview_hmac(tid, tenant_t, ticket_q)) else ""
+
+
+def _enriquecer_urls_preview_con_ticket(tid: str, flujo: dict) -> None:
+    if not isinstance(flujo, dict):
+        return
+    prev = flujo.get("preview")
+    if not isinstance(prev, dict) or prev.get("estado") != "activo":
+        return
+    tenant_t = str(flujo.get("tenant_id") or "personal").strip() or "personal"
+    if tenant_t == "personal" and (os.getenv("OR27_REQUIRE_AUTH") or "").strip() != "1":
+        return
+    tk = gcp_preview.generar_ticket_preview_hmac(tid, tenant_t)
+    prev["pv_ticket"] = tk
+    prev["local_url"] = gcp_preview.url_preview_local(tid, "", pv_ticket=tk)
+    prev["console_url"] = gcp_preview.url_preview_local(tid, "console", pv_ticket=tk)
+    prev["docs_url"] = gcp_preview.url_preview_local(tid, "docs", pv_ticket=tk)
+
+
 @preview_app.get("/preview/{tid}")
-def preview_origin_redirigir_raiz(tid: str):
+def preview_origin_redirigir_raiz(request: Request, tid: str):
     try:
-        db.obtener(tid)
+        t = db.obtener(tid)
     except KeyError:
         raise HTTPException(404, "No se encontró la tarea.")
+    tk_q = _exigir_ticket_preview_si_aplica(request, tid, t)
+    dest = f"/preview/{tid}/" + (f"?pv_ticket={tk_q}" if tk_q else "")
     return RedirectResponse(
-        url=f"/preview/{tid}/",
+        url=dest,
         status_code=307,
         headers={"Content-Security-Policy": gcp_preview.CSP_SANDBOX_PREVIEW},
     )
@@ -278,6 +313,7 @@ async def preview_origin_proxy_cloud_run(request: Request, tid: str, subpath: st
         t = db.obtener(tid)
     except KeyError:
         raise HTTPException(404, "No se encontró la tarea.")
+    tk_q = _exigir_ticket_preview_si_aplica(request, tid, t)
     prev = ((t.get("flujo") or {}).get("preview")) or {}
     if prev.get("estado") != "activo" or not prev.get("service_uri"):
         raise HTTPException(
@@ -297,13 +333,16 @@ async def preview_origin_proxy_cloud_run(request: Request, tid: str, subpath: st
             except Exception:
                 pass
         prev = prev_refrescado
+    query_limpia = "&".join(
+        p for p in (request.url.query or "").split("&") if p and not p.startswith("pv_ticket=")
+    )
     try:
         status, hdrs, resp_body = await asyncio.to_thread(
             gcp_preview.proxificar_peticion_preview,
             prev["service_uri"],
             request.method,
             subpath,
-            request.url.query,
+            query_limpia,
             dict(request.headers),
             cuerpo,
             tid,
@@ -314,6 +353,11 @@ async def preview_origin_proxy_cloud_run(request: Request, tid: str, subpath: st
     if multi_cookies_raw:
         hdrs.pop("Set-Cookie", None)
     resp_out = Response(content=resp_body, status_code=status, headers=hdrs)
+    if tk_q:
+        resp_out.headers.append(
+            "set-cookie",
+            f"or27_pv_{tid[:24]}={tk_q}; Path=/preview/{tid}/; HttpOnly; SameSite=Lax",
+        )
     if multi_cookies_raw:
         for ck in json.loads(multi_cookies_raw):
             resp_out.headers.append("set-cookie", ck)
@@ -436,6 +480,33 @@ async def local(request: Request, call_next):
 
     es_mutacion = request.method in ("POST", "PUT", "DELETE", "PATCH")
     es_stream = ruta_req.endswith("/stream")
+    if es_mutacion and ruta_req.startswith("/api/"):
+        from . import seguridad_azure
+
+        hdr_ar_hmac = (request.headers.get("x-or27-anti-recursion-hmac") or "").strip()
+        hdr_sub = (request.headers.get("x-or27-subagente-interno") or request.headers.get("x-or27-subagent-internal") or "").strip()
+        env_ar_hmac = (os.getenv("OR27_ANTI_RECURSION_HMAC") or "").strip()
+        env_sub = (os.getenv("OR27_SUBAGENTE_INTERNO") or "").strip()
+        if (
+            hdr_sub == "1"
+            or env_sub == "1"
+            or bool(hdr_ar_hmac)
+            or (env_ar_hmac and seguridad_azure.verificar_token_anti_recursion_hmac(env_ar_hmac))
+        ):
+            return JSONResponse(
+                {"detail": "Bloqueo anti-recursión HMAC Zero-Trust de OR27: los subagentes internos no pueden ejecutar mutaciones en /api/*."},
+                status_code=403,
+            )
+        if (
+            proveedores.subagentes_en_vuelo() > 0
+            and request.state.virtual_key is None
+            and not request.state.admin_token_ok
+            and not (_es_contexto_navegador(request) and _token_valido(request.headers.get(CSRF_HEADER)))
+        ):
+            return JSONResponse(
+                {"detail": "Bloqueo anti-recursión Zero-Trust de OR27: mutación loopback sin sesión ni credencial externa rechazada mientras hay un subagente CLI en ejecución."},
+                status_code=403,
+            )
     if es_stream and "token" in request.query_params:
         return JSONResponse(
             {"detail": "El parámetro ?token= en URL está deshabilitado por seguridad; usa cookie HttpOnly o cabecera X-OR27-Token."},
@@ -1087,6 +1158,7 @@ def detalle(tid: str):
         )
     t["previsualizable"] = gcp_preview.es_proyecto_previsualizable(t["archivos"])
     t["tipo_preview"] = gcp_preview.clasificar_tipo_preview(t["archivos"])
+    _enriquecer_urls_preview_con_ticket(tid, t["flujo"])
     t["finops"] = finops.resumen_costo_tarea(tid)
     return t
 
@@ -1547,7 +1619,8 @@ def desplegar_preview_endpoint(tid: str):
         t_act = tarea(tid)
         t_act["flujo"]["preview"] = meta
         db.actualizar(t_act)
-    return meta
+        _enriquecer_urls_preview_con_ticket(tid, t_act["flujo"])
+        return dict(t_act["flujo"]["preview"])
 
 
 @router_tareas.delete("/api/tareas/{tid}/preview")

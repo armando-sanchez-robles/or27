@@ -500,6 +500,193 @@ class PruebasIteracion15Adversaria(unittest.TestCase):
             r_mig2 = migraciones.aplicar_migraciones_sqlite(conn)
             self.assertEqual(r_mig2["aplicadas_nuevas"], [], "En segunda ejecución no debe reaplicar migraciones ya registradas")
 
+    def test_08_c1_c2_c3_c4_finops_codex_e2b_exactos_y_12_hilos_contra_1_unidad_cuota_sql(self) -> None:
+        """Ataque C1–C4: Codex no duplica +30% reasoning, E2B no contamina gcp_bruto_usd, modelo desconocido emite señal, y 12 hilos compiten por 1 unidad restante."""
+        import concurrent.futures
+        import threading
+        from app import eventos, finops, finops_conciliacion
+
+        # 1) C3 Codex: output_tokens=1000 con reasoning_output_tokens=300 incluido -> output=700, reasoning=300 (suma=1000, cero +30%)
+        toks_codex = finops.extraer_tokens_dict_uso(
+            {"input_tokens": 2000, "output_tokens": 1000, "reasoning_output_tokens": 300}
+        )
+        self.assertEqual(toks_codex["output"], 700)
+        self.assertEqual(toks_codex["reasoning"], 300)
+        self.assertEqual(toks_codex["output"] + toks_codex["reasoning"], 1000)
+
+        # 2) C3 E2B: jamás infla contra Cloud Run ni suma cómputo a gcp_bruto_usd
+        calc_e2b = finops.calcular_costo_operacion(
+            proveedor_cli="e2b-sandbox",
+            modelo="e2b-firecracker-microvm",
+            familia="e2b",
+            vcpu_segundos=600.0,
+            gib_segundos=300.0,
+            costo_reportado_proveedor_usd=0.0111,
+        )
+        self.assertAlmostEqual(calc_e2b["api_equivalente_usd"], 0.0111, places=6)
+        self.assertEqual(calc_e2b["gcp_bruto_usd"], 0.0)
+
+        # 3) C3 Modelo desconocido -> familia='desconocida' + señal FINOPS_UNCATEGORIZED_MODEL + ahorro neto real restando suscripciones
+        tid_unk = "task-finops-unk"
+        reg_unk = finops.registrar_uso_y_costo(
+            task_id=tid_unk,
+            proveedor_cli="cli-experimental",
+            modelo="mystery-vendor-x99",
+            input_tokens=1000,
+            output_tokens=500,
+        )
+        self.assertEqual(reg_unk["familia"], "desconocida")
+        senales_unk = [
+            e for e in eventos.BUS.historial(tid_unk)
+            if e["event_type"] == "DIAGNOSTIC_SIGNAL" and e["payload"].get("signal") == "FINOPS_UNCATEGORIZED_MODEL"
+        ]
+        self.assertEqual(len(senales_unk), 1)
+        res_tab = finops.resumen_tablero_finops()
+        self.assertGreater(res_tab["costo_suscripciones_mensual_declarado_usd"], 500.0)
+        self.assertIn("ahorro_neto_real_usd", res_tab)
+        self.assertLess(res_tab["ahorro_neto_real_usd"], res_tab["ahorro_bruto_lista_vs_desembolso_usd"])
+
+        # 4) C2 Conciliación FX fail-closed si falta tipo_cambio_referencial
+        cat_sin_fx = dict(finops.cargar_catalogo_precios())
+        cat_sin_fx["tipo_cambio_referencial"] = {"mxn_por_usd": 0.0}
+        cat_sin_fx["tipo_cambio_referencial_mxn"] = 0.0
+        with patch.object(finops, "cargar_catalogo_precios", return_value=cat_sin_fx):
+            with self.assertRaises(finops.ErrorCatalogoFinOps):
+                finops_conciliacion.conciliar_costos(
+                    bq_fetcher=lambda **_: {"disponible": True, "filas": [{"fecha_utc": "2026-12-27", "service_name": "Run", "currency": "MXN", "billed_cost": 100.0}]}
+                )
+
+        # 5) C4 Prueba adversaria concurrente: quedan exactamente 1 unidad de 10 (9 ya consumidas) y 12 hilos disparan a la vez
+        ahora = finops.inicio_mes_utc_ts() + 10
+        for i in range(9):
+            finops.registrar_uso_y_costo(
+                task_id=f"race-seed-{i}",
+                proveedor_cli="cohere-rerank",
+                modelo="rerank-v5.0-pro",
+                familia="cohere",
+                emitir_sse=False,
+            )
+        barrera = threading.Barrier(12)
+
+        def _intentar_reserva(_idx: int) -> dict:
+            barrera.wait(timeout=10.0)
+            return finops.verificar_y_reservar_cuota_conector(
+                "cohere-rerank",
+                tope_preventivo=10.0,
+                unidades=1.0,
+                metrica="operaciones_count",
+                desde_ts=ahora - 20,
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            resultados = list(pool.map(_intentar_reserva, range(12)))
+        ganadores = [r for r in resultados if r["permitido"]]
+        rechazados = [r for r in resultados if not r["permitido"]]
+        self.assertEqual(len(ganadores), 1, f"Exactamente 1 hilo debía ganar la última unidad; ganadores={len(ganadores)}")
+        self.assertEqual(len(rechazados), 11)
+        finops.liberar_reserva_cuota_conector(ganadores[0]["reserva_id"])
+
+        # 6) C4 Fail-closed ante fallo de almacenamiento SQL
+        with patch("sqlite3.connect", side_effect=OSError("disco_bloqueado_simulado")):
+            fallo_fc = finops.verificar_y_reservar_cuota_conector(
+                "cohere-rerank",
+                tope_preventivo=900.0,
+                unidades=1.0,
+                metrica="operaciones_count",
+            )
+        self.assertFalse(fallo_fc["permitido"])
+        self.assertIn("error_fail_closed", fallo_fc)
+
+    def test_09_c5_aislamiento_multitenant_transversal_ticket_preview_y_antirecursion_hmac(self) -> None:
+        """Ataque C5: VK tenant-a bloqueada (403) al pedir tenant-b en FinOps/Memoria/Preview :8766; max_daily_usd en conector (429); anti-recursión HMAC en mutaciones."""
+        from app import estado as db, finops, gcp_preview, gobierno_claves, memoria, memoria_episodica, seguridad_azure, server
+
+        memoria.iniciar()
+
+        vk_a = gobierno_claves.emitir_clave_virtual(nombre="Key Tenant A", tenant_id="tenant-alpha", max_daily_usd=1.0)
+        vk_b = gobierno_claves.emitir_clave_virtual(nombre="Key Tenant B", tenant_id="tenant-bravo", max_daily_usd=5.0)
+        hdr_a = {"Authorization": f"Bearer {vk_a['api_key']}"}
+        hdr_b = {"Authorization": f"Bearer {vk_b['api_key']}"}
+
+        memoria_episodica.registrar_turno_episodico(
+            session_id="ses-alpha-1",
+            turn_uuid="turn-a1",
+            role="assistant",
+            harness="or27",
+            repo="tenant/tenant-alpha",
+            blocks=[{"block_type": "text", "text": "secreto corporativo alpha"}],
+        )
+        memoria_episodica.registrar_turno_episodico(
+            session_id="ses-bravo-1",
+            turn_uuid="turn-b1",
+            role="assistant",
+            harness="or27",
+            repo="tenant/tenant-bravo",
+            blocks=[{"block_type": "text", "text": "secreto corporativo bravo"}],
+        )
+
+        with TestClient(server.app, base_url="http://127.0.0.1:8765") as client:
+            # 1) FinOps cross-tenant bloqueado con 403; sin parámetro filtra automáticamente a tenant-alpha
+            self.assertEqual(client.get("/api/finops/resumen?tenant_id=tenant-bravo", headers=hdr_a).status_code, 403)
+            self.assertEqual(client.get("/api/finops/showback?tenant_id=tenant-bravo", headers=hdr_a).status_code, 403)
+            r_propio = client.get("/api/finops/showback", headers=hdr_a)
+            self.assertEqual(r_propio.status_code, 200)
+            self.assertEqual(r_propio.json()["tenant_filtro"], "tenant-alpha")
+
+            # 2) Memoria episódica cross-tenant bloqueada con 403
+            self.assertEqual(client.get("/api/memoria-episodica/sesiones?repo=tenant/tenant-bravo", headers=hdr_a).status_code, 403)
+            self.assertEqual(client.get("/api/memoria-episodica/sesiones/ses-bravo-1", headers=hdr_a).status_code, 403)
+            r_ses_a = client.get("/api/memoria-episodica/sesiones", headers=hdr_a)
+            self.assertEqual(r_ses_a.status_code, 200)
+            ids_visibles = {s["session_id"] for s in r_ses_a.json()["sesiones"]}
+            self.assertIn("ses-alpha-1", ids_visibles)
+            self.assertNotIn("ses-bravo-1", ids_visibles)
+
+            # 3) Tope max_daily_usd de Virtual Key aplicado también en endpoints de conectores -> HTTP 429
+            finops.registrar_uso_y_costo(
+                task_id="gasto-alpha-tope",
+                tenant_id="tenant-alpha",
+                proveedor_cli="agy",
+                modelo="claude-opus-5-5-high",
+                familia="claude",
+                input_tokens=300_000,
+                output_tokens=50_000,
+                emitir_sse=False,
+            )
+            r_conector_tope = client.post(
+                "/api/memoria-episodica/recall",
+                headers=hdr_a,
+                json={"query": "corporativo"},
+            )
+            self.assertEqual(r_conector_tope.status_code, 429)
+
+            # 4) Escudo anti-recursión HMAC bloquea mutaciones en /api/* (no solo /api/mcp)
+            tok_ar = seguridad_azure.generar_token_anti_recursion_hmac("claude")
+            self.assertTrue(seguridad_azure.verificar_token_anti_recursion_hmac(tok_ar))
+            r_rec = client.post(
+                "/api/tareas",
+                headers={**hdr_b, "X-OR27-Anti-Recursion-HMAC": tok_ar},
+                json={"mensaje": "Subagente intentando crear tarea recursiva"},
+            )
+            self.assertEqual(r_rec.status_code, 403)
+
+        # 5) Preview aislado (:8766) exige ticket HMAC del tenant propietario
+        tid_b = db.crear("App privada de tenant-bravo")
+        t_b = db.obtener(tid_b)
+        t_b["flujo"]["tenant_id"] = "tenant-bravo"
+        t_b["flujo"]["preview"] = {"estado": "activo", "service_uri": "https://or27-prev-bravo.a.run.app"}
+        db.actualizar(t_b)
+        ticket_alpha_falso = gcp_preview.generar_ticket_preview_hmac(tid_b, "tenant-alpha")
+        ticket_bravo_valido = gcp_preview.generar_ticket_preview_hmac(tid_b, "tenant-bravo")
+
+        with TestClient(server.preview_app, base_url="http://127.0.0.1:8766") as pv_client:
+            self.assertEqual(pv_client.get(f"/preview/{tid_b}/").status_code, 403)
+            self.assertEqual(pv_client.get(f"/preview/{tid_b}/?pv_ticket={ticket_alpha_falso}").status_code, 403)
+            with patch.object(gcp_preview, "proxificar_peticion_preview", return_value=(200, {"Content-Type": "text/plain"}, b"ok-bravo")):
+                r_ok_pv = pv_client.get(f"/preview/{tid_b}/?pv_ticket={ticket_bravo_valido}")
+                self.assertEqual(r_ok_pv.status_code, 200)
+                self.assertEqual(r_ok_pv.content, b"ok-bravo")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

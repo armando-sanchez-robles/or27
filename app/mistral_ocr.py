@@ -26,7 +26,7 @@ MODELO_MISTRAL_OCR = "mistral-ocr-latest"
 _OCR_LOCK = threading.Lock()
 _PAGINAS_MES_MEMORIA: dict[str, int] = {}
 _OCR_REINICIO_TEST_TS: float = 0.0
-_DB_PRODUCCION_DEFECTO = db.ROOT / "datos" / "tareas.sqlite"
+_DB_PRODUCCION_DEFECTO = db.ROOT / "datos" / "orquestador.sqlite"
 
 
 class ErrorMistralOCR(RuntimeError):
@@ -87,17 +87,16 @@ def paginas_ocr_consumidas_mes(clave_mes: str | None = None) -> int:
     with _OCR_LOCK:
         mem = int(_PAGINAS_MES_MEMORIA.get(mes, 0))
         desde_test = _OCR_REINICIO_TEST_TS
-    if mes == _clave_mes_actual() and (es_postgres() or (db.DB != _DB_PRODUCCION_DEFECTO and db.DB.is_file())):
-        try:
-            desde = max(finops.inicio_mes_utc_ts(), desde_test)
-            sql_pags = finops.conteo_ledger_proveedor_periodo(
-                proveedor="mistral-ocr",
-                desde_ts=desde,
-                sumar_unidades_imagenes=True,
-            )
-            return max(mem, sql_pags)
-        except Exception:
-            return mem
+    if mes == _clave_mes_actual() and (es_postgres() or db.DB.is_file()):
+        tope_mes = int(finops.valor_catalogo("guardas_cuota", "mistral_ocr_tope_paginas_mes"))
+        desde = max(finops.inicio_mes_utc_ts(), desde_test)
+        uso = finops.consultar_uso_conector_sql(
+            "mistral-ocr",
+            tope_preventivo=tope_mes,
+            metrica="imagenes",
+            desde_ts=desde,
+        )
+        return max(mem, int(round(float(uso["usado"]))))
     return mem
 
 
@@ -128,73 +127,92 @@ def procesar_pdf_mistral_ocr(
 
     mes = _clave_mes_actual()
     pags_req = max(1, int(paginas_estimadas or 1))
+    usar_sql_ocr = bool(task_id or _persistencia_ledger_activa(es_transporte_simulado=(http_transport is not None)))
+    res_ocr_id = ""
+    if usar_sql_ocr:
+        desde_ocr = max(finops.inicio_mes_utc_ts(), _OCR_REINICIO_TEST_TS)
+        res_ocr = finops.verificar_y_reservar_cuota_conector(
+            "mistral-ocr",
+            tope_preventivo=tope_mes,
+            unidades=float(pags_req),
+            metrica="imagenes",
+            desde_ts=desde_ocr,
+        )
+        if not res_ocr["permitido"]:
+            raise ErrorMistralOCR(
+                f"Tope mensual preventivo de Mistral OCR 4.1 alcanzado ({int(res_ocr['usado'])}/{tope_mes} páginas en {mes})."
+            )
+        res_ocr_id = res_ocr["reserva_id"]
     usadas = paginas_ocr_consumidas_mes(mes)
-    if usadas + pags_req > tope_mes:
+    if (not usar_sql_ocr) and (usadas + pags_req > tope_mes):
         raise ErrorMistralOCR(
             f"Tope mensual preventivo de Mistral OCR 4.1 alcanzado ({usadas}/{tope_mes} páginas en {mes})."
         )
 
-    payload = {
-        "model": MODELO_MISTRAL_OCR,
-        "document": {
-            "type": "document_url",
-            "document_url": "data:application/pdf;base64," + base64.b64encode(bytes(pdf_bytes)).decode("ascii"),
-        },
-        "include_image_base64": False,
-    }
-
-    if http_transport is not None:
-        respuesta = http_transport(payload)
-    else:
-        g = gestor_secretos or secretos_gcp.GESTOR_SECRETOS
-        try:
-            api_key = g.obtener_texto(SECRETO_MISTRAL_KEY)
-        except (secretos_gcp.ErrorSecretManagerGCP, ErrorSeguridadGCP) as exc:
-            raise ErrorMistralOCR("Credencial or27-mistral-vibe-key no configurada en Secret Manager.") from exc
-        req = urllib.request.Request(
-            ENDPOINT_MISTRAL_OCR,
-            data=json.dumps(payload).encode("utf-8"),
-            method="POST",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
+    try:
+        payload = {
+            "model": MODELO_MISTRAL_OCR,
+            "document": {
+                "type": "document_url",
+                "document_url": "data:application/pdf;base64," + base64.b64encode(bytes(pdf_bytes)).decode("ascii"),
             },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=90) as resp:
-                respuesta = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            if exc.code in (401, 403):
-                g.notificar_fallo_autenticacion(SECRETO_MISTRAL_KEY, exc.code)
-            raise ErrorMistralOCR(f"Mistral OCR 4.1 devolvió HTTP {exc.code}.") from None
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise ErrorMistralOCR(f"Fallo de red invocando Mistral OCR 4.1 ({type(exc).__name__}).") from None
+            "include_image_base64": False,
+        }
 
-    paginas_resp = respuesta.get("pages") if isinstance(respuesta, dict) else []
-    if not isinstance(paginas_resp, list):
-        paginas_resp = []
-    pags_reales = max(1, len(paginas_resp) or pags_req)
-    with _OCR_LOCK:
-        _PAGINAS_MES_MEMORIA[mes] = int(_PAGINAS_MES_MEMORIA.get(mes, 0)) + pags_reales
+        if http_transport is not None:
+            respuesta = http_transport(payload)
+        else:
+            g = gestor_secretos or secretos_gcp.GESTOR_SECRETOS
+            try:
+                api_key = g.obtener_texto(SECRETO_MISTRAL_KEY)
+            except (secretos_gcp.ErrorSecretManagerGCP, ErrorSeguridadGCP) as exc:
+                raise ErrorMistralOCR("Credencial or27-mistral-vibe-key no configurada en Secret Manager.") from exc
+            req = urllib.request.Request(
+                ENDPOINT_MISTRAL_OCR,
+                data=json.dumps(payload).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    respuesta = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                if exc.code in (401, 403):
+                    g.notificar_fallo_autenticacion(SECRETO_MISTRAL_KEY, exc.code)
+                raise ErrorMistralOCR(f"Mistral OCR 4.1 devolvió HTTP {exc.code}.") from None
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                raise ErrorMistralOCR(f"Fallo de red invocando Mistral OCR 4.1 ({type(exc).__name__}).") from None
 
-    md_unido = "\n\n".join(
-        f"<!-- Página {int(p.get('index', idx)) + 1} -->\n{str(p.get('markdown') or '').strip()}"
-        for idx, p in enumerate(paginas_resp)
-        if isinstance(p, dict)
-    ).strip()
-    costo_ocr = round((pags_reales / 1000.0) * tarifa_1000, 6)
-    if task_id or _persistencia_ledger_activa(es_transporte_simulado=(http_transport is not None)):
-        finops.registrar_uso_y_costo(
-            task_id=task_id or "ocr-sistema",
-            agent_role="ocr_especialista",
-            proveedor_cli="mistral-ocr",
-            modelo=MODELO_MISTRAL_OCR,
-            familia="mistral",
-            token_source="exact",
-            imagenes_generadas=pags_reales,
-            costo_reportado_proveedor_usd=costo_ocr,
-            emitir_sse=bool(task_id),
-        )
+        paginas_resp = respuesta.get("pages") if isinstance(respuesta, dict) else []
+        if not isinstance(paginas_resp, list):
+            paginas_resp = []
+        pags_reales = max(1, len(paginas_resp) or pags_req)
+        with _OCR_LOCK:
+            _PAGINAS_MES_MEMORIA[mes] = int(_PAGINAS_MES_MEMORIA.get(mes, 0)) + pags_reales
+
+        md_unido = "\n\n".join(
+            f"<!-- Página {int(p.get('index', idx)) + 1} -->\n{str(p.get('markdown') or '').strip()}"
+            for idx, p in enumerate(paginas_resp)
+            if isinstance(p, dict)
+        ).strip()
+        costo_ocr = round((pags_reales / 1000.0) * tarifa_1000, 6)
+        if usar_sql_ocr:
+            finops.registrar_uso_y_costo(
+                task_id=task_id or "ocr-sistema",
+                agent_role="ocr_especialista",
+                proveedor_cli="mistral-ocr",
+                modelo=MODELO_MISTRAL_OCR,
+                familia="mistral",
+                token_source="compute",
+                imagenes_generadas=pags_reales,
+                costo_reportado_proveedor_usd=costo_ocr,
+                emitir_sse=bool(task_id),
+            )
+    finally:
+        finops.liberar_reserva_cuota_conector(res_ocr_id)
 
     blindado = perfiles_mcp.blindar_respuesta_conector_externo(md_unido, conector=f"mistral_ocr:{nombre_archivo}")
     return {

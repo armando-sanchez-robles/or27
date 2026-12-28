@@ -102,14 +102,30 @@ def ejecutar_code_agent_endpoint(req: Request, body: CodeAgentEjecucionSolicitud
         raise HTTPException(400, str(exc)) from exc
 
 
-@router.get("/api/finops/conciliacion")
-def finops_conciliar(dias: int = 30):
+def _resolver_tenant_efectivo_finops(request: Request, tenant_id_solicitado: str) -> str:
+    """Con una Virtual API Key de tenant (rol != 'admin'), restringe lecturas FinOps exclusivamente a su propio tenant (C5)."""
+    vk = getattr(request.state, "virtual_key", None)
+    pedido = (tenant_id_solicitado or "").strip()
+    if vk is not None and str(vk.get("rol") or "tenant") != "admin":
+        vk_tenant = str(vk.get("tenant_id") or "").strip()
+        if pedido and pedido != vk_tenant:
+            raise HTTPException(
+                403,
+                f"Aislamiento multi-tenant: la Virtual API Key del tenant {vk_tenant!r} no puede consultar datos de {pedido!r}.",
+            )
+        return vk_tenant
+    return pedido
+
+
+@router.get("/api/finops/conciliacion", dependencies=[Depends(exigir_rol_admin)])
+def finops_conciliar(request: Request, dias: int = 30):
     return finops_conciliacion.conciliar_costos(dias=max(1, min(365, int(dias))))
 
 
 @router.get("/api/finops/resumen")
-def finops_resumen(tenant_id: str = "", limite_tareas: int = 25):
-    return finops.resumen_tablero_finops(tenant_id=tenant_id, limite_tareas=max(1, min(200, int(limite_tareas))))
+def finops_resumen(request: Request, tenant_id: str = "", limite_tareas: int = 25):
+    tenant_eff = _resolver_tenant_efectivo_finops(request, tenant_id)
+    return finops.resumen_tablero_finops(tenant_id=tenant_eff, limite_tareas=max(1, min(200, int(limite_tareas))))
 
 
 @router.post("/api/finops/modo", dependencies=[Depends(exigir_rol_admin)])
@@ -125,10 +141,11 @@ def finops_actualizar_modo(request: Request, body: PoliticaFinOpsSolicitud):
 
 
 @router.get("/api/finops/showback")
-def finops_showback(formato: Literal["json", "csv"] = "json", dias: int = 30, tenant_id: str = ""):
+def finops_showback(request: Request, formato: Literal["json", "csv"] = "json", dias: int = 30, tenant_id: str = ""):
+    tenant_eff = _resolver_tenant_efectivo_finops(request, tenant_id)
     salida = finops.generar_showback_focus(
         dias=max(1, min(365, int(dias))),
-        tenant_id=tenant_id,
+        tenant_id=tenant_eff,
         formato=formato,
     )
     if formato == "csv":

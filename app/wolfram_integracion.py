@@ -232,26 +232,26 @@ def auditar_seguridad_consulta_wolfram(
 
 
 def estado_cuota_mensual_wolfram(*, ahora_ts: float | None = None, catalogo: dict | None = None) -> dict:
-    """Calcula las llamadas consumidas en el mes UTC actual contra el tope preventivo (1,850 / 2,000)."""
+    """Calcula las llamadas consumidas en el mes UTC actual en SQL (fail-closed) contra el tope preventivo (1,850 / 2,000)."""
     cat = catalogo or finops.cargar_catalogo_precios()
-    cfg = cat.get("cuotas_wolfram") if isinstance(cat.get("cuotas_wolfram"), dict) else {}
-    limite_free = int(cfg.get("llamadas_mes_free", LIMITE_WOLFRAM_LLAMADAS_MES_FREE))
-    tope_prev = int(cfg.get("llamadas_tope_preventivo", TOPE_PREVENTIVO_WOLFRAM_LLAMADAS_MES))
+    limite_free = int(finops.valor_catalogo("cuotas_wolfram", "llamadas_mes_free", catalogo=cat))
+    tope_prev = int(finops.valor_catalogo("cuotas_wolfram", "llamadas_tope_preventivo", catalogo=cat))
 
     ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
-    try:
-        finops.asegurar_tabla_finops()
-        filas = finops._consultar_filas_ledger_ventana(finops.inicio_mes_utc_ts(ts_ref), ts_ref + 60)
-        usadas = sum(1 for f in filas if str(f.get("provider") or "").casefold() == "wolfram-alpha")
-    except Exception:
-        usadas = 0
-
+    uso = finops.consultar_uso_conector_sql(
+        "wolfram-alpha",
+        tope_preventivo=tope_prev,
+        metrica="operaciones_count",
+        desde_ts=finops.inicio_mes_utc_ts(ts_ref),
+        hasta_ts=ts_ref + 60,
+    )
+    usadas = int(round(float(uso["usado"])))
     return {
         "llamadas_mes_free": limite_free,
         "tope_preventivo_llamadas": tope_prev,
         "usadas_mes": usadas,
         "restantes_preventivo": max(0, tope_prev - usadas),
-        "permitido": (usadas + 1) <= tope_prev,
+        "permitido": bool(uso["permitido"]) and ((usadas + 1) <= tope_prev),
     }
 
 
@@ -321,49 +321,66 @@ def consultar_oraculo_wolfram(
             f"Guarda mensual de Wolfram|Alpha alcanzada ({cuota['usadas_mes']} / {cuota['tope_preventivo_llamadas']} "
             f"llamadas preventivas sobre {cuota['llamadas_mes_free']} gratis)."
         )
-
-    cred = obtener_credencial_wolfram(ruta=ruta_secreto)
-    aid = cred["app_id"]
-    params_base = {
-        "input": limpia,
-        "maxchars": str(limite_chars),
-        "units": unidades_norm,
-    }
-    url_bearer = f"{WOLFRAM_LLM_API_URL}?{urllib.parse.urlencode(params_base)}"
-    transporte = http_transport or _http_wolfram_real
-
-    t0 = time.monotonic()
-    try:
-        status, texto_resp = transporte(
-            url_bearer,
-            {"Authorization": f"Bearer {aid}"},
-            app_id_para_redaccion=aid,
-        )
-    except ErrorWolframOR27 as exc_bearer:
-        if "HTTP 403" not in str(exc_bearer) and "HTTP 400" not in str(exc_bearer):
-            raise
-        # Algunos AppIDs en Wolfram exigen parámetro `appid` en query string; reintentar en memoria sin registrar URL
-        url_qs = f"{WOLFRAM_LLM_API_URL}?{urllib.parse.urlencode({**params_base, 'appid': aid})}"
-        status, texto_resp = transporte(url_qs, {}, app_id_para_redaccion=aid)
-    latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
-
-    texto_limpio = _sanitizar_texto_wolfram_respuesta(texto_resp, aid)
-    interpretable = status == 200
-
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "wolfram-oracle-direct",
-        turno=max(1, int(turno or 1)),
-        agent_role="verificador_g2",
-        proveedor_cli="wolfram-alpha",
-        modelo="wolfram-llm-api",
-        familia="wolfram",
-        region="global",
-        token_source="exact",
-        input_tokens=finops.estimar_tokens_texto(limpia),
-        output_tokens=finops.estimar_tokens_texto(texto_limpio) if texto_limpio else 0,
-        costo_reportado_proveedor_usd=0.0,
-        emitir_sse=bool(task_id),
+    tope_w = int(cuota["tope_preventivo_llamadas"])
+    lim_w = int(cuota["llamadas_mes_free"])
+    res_q = finops.verificar_y_reservar_cuota_conector(
+        "wolfram-alpha",
+        tope_preventivo=tope_w,
+        unidades=1.0,
+        metrica="operaciones_count",
+        desde_ts=finops.inicio_mes_utc_ts(),
     )
+    if not res_q["permitido"]:
+        raise ErrorCuotaWolframPreventiva(
+            f"Guarda mensual de Wolfram|Alpha alcanzada ({int(res_q['usado'])} / {tope_w} "
+            f"llamadas preventivas sobre {lim_w} gratis)."
+        )
+
+    try:
+        cred = obtener_credencial_wolfram(ruta=ruta_secreto)
+        aid = cred["app_id"]
+        params_base = {
+            "input": limpia,
+            "maxchars": str(limite_chars),
+            "units": unidades_norm,
+        }
+        url_bearer = f"{WOLFRAM_LLM_API_URL}?{urllib.parse.urlencode(params_base)}"
+        transporte = http_transport or _http_wolfram_real
+
+        t0 = time.monotonic()
+        try:
+            status, texto_resp = transporte(
+                url_bearer,
+                {"Authorization": f"Bearer {aid}"},
+                app_id_para_redaccion=aid,
+            )
+        except ErrorWolframOR27 as exc_bearer:
+            if "HTTP 403" not in str(exc_bearer) and "HTTP 400" not in str(exc_bearer):
+                raise
+            # Algunos AppIDs en Wolfram exigen parámetro `appid` en query string; reintentar en memoria sin registrar URL
+            url_qs = f"{WOLFRAM_LLM_API_URL}?{urllib.parse.urlencode({**params_base, 'appid': aid})}"
+            status, texto_resp = transporte(url_qs, {}, app_id_para_redaccion=aid)
+        latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
+
+        texto_limpio = _sanitizar_texto_wolfram_respuesta(texto_resp, aid)
+        interpretable = status == 200
+
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "wolfram-oracle-direct",
+            turno=max(1, int(turno or 1)),
+            agent_role="verificador_g2",
+            proveedor_cli="wolfram-alpha",
+            modelo="wolfram-llm-api",
+            familia="wolfram",
+            region="global",
+            token_source="estimated",
+            input_tokens=finops.estimar_tokens_texto(limpia),
+            output_tokens=finops.estimar_tokens_texto(texto_limpio) if texto_limpio else 0,
+            costo_reportado_proveedor_usd=0.0,
+            emitir_sse=bool(task_id),
+        )
+    finally:
+        finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
 
     blindado = perfiles_mcp.blindar_respuesta_conector_externo(
         texto_limpio,

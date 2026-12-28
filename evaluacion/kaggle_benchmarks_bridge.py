@@ -54,11 +54,10 @@ def verificar_guarda_cuota_kaggle_ai_models(
         )
 
     cat = finops.cargar_catalogo_precios()
-    bolsas = cat.get("bolsas_creditos_api") if isinstance(cat.get("bolsas_creditos_api"), dict) else {}
-    diario_total = float(bolsas.get("kaggle_ai_models_diario_usd", 10.0))
-    diario_tope = float(bolsas.get("kaggle_ai_models_diario_tope_preventivo_usd", 9.5))
-    mensual_total = float(bolsas.get("kaggle_ai_models_mensual_usd", 100.0))
-    mensual_tope = float(bolsas.get("kaggle_ai_models_mensual_tope_preventivo_usd", 95.0))
+    diario_total = float(finops.valor_catalogo("bolsas_creditos_api", "kaggle_ai_models_diario_usd", catalogo=cat))
+    diario_tope = float(finops.valor_catalogo("bolsas_creditos_api", "kaggle_ai_models_diario_tope_preventivo_usd", catalogo=cat))
+    mensual_total = float(finops.valor_catalogo("bolsas_creditos_api", "kaggle_ai_models_mensual_usd", catalogo=cat))
+    mensual_tope = float(finops.valor_catalogo("bolsas_creditos_api", "kaggle_ai_models_mensual_tope_preventivo_usd", catalogo=cat))
 
     ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
     inicio_dia = finops.inicio_dia_utc_ts(ts_ref)

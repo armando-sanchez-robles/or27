@@ -201,8 +201,38 @@ def cargar_secreto(ruta=None):
     return datos
 
 
-def _aplicar_aislamiento_directorios_cloud(salida: dict[str, str], config_dir) -> dict[str, str]:
+_ANTI_RECURSION_SECRET = os.urandom(32)
+
+
+def generar_token_anti_recursion_hmac(actor: str = "subagente") -> str:
+    """Genera un token HMAC-SHA256 por proceso padre para detectar recursión de subagentes CLI (C5)."""
+    import hashlib
+    import hmac
+    import time
+
+    limpio = "".join(c for c in (actor or "subagente")[:32] if c.isalnum() or c in "-_") or "subagente"
+    ts = int(time.time())
+    mensaje = f"ar-hmac-v1|{ts}|{limpio}".encode("utf-8")
+    firma = hmac.new(_ANTI_RECURSION_SECRET, mensaje, hashlib.sha256).hexdigest()
+    return f"ar-hmac-v1|{ts}|{limpio}|{firma}"
+
+
+def verificar_token_anti_recursion_hmac(token: str) -> bool:
+    """Verifica criptográficamente si un token anti-recursión fue firmado por este plano de control."""
+    import hashlib
+    import hmac
+
+    partes = (token or "").strip().split("|")
+    if len(partes) != 4 or partes[0] != "ar-hmac-v1":
+        return False
+    mensaje = f"{partes[0]}|{partes[1]}|{partes[2]}".encode("utf-8")
+    esperado = hmac.new(_ANTI_RECURSION_SECRET, mensaje, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(partes[3], esperado)
+
+
+def _aplicar_aislamiento_directorios_cloud(salida: dict[str, str], config_dir, *, actor: str = "subagente") -> dict[str, str]:
     salida["OR27_SUBAGENTE_INTERNO"] = "1"
+    salida["OR27_ANTI_RECURSION_HMAC"] = generar_token_anti_recursion_hmac(actor)
     if config_dir is not None:
         Path(config_dir).mkdir(parents=True, exist_ok=True)
         salida["AZURE_CONFIG_DIR"] = str(config_dir)
@@ -221,7 +251,7 @@ def entorno_sandbox_minimo(base=None, config_dir=None) -> dict[str, str]:
             salida[clave] = str(valor)
     salida.setdefault("PYTHONUTF8", "1")
     salida.setdefault("PYTHONDONTWRITEBYTECODE", "1")
-    return _aplicar_aislamiento_directorios_cloud(salida, config_dir)
+    return _aplicar_aislamiento_directorios_cloud(salida, config_dir, actor="sandbox")
 
 
 def entorno_cli_suscripcion(cli: str = "", base=None, config_dir=None) -> dict[str, str]:
@@ -242,7 +272,7 @@ def entorno_cli_suscripcion(cli: str = "", base=None, config_dir=None) -> dict[s
             or not any(p in low for p in _PATRONES_SECRETO_NUNCA_HEREDAR)
         ):
             salida[clave] = str(valor)
-    return _aplicar_aislamiento_directorios_cloud(salida, config_dir)
+    return _aplicar_aislamiento_directorios_cloud(salida, config_dir, actor=cli_norm or "cli")
 
 
 def entorno_modelo(base=None, config_dir=None, *, cli: str = ""):

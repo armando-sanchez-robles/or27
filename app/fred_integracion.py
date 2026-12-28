@@ -256,25 +256,24 @@ def fred_disponible(*, ruta_secreto: Path | None = None) -> bool:
 
 def estado_cuota_mensual_fred(*, ahora_ts: float | None = None, catalogo: dict | None = None) -> dict:
     cat = catalogo or finops.cargar_catalogo_precios()
-    cfg = cat.get("cuotas_fred") if isinstance(cat.get("cuotas_fred"), dict) else {}
-    lim_free = int(cfg.get("llamadas_mes_free", LIMITE_FRED_LLAMADAS_MES))
-    tope_prev = int(cfg.get("llamadas_tope_preventivo", TOPE_PREVENTIVO_FRED_LLAMADAS_MES))
+    lim_free = int(finops.valor_catalogo("cuotas_fred", "llamadas_mes_free", catalogo=cat))
+    tope_prev = int(finops.valor_catalogo("cuotas_fred", "llamadas_tope_preventivo", catalogo=cat))
 
     ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
-    usadas = 0
-    try:
-        finops.asegurar_tabla_finops()
-        filas = finops._consultar_filas_ledger_ventana(finops.inicio_mes_utc_ts(ts_ref), ts_ref + 60)
-        usadas = sum(1 for f in filas if str(f.get("provider") or "").casefold() == "fred-macro")
-    except Exception:
-        pass
-
+    uso = finops.consultar_uso_conector_sql(
+        "fred-macro",
+        tope_preventivo=tope_prev,
+        metrica="operaciones_count",
+        desde_ts=finops.inicio_mes_utc_ts(ts_ref),
+        hasta_ts=ts_ref + 60,
+    )
+    usadas = int(round(float(uso["usado"])))
     return {
         "llamadas_mes_free": lim_free,
         "tope_preventivo_llamadas": tope_prev,
         "llamadas_usadas_mes": usadas,
         "llamadas_restantes_preventivo": max(0, tope_prev - usadas),
-        "permitido": usadas < tope_prev,
+        "permitido": bool(uso["permitido"]),
     }
 
 
@@ -381,79 +380,94 @@ def obtener_serie_fred(
         raise ErrorCuotaFredPreventiva(
             f"Guarda mensual de FRED alcanzada ({cuota['llamadas_usadas_mes']} / {cuota['tope_preventivo_llamadas']})."
         )
-
-    cred = obtener_credencial_fred(ruta=ruta_secreto)
-    tope = max(1, min(500, int(limite or 24)))
-    params_obs: dict[str, str | int] = {
-        "series_id": cod_serie,
-        "api_key": cred["api_key"],
-        "file_type": "json",
-        "sort_order": ord_norm,
-        "limit": tope,
-        "units": uni,
-    }
-    if freq:
-        params_obs["frequency"] = freq
-    if fecha_inicio:
-        params_obs["observation_start"] = fecha_inicio.strip()
-    if fecha_fin:
-        params_obs["observation_end"] = fecha_fin.strip()
-
-    transporte = http_transport or _http_fred_real
-    t0 = time.monotonic()
-    url_obs = f"{FRED_API_BASE}/fred/series/observations?{urllib.parse.urlencode(params_obs)}"
-    datos_obs = transporte(url_obs, api_key_para_redaccion=cred["api_key"])
-
-    meta_serie: dict = {"titulo": desc_defecto, "unidades_originales": "", "frecuencia": "", "ajuste_estacional": "", "ultima_actualizacion": ""}
-    llamadas_consumidas = 1
-    if incluir_metadatos:
-        params_meta = {"series_id": cod_serie, "api_key": cred["api_key"], "file_type": "json"}
-        url_meta = f"{FRED_API_BASE}/fred/series?{urllib.parse.urlencode(params_meta)}"
-        try:
-            datos_meta = transporte(url_meta, api_key_para_redaccion=cred["api_key"])
-            llamadas_consumidas += 1
-            s_list = datos_meta.get("seriess") if isinstance(datos_meta, dict) and isinstance(datos_meta.get("seriess"), list) else []
-            if s_list and isinstance(s_list[0], dict):
-                s0 = s_list[0]
-                meta_serie = {
-                    "titulo": str(s0.get("title") or desc_defecto),
-                    "unidades_originales": str(s0.get("units") or ""),
-                    "frecuencia": str(s0.get("frequency_short") or s0.get("frequency") or ""),
-                    "ajuste_estacional": str(s0.get("seasonal_adjustment_short") or ""),
-                    "ultima_actualizacion": str(s0.get("last_updated") or ""),
-                }
-        except ErrorFredOR27:
-            pass
-    latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
-
-    obs_raw = datos_obs.get("observations") if isinstance(datos_obs, dict) and isinstance(datos_obs.get("observations"), list) else []
-    observaciones: list[dict] = []
-    for item in obs_raw:
-        if not isinstance(item, dict):
-            continue
-        val_txt = str(item.get("value") or "").strip()
-        if not val_txt or val_txt == ".":
-            continue
-        try:
-            val_num: float | str = float(val_txt)
-        except ValueError:
-            val_num = val_txt
-        observaciones.append({"fecha": str(item.get("date") or ""), "valor": val_num})
-
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "fred-macro-p1",
-        turno=max(1, int(turno or 1)),
-        agent_role="plan",
-        proveedor_cli="fred-macro",
-        modelo="fred-api-v1",
-        familia="fred",
-        region="global",
-        token_source="exact",
-        input_tokens=llamadas_consumidas,
-        output_tokens=len(observaciones),
-        costo_reportado_proveedor_usd=0.0,
-        emitir_sse=bool(task_id),
+    tope_fr = int(cuota["tope_preventivo_llamadas"])
+    res_q = finops.verificar_y_reservar_cuota_conector(
+        "fred-macro",
+        tope_preventivo=tope_fr,
+        unidades=1.0,
+        metrica="operaciones_count",
+        desde_ts=finops.inicio_mes_utc_ts(),
     )
+    if not res_q["permitido"]:
+        raise ErrorCuotaFredPreventiva(
+            f"Guarda mensual de FRED alcanzada ({int(res_q['usado'])} / {tope_fr})."
+        )
+
+    try:
+        cred = obtener_credencial_fred(ruta=ruta_secreto)
+        tope = max(1, min(500, int(limite or 24)))
+        params_obs: dict[str, str | int] = {
+            "series_id": cod_serie,
+            "api_key": cred["api_key"],
+            "file_type": "json",
+            "sort_order": ord_norm,
+            "limit": tope,
+            "units": uni,
+        }
+        if freq:
+            params_obs["frequency"] = freq
+        if fecha_inicio:
+            params_obs["observation_start"] = fecha_inicio.strip()
+        if fecha_fin:
+            params_obs["observation_end"] = fecha_fin.strip()
+
+        transporte = http_transport or _http_fred_real
+        t0 = time.monotonic()
+        url_obs = f"{FRED_API_BASE}/fred/series/observations?{urllib.parse.urlencode(params_obs)}"
+        datos_obs = transporte(url_obs, api_key_para_redaccion=cred["api_key"])
+
+        meta_serie: dict = {"titulo": desc_defecto, "unidades_originales": "", "frecuencia": "", "ajuste_estacional": "", "ultima_actualizacion": ""}
+        llamadas_consumidas = 1
+        if incluir_metadatos:
+            params_meta = {"series_id": cod_serie, "api_key": cred["api_key"], "file_type": "json"}
+            url_meta = f"{FRED_API_BASE}/fred/series?{urllib.parse.urlencode(params_meta)}"
+            try:
+                datos_meta = transporte(url_meta, api_key_para_redaccion=cred["api_key"])
+                llamadas_consumidas += 1
+                s_list = datos_meta.get("seriess") if isinstance(datos_meta, dict) and isinstance(datos_meta.get("seriess"), list) else []
+                if s_list and isinstance(s_list[0], dict):
+                    s0 = s_list[0]
+                    meta_serie = {
+                        "titulo": str(s0.get("title") or desc_defecto),
+                        "unidades_originales": str(s0.get("units") or ""),
+                        "frecuencia": str(s0.get("frequency_short") or s0.get("frequency") or ""),
+                        "ajuste_estacional": str(s0.get("seasonal_adjustment_short") or ""),
+                        "ultima_actualizacion": str(s0.get("last_updated") or ""),
+                    }
+            except ErrorFredOR27:
+                pass
+        latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
+
+        obs_raw = datos_obs.get("observations") if isinstance(datos_obs, dict) and isinstance(datos_obs.get("observations"), list) else []
+        observaciones: list[dict] = []
+        for item in obs_raw:
+            if not isinstance(item, dict):
+                continue
+            val_txt = str(item.get("value") or "").strip()
+            if not val_txt or val_txt == ".":
+                continue
+            try:
+                val_num: float | str = float(val_txt)
+            except ValueError:
+                val_num = val_txt
+            observaciones.append({"fecha": str(item.get("date") or ""), "valor": val_num})
+
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "fred-macro-p1",
+            turno=max(1, int(turno or 1)),
+            agent_role="plan",
+            proveedor_cli="fred-macro",
+            modelo="fred-api-v1",
+            familia="fred",
+            region="global",
+            token_source="compute",
+            input_tokens=llamadas_consumidas,
+            output_tokens=len(observaciones),
+            costo_reportado_proveedor_usd=0.0,
+            emitir_sse=bool(task_id),
+        )
+    finally:
+        finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
 
     resumen = {
         "ok": True,
@@ -497,58 +511,73 @@ def buscar_series_fred(
         raise ErrorCuotaFredPreventiva(
             f"Guarda mensual de FRED alcanzada ({cuota['llamadas_usadas_mes']} / {cuota['tope_preventivo_llamadas']})."
         )
-
-    cred = obtener_credencial_fred(ruta=ruta_secreto)
-    tope = max(1, min(50, int(limite or 10)))
-    params = {
-        "search_text": limpia,
-        "api_key": cred["api_key"],
-        "file_type": "json",
-        "order_by": "popularity",
-        "sort_order": "desc",
-        "limit": tope,
-    }
-    transporte = http_transport or _http_fred_real
-    t0 = time.monotonic()
-    datos = transporte(
-        f"{FRED_API_BASE}/fred/series/search?{urllib.parse.urlencode(params)}",
-        api_key_para_redaccion=cred["api_key"],
+    tope_fr_s = int(cuota["tope_preventivo_llamadas"])
+    res_q = finops.verificar_y_reservar_cuota_conector(
+        "fred-macro",
+        tope_preventivo=tope_fr_s,
+        unidades=1.0,
+        metrica="operaciones_count",
+        desde_ts=finops.inicio_mes_utc_ts(),
     )
-    latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
-
-    lista_raw = datos.get("seriess") if isinstance(datos, dict) and isinstance(datos.get("seriess"), list) else []
-    series: list[dict] = []
-    for s in lista_raw:
-        if not isinstance(s, dict) or not s.get("id"):
-            continue
-        series.append(
-            {
-                "series_id": str(s["id"]),
-                "titulo": str(s.get("title") or "")[:240],
-                "frecuencia": str(s.get("frequency_short") or ""),
-                "unidades": str(s.get("units_short") or s.get("units") or ""),
-                "ajuste_estacional": str(s.get("seasonal_adjustment_short") or ""),
-                "inicio": str(s.get("observation_start") or ""),
-                "fin": str(s.get("observation_end") or ""),
-                "popularidad": int(s.get("popularity") or 0),
-                "url": f"https://fred.stlouisfed.org/series/{s['id']}",
-            }
+    if not res_q["permitido"]:
+        raise ErrorCuotaFredPreventiva(
+            f"Guarda mensual de FRED alcanzada ({int(res_q['usado'])} / {tope_fr_s})."
         )
 
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "fred-search-p1",
-        turno=max(1, int(turno or 1)),
-        agent_role="plan",
-        proveedor_cli="fred-macro",
-        modelo="fred-search-v1",
-        familia="fred",
-        region="global",
-        token_source="exact",
-        input_tokens=1,
-        output_tokens=len(series),
-        costo_reportado_proveedor_usd=0.0,
-        emitir_sse=bool(task_id),
-    )
+    try:
+        cred = obtener_credencial_fred(ruta=ruta_secreto)
+        tope = max(1, min(50, int(limite or 10)))
+        params = {
+            "search_text": limpia,
+            "api_key": cred["api_key"],
+            "file_type": "json",
+            "order_by": "popularity",
+            "sort_order": "desc",
+            "limit": tope,
+        }
+        transporte = http_transport or _http_fred_real
+        t0 = time.monotonic()
+        datos = transporte(
+            f"{FRED_API_BASE}/fred/series/search?{urllib.parse.urlencode(params)}",
+            api_key_para_redaccion=cred["api_key"],
+        )
+        latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
+
+        lista_raw = datos.get("seriess") if isinstance(datos, dict) and isinstance(datos.get("seriess"), list) else []
+        series: list[dict] = []
+        for s in lista_raw:
+            if not isinstance(s, dict) or not s.get("id"):
+                continue
+            series.append(
+                {
+                    "series_id": str(s["id"]),
+                    "titulo": str(s.get("title") or "")[:240],
+                    "frecuencia": str(s.get("frequency_short") or ""),
+                    "unidades": str(s.get("units_short") or s.get("units") or ""),
+                    "ajuste_estacional": str(s.get("seasonal_adjustment_short") or ""),
+                    "inicio": str(s.get("observation_start") or ""),
+                    "fin": str(s.get("observation_end") or ""),
+                    "popularidad": int(s.get("popularity") or 0),
+                    "url": f"https://fred.stlouisfed.org/series/{s['id']}",
+                }
+            )
+
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "fred-search-p1",
+            turno=max(1, int(turno or 1)),
+            agent_role="plan",
+            proveedor_cli="fred-macro",
+            modelo="fred-search-v1",
+            familia="fred",
+            region="global",
+            token_source="compute",
+            input_tokens=1,
+            output_tokens=len(series),
+            costo_reportado_proveedor_usd=0.0,
+            emitir_sse=bool(task_id),
+        )
+    finally:
+        finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
 
     resumen = {
         "ok": True,

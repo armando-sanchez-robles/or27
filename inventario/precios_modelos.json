@@ -3,6 +3,11 @@
   "fecha_vigencia": "2026-12-26",
   "moneda": "USD",
   "tipo_cambio_referencial_mxn": 19.65,
+  "tipo_cambio_referencial": {
+    "mxn_por_usd": 19.65,
+    "fecha_vigencia": "2026-12-26",
+    "fuente_oficial_url": "https://www.banxico.org.mx/tipcamb/main.do?page=tip&idioma=sp"
+  },
   "fuente_oficial_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
   "fuentes_complementarias": [
     "https://cloud.google.com/vertex-ai/generative-ai/pricing#partner-models",
@@ -76,7 +81,49 @@
     "cuotas_axion_arm64": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://cloud.google.com/products/axion"},
     "cuotas_kaggle": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://www.kaggle.com/docs/api"},
     "guardas_cuota": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://mistral.ai/pricing"},
-    "conectores_cero_cuenta_fase1": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://osv.dev/docs/"}
+    "conectores_cero_cuenta_fase1": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://osv.dev/docs/"},
+    "gobierno_claves_defecto": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://focus.finops.org/"},
+    "conciliacion_focus": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://focus.finops.org/"}
+  },
+  "metadatos_familias": {
+    "gemini": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing"},
+    "claude": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://www.anthropic.com/pricing"},
+    "openai": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://openai.com/api/pricing/"},
+    "qwen": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://www.alibabacloud.com/help/en/model-studio/getting-started/models"},
+    "deepseek": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing#partner-models"},
+    "glm": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://docs.z.ai/guides/overview/pricing"},
+    "kimi": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://platform.moonshot.ai/docs/pricing"},
+    "grok": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://docs.x.ai/docs/models"},
+    "minimax": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://platform.minimax.io/docs/pricing"},
+    "mistral": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://mistral.ai/pricing"},
+    "deepgram": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://deepgram.com/pricing"},
+    "wolfram": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://products.wolframalpha.com/llm-api/documentation"},
+    "groq_lpu": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://groq.com/pricing/"},
+    "cerebras_cs3": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://www.cerebras.ai/pricing"},
+    "tavily": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://docs.tavily.com/documentation/api-credits"},
+    "cohere": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://cohere.com/pricing"},
+    "fred": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://fred.stlouisfed.org/docs/api/fred/"},
+    "tiingo": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://www.tiingo.com/about/pricing"},
+    "nvidia_nim": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://build.nvidia.com/"},
+    "e2b": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://e2b.dev/pricing"},
+    "codebuddy": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://www.codebuddy.ai/pricing"},
+    "upstash": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://upstash.com/pricing"},
+    "desconocida": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://focus.finops.org/"}
+  },
+  "gobierno_claves_defecto": {
+    "rpm_limit": 60,
+    "tpm_limit": 250000,
+    "max_daily_usd": 15.0,
+    "ttl_dias_defecto": 90.0,
+    "max_edad_clave_gcp_dias": 90,
+    "kimi_claw_rpm_limit": 12,
+    "kimi_claw_tpm_limit": 120000,
+    "kimi_claw_max_daily_usd": 3.0,
+    "kimi_claw_ttl_dias": 30.0
+  },
+  "conciliacion_focus": {
+    "tolerancia_desviacion_pct": 10.0,
+    "max_bytes_facturables_consulta": 52428800
   },
   "estimacion_tokens": {
     "bytes_utf8_por_token": 3.8
@@ -96,16 +143,16 @@
     "agy"
   ],
   "suscripciones_planas": [
-    {"id": "google_ai_ultra_20x", "nombre": "Google AI Ultra 20x", "cli": "agy", "prefijo_modelo": ""},
-    {"id": "claude_max_5x", "nombre": "Anthropic Claude Max (max_5x)", "cli": "claude", "prefijo_modelo": ""},
-    {"id": "chatgpt_pro_200", "nombre": "OpenAI ChatGPT Pro ($200/mes)", "cli": "codex", "prefijo_modelo": ""},
-    {"id": "kimi_allegro_99", "nombre": "Moonshot Kimi Allegro ($99/mes)", "cli": "kimi", "prefijo_modelo": ""},
-    {"id": "qwencloud_token_plan", "nombre": "Alibaba QwenCloud AI Token Plan", "cli": "qwen", "prefijo_modelo": ""},
-    {"id": "zai_glm_coding_plan", "nombre": "Z.ai GLM Coding Plan", "cli": "opencode", "prefijo_modelo": "zai-coding-plan/"},
-    {"id": "minimax_mplan_explore", "nombre": "MiniMax M Plan Explore ($55/mes · 3x Go)", "cli": "opencode", "prefijo_modelo": "minimax/"},
-    {"id": "minimax_mplan_explore", "nombre": "MiniMax Estudio Multimodal (mmx)", "cli": "mmx", "prefijo_modelo": ""},
-    {"id": "xai_grok_build", "nombre": "xAI Grok Build (1P grok-4.*)", "cli": "grok", "prefijo_modelo": "grok-4."},
-    {"id": "mistral_vibe", "nombre": "Mistral Vibe (Soberanía Europea)", "cli": "vibe", "prefijo_modelo": ""}
+    {"id": "google_ai_ultra_20x", "nombre": "Google AI Ultra 20x", "cli": "agy", "prefijo_modelo": "", "costo_mensual_declarado_usd": 249.99},
+    {"id": "claude_max_5x", "nombre": "Anthropic Claude Max (max_5x)", "cli": "claude", "prefijo_modelo": "", "costo_mensual_declarado_usd": 100.0},
+    {"id": "chatgpt_pro_200", "nombre": "OpenAI ChatGPT Pro ($200/mes)", "cli": "codex", "prefijo_modelo": "", "costo_mensual_declarado_usd": 200.0},
+    {"id": "kimi_allegro_99", "nombre": "Moonshot Kimi Allegro ($99/mes)", "cli": "kimi", "prefijo_modelo": "", "costo_mensual_declarado_usd": 99.0},
+    {"id": "qwencloud_token_plan", "nombre": "Alibaba QwenCloud AI Token Plan", "cli": "qwen", "prefijo_modelo": "", "costo_mensual_declarado_usd": 20.0},
+    {"id": "zai_glm_coding_plan", "nombre": "Z.ai GLM Coding Plan", "cli": "opencode", "prefijo_modelo": "zai-coding-plan/", "costo_mensual_declarado_usd": 20.0},
+    {"id": "minimax_mplan_explore", "nombre": "MiniMax M Plan Explore ($55/mes · 3x Go)", "cli": "opencode", "prefijo_modelo": "minimax/", "costo_mensual_declarado_usd": 55.0},
+    {"id": "minimax_mplan_explore", "nombre": "MiniMax Estudio Multimodal (mmx)", "cli": "mmx", "prefijo_modelo": "", "costo_mensual_declarado_usd": 55.0},
+    {"id": "xai_grok_build", "nombre": "xAI Grok Build (1P grok-4.*)", "cli": "grok", "prefijo_modelo": "grok-4.", "costo_mensual_declarado_usd": 30.0},
+    {"id": "mistral_vibe", "nombre": "Mistral Vibe (Soberanía Europea)", "cli": "vibe", "prefijo_modelo": "", "costo_mensual_declarado_usd": 15.0}
   ],
   "bolsas_creditos_api": {
     "gcp_creditos_mensuales_usd": 100.0,
@@ -123,11 +170,14 @@
     "deepgram_tope_preventivo_usd": 190.0,
     "e2b_hobby_creditos_unicos_usd": 100.0,
     "e2b_hobby_tope_preventivo_usd": 90.0,
-    "descuento_batch_api_ratio": 0.5
+    "descuento_batch_api_ratio": 0.5,
+    "openai_vector_store_free_max_bytes": 1073741824
   },
   "cuotas_modal": {
     "creditos_mensuales_usd": 30.0,
     "tope_preventivo_usd": 28.0,
+    "reserva_minima_segundos": 30.0,
+    "reserva_timeout_ratio": 0.25,
     "t4_segundo_usd": 0.000164,
     "l4_segundo_usd": 0.000222,
     "a10g_segundo_usd": 0.000306,
@@ -196,7 +246,10 @@
     "plan_mensual_usd": 0.0,
     "sin_tarjeta_obligatorio": true,
     "creditos_mes_free": 1000,
-    "creditos_mes_tope_preventivo": 900
+    "creditos_mes_tope_preventivo": 900,
+    "creditos_busqueda_basic": 1,
+    "creditos_busqueda_advanced": 2,
+    "urls_por_credito_extract": 5
   },
   "cuotas_cohere": {
     "plan_mensual_usd": 0.0,
@@ -234,8 +287,12 @@
     "sin_tarjeta_obligatorio": true,
     "creditos_iniciales_hobby_usd": 100.0,
     "tope_preventivo_usd": 90.0,
+    "timeout_defecto_segundos": 300,
     "firecracker_2vcpu_1gib_segundo_usd": 0.000037,
-    "desktop_gui_2vcpu_4gib_segundo_usd": 0.000074
+    "desktop_gui_2vcpu_4gib_segundo_usd": 0.000074,
+    "costo_minimo_hello_usd": 0.0001,
+    "costo_minimo_sandbox_usd": 0.00005,
+    "costo_minimo_desktop_usd": 0.0001
   },
   "cuotas_lyria": {
     "lyria_4_por_solicitud_usd": 0.10,
@@ -586,6 +643,19 @@
       "cache_write_por_1m_usd": 0.0,
       "reasoning_por_1m_usd": 0.0,
       "imagen_por_unidad_usd": 0.0
+    },
+    "desconocida": {
+      "familia": "desconocida",
+      "tier_economico": "standard",
+      "umbral_contexto_largo_tokens": 200000,
+      "input_por_1m_usd": 2.0,
+      "input_largo_por_1m_usd": 4.0,
+      "output_por_1m_usd": 10.0,
+      "output_largo_por_1m_usd": 15.0,
+      "cache_read_por_1m_usd": 0.2,
+      "cache_write_por_1m_usd": 2.0,
+      "reasoning_por_1m_usd": 10.0,
+      "imagen_por_unidad_usd": 0.04
     }
   },
   "modelos": {

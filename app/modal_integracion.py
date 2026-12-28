@@ -425,8 +425,10 @@ def ejecutar_sandbox_modal(
 
     plazo_s = max(10, min(1800, int(timeout_s)))
     mem_gib = max(0.25, float(memoria_mib) / 1024.0)
-    # Estimar reserva preventiva conservadora (mínimo 30s o 25% del timeout) antes de arrancar contenedor
-    segundos_reserva = min(float(plazo_s), max(30.0, float(plazo_s) * 0.25))
+    # Estimar reserva preventiva conservadora desde el catálogo antes de arrancar contenedor
+    min_res_s = float(finops.valor_catalogo("cuotas_modal", "reserva_minima_segundos"))
+    ratio_res = float(finops.valor_catalogo("cuotas_modal", "reserva_timeout_ratio"))
+    segundos_reserva = min(float(plazo_s), max(min_res_s, float(plazo_s) * ratio_res))
     costo_reserva_usd = calcular_costo_segundos_modal(
         segundos_reserva,
         gpu=gpu_norm,

@@ -15,7 +15,10 @@ from .seguridad_gcp import ErrorSeguridadGCP, PROYECTO_AUTORIZADO, REGION_AUTORI
 
 DATASET_FINOPS_DEFECTO = "or27_finops"
 VISTA_FOCUS_DEFECTO = "v_focus_1_1"
-MAX_BYTES_FACTURABLES_CONSULTA = "52428800"  # Tope duro de 50 MiB por consulta (<0.005% de 1 TiB Always Free)
+
+
+def _max_bytes_facturables_consulta() -> str:
+    return str(int(finops.valor_catalogo("conciliacion_focus", "max_bytes_facturables_consulta")))
 
 
 def _fecha_utc_iso(ts: float) -> str:
@@ -215,7 +218,7 @@ def consultar_bigquery_focus_en_vivo(*, desde_iso: str, hasta_iso: str, dataset_
         "query": sql,
         "useLegacySql": False,
         "location": REGION_AUTORIZADA,
-        "maximumBytesBilled": MAX_BYTES_FACTURABLES_CONSULTA,
+        "maximumBytesBilled": _max_bytes_facturables_consulta(),
         "parameterMode": "NAMED",
         "queryParameters": [
             {"name": "desde_iso", "parameterType": {"type": "STRING"}, "parameterValue": {"value": desde_iso}},
@@ -277,9 +280,15 @@ def conciliar_costos(
 
     filas_bq_raw = bq.get("filas") or []
     cat_finops = finops.cargar_catalogo_precios()
-    tc_mxn = float(cat_finops.get("tipo_cambio_referencial_mxn") or 1.0)
-    if tc_mxn <= 0.0:
-        tc_mxn = 1.0
+    fx_meta = cat_finops.get("tipo_cambio_referencial") if isinstance(cat_finops.get("tipo_cambio_referencial"), dict) else {}
+    tc_raw = fx_meta.get("mxn_por_usd") if fx_meta.get("mxn_por_usd") is not None else cat_finops.get("tipo_cambio_referencial_mxn")
+    try:
+        tc_mxn = float(tc_raw)
+    except (TypeError, ValueError) as exc:
+        raise finops.ErrorCatalogoFinOps("tipo_cambio_referencial.mxn_por_usd ausente o inválido en catálogo FinOps.") from exc
+    if not (tc_mxn > 0.0):
+        raise finops.ErrorCatalogoFinOps("tipo_cambio_referencial.mxn_por_usd debe ser estrictamente positivo.")
+    tolerancia_drift_pct = float(finops.valor_catalogo("conciliacion_focus", "tolerancia_desviacion_pct", catalogo=cat_finops))
     filas_bq = []
     monedas_detectadas: set[str] = set()
     for f in filas_bq_raw:
@@ -318,7 +327,7 @@ def conciliar_costos(
             f"Dataset BigQuery {PROYECTO_AUTORIZADO}.{ds} ({bq.get('tabla_origen')}) verificado en us-central1 con 0 filas en la ventana. "
             "Nota transparente: la vinculación inicial de Cloud Billing Export en la consola de facturación tarda hasta 24 h en escribir las primeras particiones."
         )
-    elif drift_pct <= 10.0:
+    elif drift_pct <= tolerancia_drift_pct:
         estado = "conciliado"
         nota = f"Conciliación FOCUS dentro de tolerancia (desviación {drift_pct}%)."
     else:

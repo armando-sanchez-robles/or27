@@ -249,26 +249,25 @@ def nvidia_nim_disponible(*, ruta_secreto: Path | None = None) -> bool:
 
 def estado_cuota_mensual_nvidia_nim(*, ahora_ts: float | None = None, catalogo: dict | None = None) -> dict:
     cat = catalogo or finops.cargar_catalogo_precios()
-    cfg = cat.get("cuotas_nvidia_nim") if isinstance(cat.get("cuotas_nvidia_nim"), dict) else {}
-    lim_free = int(cfg.get("llamadas_mes_free", LIMITE_NVIDIA_NIM_MES))
-    tope_prev = int(cfg.get("llamadas_tope_preventivo", TOPE_PREVENTIVO_NVIDIA_NIM_MES))
+    lim_free = int(finops.valor_catalogo("cuotas_nvidia_nim", "llamadas_mes_free", catalogo=cat))
+    tope_prev = int(finops.valor_catalogo("cuotas_nvidia_nim", "llamadas_tope_preventivo", catalogo=cat))
 
     ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
-    usadas = 0
-    try:
-        finops.asegurar_tabla_finops()
-        filas = finops._consultar_filas_ledger_ventana(finops.inicio_mes_utc_ts(ts_ref), ts_ref + 60)
-        usadas = sum(1 for f in filas if str(f.get("provider") or "").casefold() == "nvidia-nim")
-    except Exception:
-        pass
-
+    uso = finops.consultar_uso_conector_sql(
+        "nvidia-nim",
+        tope_preventivo=tope_prev,
+        metrica="operaciones_count",
+        desde_ts=finops.inicio_mes_utc_ts(ts_ref),
+        hasta_ts=ts_ref + 60,
+    )
+    usadas = int(round(float(uso["usado"])))
     return {
         "llamadas_mes_free": lim_free,
         "tope_preventivo_llamadas": tope_prev,
         "llamadas_usadas_mes": usadas,
         "llamadas_restantes_preventivo": max(0, tope_prev - usadas),
         "max_rpm_cortesia": NVIDIA_NIM_MAX_RPM,
-        "permitido": usadas < tope_prev,
+        "permitido": bool(uso["permitido"]),
     }
 
 
@@ -352,85 +351,101 @@ def ejecutar_nim_especializado(
         raise ErrorCuotaNvidiaNimPreventiva(
             f"Guarda mensual de NVIDIA NIM alcanzada ({cuota['llamadas_usadas_mes']} / {cuota['tope_preventivo_llamadas']})."
         )
+    tope_nim = int(cuota["tope_preventivo_llamadas"])
+    res_q = finops.verificar_y_reservar_cuota_conector(
+        "nvidia-nim",
+        tope_preventivo=tope_nim,
+        unidades=1.0,
+        metrica="operaciones_count",
+        desde_ts=finops.inicio_mes_utc_ts(),
+    )
+    if not res_q["permitido"]:
+        raise ErrorCuotaNvidiaNimPreventiva(
+            f"Guarda mensual de NVIDIA NIM alcanzada ({int(res_q['usado'])} / {tope_nim})."
+        )
 
-    cred = obtener_credencial_nvidia_nim(ruta=ruta_secreto)
-    mod_preferido = (modelo or MODELOS_NIM_SALUDABLES_ORDEN[0]).strip()
-    candidatos = [mod_preferido]
-    if permitir_failover:
-        for m_alt in MODELOS_NIM_SALUDABLES_ORDEN:
-            if m_alt not in candidatos:
-                candidatos.append(m_alt)
+    try:
+        cred = obtener_credencial_nvidia_nim(ruta=ruta_secreto)
+        mod_preferido = (modelo or MODELOS_NIM_SALUDABLES_ORDEN[0]).strip()
+        candidatos = [mod_preferido]
+        if permitir_failover:
+            for m_alt in MODELOS_NIM_SALUDABLES_ORDEN:
+                if m_alt not in candidatos:
+                    candidatos.append(m_alt)
 
-    # Piso de 512 tokens para evitar truncamiento cuando el modelo usa tokens de razonamiento internos
-    presupuesto_tok = max(512, min(4096, int(max_tokens or 512)))
-    mensajes = []
-    if sys_limpio:
-        mensajes.append({"role": "system", "content": sys_limpio[:4000]})
-    mensajes.append({"role": "user", "content": usr_limpio[:16000]})
+        # Piso de 512 tokens para evitar truncamiento cuando el modelo usa tokens de razonamiento internos
+        presupuesto_tok = max(512, min(4096, int(max_tokens or 512)))
+        mensajes = []
+        if sys_limpio:
+            mensajes.append({"role": "system", "content": sys_limpio[:4000]})
+        mensajes.append({"role": "user", "content": usr_limpio[:16000]})
 
-    hdrs = {
-        "Authorization": f"Bearer {cred['api_key']}",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
-    transporte = http_transport or _http_nvidia_nim_real
-    ultimo_err: Exception | None = None
-    for idx_intento, mod_actual in enumerate(candidatos):
-        payload = {
-            "model": mod_actual,
-            "messages": mensajes,
-            "max_tokens": presupuesto_tok,
-            "temperature": 0.1,
+        hdrs = {
+            "Authorization": f"Bearer {cred['api_key']}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
         }
-        t0 = time.monotonic()
-        try:
-            _, _, raw = transporte(
-                "POST",
-                f"{NVIDIA_INTEGRATE_BASE}/chat/completions",
-                hdrs,
-                json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                api_key_para_redaccion=cred["api_key"],
-            )
-            latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
-            datos = json.loads(raw.decode("utf-8"))
-            choices = datos.get("choices") if isinstance(datos.get("choices"), list) else []
-            msg_obj = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
-            contenido = str(msg_obj.get("content") or msg_obj.get("reasoning_content") or "").strip()
-            uso = datos.get("usage") if isinstance(datos.get("usage"), dict) else {}
-            in_tok = int(uso.get("prompt_tokens") or finops.estimar_tokens_texto(usr_limpio))
-            out_tok = int(uso.get("completion_tokens") or finops.estimar_tokens_texto(contenido))
-
-            finops.registrar_uso_y_costo(
-                task_id=task_id or "nvidia-nim-gpu",
-                turno=max(1, int(turno or 1)),
-                agent_role="codigo",
-                proveedor_cli="nvidia-nim",
-                modelo=mod_actual,
-                familia="nvidia_nim",
-                region="global",
-                token_source="exact" if uso else "estimated",
-                input_tokens=in_tok,
-                output_tokens=out_tok,
-                costo_reportado_proveedor_usd=0.0,
-                emitir_sse=bool(task_id),
-            )
-            tok_por_seg = round(out_tok / max(0.001, latencia_ms / 1000.0), 1)
-            return {
-                "ok": True,
-                "proveedor": "nvidia_nim",
-                "modelo": mod_actual,
-                "failover_utilizado": idx_intento > 0,
-                "contenido": contenido,
-                "input_tokens": in_tok,
-                "output_tokens": out_tok,
-                "latencia_ms": latencia_ms,
-                "tokens_por_segundo": tok_por_seg,
-                "desembolso_neto_usd": 0.0,
+        transporte = http_transport or _http_nvidia_nim_real
+        ultimo_err: Exception | None = None
+        for idx_intento, mod_actual in enumerate(candidatos):
+            payload = {
+                "model": mod_actual,
+                "messages": mensajes,
+                "max_tokens": presupuesto_tok,
+                "temperature": 0.1,
             }
-        except ErrorNvidiaNimOR27 as exc:
-            ultimo_err = exc
-            continue
-    raise ErrorNvidiaNimOR27(f"Todos los NIMs candidatos fallaron: {ultimo_err}")
+            t0 = time.monotonic()
+            try:
+                _, _, raw = transporte(
+                    "POST",
+                    f"{NVIDIA_INTEGRATE_BASE}/chat/completions",
+                    hdrs,
+                    json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    api_key_para_redaccion=cred["api_key"],
+                )
+                latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
+                datos = json.loads(raw.decode("utf-8"))
+                choices = datos.get("choices") if isinstance(datos.get("choices"), list) else []
+                msg_obj = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
+                contenido = str(msg_obj.get("content") or msg_obj.get("reasoning_content") or "").strip()
+                uso = datos.get("usage") if isinstance(datos.get("usage"), dict) else {}
+                tiene_uso_exacto = bool(uso.get("prompt_tokens") is not None and uso.get("completion_tokens") is not None)
+                in_tok = int(uso.get("prompt_tokens") or finops.estimar_tokens_texto(usr_limpio))
+                out_tok = int(uso.get("completion_tokens") or finops.estimar_tokens_texto(contenido))
+
+                finops.registrar_uso_y_costo(
+                    task_id=task_id or "nvidia-nim-gpu",
+                    turno=max(1, int(turno or 1)),
+                    agent_role="codigo",
+                    proveedor_cli="nvidia-nim",
+                    modelo=mod_actual,
+                    familia="nvidia_nim",
+                    region="global",
+                    token_source="exact" if tiene_uso_exacto else "estimated",
+                    input_tokens=in_tok,
+                    output_tokens=out_tok,
+                    costo_reportado_proveedor_usd=0.0,
+                    emitir_sse=bool(task_id),
+                )
+                tok_por_seg = round(out_tok / max(0.001, latencia_ms / 1000.0), 1)
+                return {
+                    "ok": True,
+                    "proveedor": "nvidia_nim",
+                    "modelo": mod_actual,
+                    "failover_utilizado": idx_intento > 0,
+                    "contenido": contenido,
+                    "input_tokens": in_tok,
+                    "output_tokens": out_tok,
+                    "latencia_ms": latencia_ms,
+                    "tokens_por_segundo": tok_por_seg,
+                    "desembolso_neto_usd": 0.0,
+                }
+            except ErrorNvidiaNimOR27 as exc:
+                ultimo_err = exc
+                continue
+        raise ErrorNvidiaNimOR27(f"Todos los NIMs candidatos fallaron: {ultimo_err}")
+    finally:
+        finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
 
 
 def _resolver_tsp_vrp_determinista_local(

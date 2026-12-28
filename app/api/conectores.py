@@ -38,7 +38,71 @@ from .. import (
 )
 from .dependencias import exigir_rol_admin, verificar_acceso_router
 
-router = APIRouter(tags=["conectores-y-estudios"], dependencies=[Depends(verificar_acceso_router)])
+
+def _aplicar_gobierno_vk_conector(request: Request) -> None:
+    """Aplica rpm_limit/tpm_limit y max_daily_usd de la Virtual API Key también en endpoints de conectores (C5)."""
+    vk = getattr(request.state, "virtual_key", None)
+    if vk is None:
+        return
+    from .. import finops, server as _srv
+
+    _srv._aplicar_cuota_rpm_tpm(vk, request.url.path)
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        tope_diario = float(vk.get("max_daily_usd") or 0.0)
+        if tope_diario > 0.0:
+            gasto_hoy = finops.gasto_periodo_usd(
+                desde_ts=finops.inicio_dia_utc_ts(),
+                tenant_id=str(vk.get("tenant_id") or ""),
+            )["api_equivalente_usd"]
+            if gasto_hoy >= tope_diario:
+                raise HTTPException(
+                    429,
+                    f"Presupuesto diario max_daily_usd de la Virtual API Key agotado (${gasto_hoy:.4f} / ${tope_diario:.2f} USD).",
+                )
+
+
+def _acotar_repo_memoria_por_tenant(request: Request, repo_solicitado: str) -> str:
+    vk = getattr(request.state, "virtual_key", None)
+    pedido = (repo_solicitado or "").strip()
+    if vk is not None and str(vk.get("rol") or "tenant") != "admin":
+        vk_tenant = str(vk.get("tenant_id") or "").strip()
+        prefijo_propio = f"tenant/{vk_tenant}"
+        if pedido and pedido != prefijo_propio and not pedido.startswith(prefijo_propio + "/"):
+            raise HTTPException(
+                403,
+                f"Aislamiento multi-tenant: la Virtual API Key del tenant {vk_tenant!r} no puede consultar memoria episódica de {pedido!r}.",
+            )
+        return pedido or prefijo_propio
+    return pedido
+
+
+def _verificar_acceso_sesion_episodica_tenant(request: Request, session_id: str) -> None:
+    vk = getattr(request.state, "virtual_key", None)
+    if vk is None or str(vk.get("rol") or "tenant") == "admin":
+        return
+    vk_tenant = str(vk.get("tenant_id") or "").strip()
+    prefijo_propio = f"tenant/{vk_tenant}"
+    from .. import estado as db
+
+    # 1) Si session_id corresponde a una tarea de OR27, verificar tenant_id de la tarea
+    try:
+        t_obj = db.obtener(session_id)
+        t_ten = str((t_obj.get("flujo") or {}).get("tenant_id") or "personal").strip()
+        if t_ten != vk_tenant:
+            raise HTTPException(403, "Aislamiento multi-tenant: sesión episódica perteneciente a otro tenant.")
+        return
+    except KeyError:
+        pass
+    # 2) Si es sesión Funes importada/registrada, verificar que figure bajo el repo del tenant
+    propias = {s.get("session_id") for s in memoria_episodica.listar_sesiones(repo=prefijo_propio, limit=500)}
+    if session_id not in propias:
+        raise HTTPException(403, "Aislamiento multi-tenant: sesión episódica no autorizada para este tenant.")
+
+
+router = APIRouter(
+    tags=["conectores-y-estudios"],
+    dependencies=[Depends(verificar_acceso_router), Depends(_aplicar_gobierno_vk_conector)],
+)
 
 
 class ArchivoProyecto(BaseModel):
@@ -1135,12 +1199,18 @@ def blender_construir_endpoint(body: BlenderConstruirSolicitud):
 
 
 @router.get("/api/memoria-episodica/estado")
-def memoria_episodica_estado_endpoint():
+def memoria_episodica_estado_endpoint(request: Request):
+    vk = getattr(request.state, "virtual_key", None)
+    if vk is not None and str(vk.get("rol") or "tenant") != "admin":
+        repo_t = _acotar_repo_memoria_por_tenant(request, "")
+        ses = memoria_episodica.listar_sesiones(repo=repo_t, limit=500)
+        return {"disponible": True, "tenant_id": vk["tenant_id"], "sesiones_visibles": len(ses), "repo_aislado": repo_t}
     return memoria_episodica.estado_memoria_episodica()
 
 
 @router.post("/api/memoria-episodica/recall")
-def memoria_episodica_recall_endpoint(body: MemoriaEpisodicaRecallSolicitud):
+def memoria_episodica_recall_endpoint(request: Request, body: MemoriaEpisodicaRecallSolicitud):
+    repo_eff = _acotar_repo_memoria_por_tenant(request, body.repo)
     g0_rep = compuertas.evaluar_g0(body.query)
     tiene_pii = bool(g0_rep["contiene_sensibles"]) or seguridad_llm.redactar_pii_y_secretos_l1(body.query)["total_redacciones"] > 0
     return memoria_episodica.recall(
@@ -1151,7 +1221,7 @@ def memoria_episodica_recall_endpoint(body: MemoriaEpisodicaRecallSolicitud):
         block_type=body.block_type,
         role=body.role,
         harness=body.harness,
-        repo=body.repo,
+        repo=repo_eff,
         since=body.since,
         until=body.until,
         solo_dead_ends=body.solo_dead_ends,
@@ -1162,6 +1232,7 @@ def memoria_episodica_recall_endpoint(body: MemoriaEpisodicaRecallSolicitud):
 
 @router.get("/api/memoria-episodica/sesiones")
 def memoria_episodica_sesiones_endpoint(
+    request: Request,
     repo: str = "",
     harness: str = "",
     since: str = "",
@@ -1169,9 +1240,10 @@ def memoria_episodica_sesiones_endpoint(
     limit: int = 20,
     offset: int = 0,
 ):
+    repo_eff = _acotar_repo_memoria_por_tenant(request, repo)
     return {
         "sesiones": memoria_episodica.listar_sesiones(
-            repo=repo,
+            repo=repo_eff,
             harness=harness,
             since=since,
             until=until,
@@ -1183,12 +1255,14 @@ def memoria_episodica_sesiones_endpoint(
 
 @router.get("/api/memoria-episodica/sesiones/{session_id}")
 def memoria_episodica_detalle_sesion_endpoint(
+    request: Request,
     session_id: str,
     modo: str = "get",
     seq_from: int = 0,
     seq_to: int | None = None,
     literal: str = "",
 ):
+    _verificar_acceso_sesion_episodica_tenant(request, session_id)
     try:
         if modo == "sketch":
             return memoria_episodica.sketch_sesion(session_id)
@@ -1203,8 +1277,8 @@ def memoria_episodica_detalle_sesion_endpoint(
         raise HTTPException(400, str(exc)) from exc
 
 
-@router.post("/api/memoria-episodica/importar-jsonl")
-def memoria_episodica_importar_jsonl_endpoint(body: MemoriaEpisodicaImportarSolicitud):
+@router.post("/api/memoria-episodica/importar-jsonl", dependencies=[Depends(exigir_rol_admin)])
+def memoria_episodica_importar_jsonl_endpoint(request: Request, body: MemoriaEpisodicaImportarSolicitud):
     try:
         return memoria_episodica.validar_e_importar_funes_jsonl(body.contenido_jsonl)
     except memoria_episodica.ErrorContratoFunesJSONL as exc:
@@ -1212,7 +1286,8 @@ def memoria_episodica_importar_jsonl_endpoint(body: MemoriaEpisodicaImportarSoli
 
 
 @router.get("/api/memoria-episodica/sesiones/{session_id}/atif")
-def memoria_episodica_exportar_atif_sesion_endpoint(session_id: str):
+def memoria_episodica_exportar_atif_sesion_endpoint(request: Request, session_id: str):
+    _verificar_acceso_sesion_episodica_tenant(request, session_id)
     try:
         return memoria_episodica.exportar_trayectoria_atif_v17(session_id)
     except KeyError as exc:

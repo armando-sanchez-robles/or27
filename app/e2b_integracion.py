@@ -33,7 +33,7 @@ CREDITO_E2B_HOBBY_USD = float(finops.valor_catalogo("cuotas_e2b", "creditos_inic
 TOPE_PREVENTIVO_E2B_USD = float(finops.valor_catalogo("cuotas_e2b", "tope_preventivo_usd"))
 TARIFA_E2B_SANDBOX_SEGUNDO_USD = float(finops.valor_catalogo("cuotas_e2b", "firecracker_2vcpu_1gib_segundo_usd"))
 TARIFA_E2B_DESKTOP_SEGUNDO_USD = float(finops.valor_catalogo("cuotas_e2b", "desktop_gui_2vcpu_4gib_segundo_usd"))
-DEFAULT_E2B_TIMEOUT_S = 300
+DEFAULT_E2B_TIMEOUT_S = int(finops.valor_catalogo("cuotas_e2b", "timeout_defecto_segundos"))
 
 _PATRON_E2B_KEY = re.compile(r"^e2b_[0-9a-fA-F]{32,64}$")
 _PATRONES_CODIGO_PROHIBIDO_E2B = (
@@ -227,30 +227,37 @@ def estado_cuota_acumulada_e2b(*, ahora_ts: float | None = None, catalogo: dict 
     """Evalúa el consumo histórico acumulado (`desde_ventana=0.0`) contra el tope preventivo de $90 / $100 USD."""
     cat = catalogo or finops.cargar_catalogo_precios()
     bolsas = cat.get("bolsas_creditos_api") if isinstance(cat.get("bolsas_creditos_api"), dict) else {}
-    credito_total = float(bolsas.get("e2b_hobby_creditos_unicos_usd", CREDITO_E2B_HOBBY_USD))
-    tope_prev = float(bolsas.get("e2b_hobby_tope_preventivo_usd", TOPE_PREVENTIVO_E2B_USD))
+    credito_total = float(finops.valor_catalogo("bolsas_creditos_api", "e2b_hobby_creditos_unicos_usd", catalogo=cat))
+    tope_prev = float(finops.valor_catalogo("bolsas_creditos_api", "e2b_hobby_tope_preventivo_usd", catalogo=cat))
 
     ts_ref = time.time() if ahora_ts is None else float(ahora_ts)
-    consumido = 0.0
-    operaciones = 0
-    try:
-        finops.asegurar_tabla_finops()
-        filas = finops._consultar_filas_ledger_ventana(0.0, ts_ref + 60)
-        for f in filas:
-            if str(f.get("provider") or "").casefold() == "e2b-sandbox":
-                consumido += float(f.get("api_equivalente_usd") or 0.0)
-                operaciones += 1
-    except Exception:
-        pass
-
-    consumido_r = round(consumido, 6)
+    uso_usd = finops.consultar_uso_conector_sql(
+        "e2b-sandbox",
+        tope_preventivo=tope_prev,
+        metrica="api_equivalente_usd",
+        desde_ts=0.0,
+        hasta_ts=ts_ref + 60,
+    )
+    consumido_r = round(float(uso_usd["usado"]), 6)
+    if "error_fail_closed" in uso_usd:
+        operaciones = 0
+    else:
+        try:
+            operaciones = finops.conteo_ledger_proveedor_periodo(
+                proveedor="e2b-sandbox",
+                desde_ts=0.0,
+                hasta_ts=ts_ref + 60,
+            )
+        except Exception:
+            operaciones = 0
+            uso_usd = dict(uso_usd, permitido=False)
     return {
         "credito_inicial_usd": credito_total,
         "tope_preventivo_usd": tope_prev,
         "consumido_acumulado_usd": consumido_r,
         "restante_preventivo_usd": round(max(0.0, tope_prev - consumido_r), 6),
         "operaciones_acumuladas": operaciones,
-        "permitido": consumido_r < tope_prev,
+        "permitido": bool(uso_usd["permitido"]),
     }
 
 
@@ -306,62 +313,77 @@ def ejecutar_ejemplo_oficial_e2b(
         raise ErrorCuotaE2BPreventiva(
             f"Tope preventivo acumulado de E2B alcanzado (${cuota['consumido_acumulado_usd']:.4f} / ${cuota['tope_preventivo_usd']:.2f} USD)."
         )
-
-    cred = obtener_credencial_e2b(ruta=ruta_secreto)
-    fabrica = sandbox_factory or (
-        lambda api_key: _crear_sandbox_core_real(api_key=api_key, timeout_s=DEFAULT_E2B_TIMEOUT_S, permitir_red=True)
+    tope_prev_h = float(cuota["tope_preventivo_usd"])
+    min_hello_usd = float(finops.valor_catalogo("cuotas_e2b", "costo_minimo_hello_usd"))
+    res_q = finops.verificar_y_reservar_cuota_conector(
+        "e2b-sandbox",
+        tope_preventivo=tope_prev_h,
+        unidades=min_hello_usd,
+        metrica="api_equivalente_usd",
+        desde_ts=0.0,
     )
-    t0 = time.monotonic()
-    sb = None
-    try:
-        sb = fabrica(cred["api_key"])
-        sandbox_id = str(getattr(sb, "sandbox_id", "") or "e2b-unknown")
-        res = sb.commands.run(limpio)
-        stdout = str(getattr(res, "stdout", "") or "").strip()
-        stderr = str(getattr(res, "stderr", "") or "").strip()
-        exit_code = int(getattr(res, "exit_code", 0) or 0)
-        latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
-
-        segundos_cobrables = float(DEFAULT_E2B_TIMEOUT_S) if dejar_expirar_por_timeout else max(1.0, latencia_ms / 1000.0)
-        costo_credito = round(segundos_cobrables * TARIFA_E2B_SANDBOX_SEGUNDO_USD, 6)
-        finops.registrar_uso_y_costo(
-            task_id="e2b-hello-onboarding",
-            turno=1,
-            agent_role="ejecutor_sandbox",
-            proveedor_cli="e2b-sandbox",
-            modelo="e2b-firecracker-base",
-            familia="e2b",
-            region="global",
-            token_source="compute",
-            vcpu_segundos=segundos_cobrables * 2.0,
-            gib_segundos=segundos_cobrables * 1.0,
-            costo_reportado_proveedor_usd=max(0.0001, costo_credito),
-            emitir_sse=False,
+    if not res_q["permitido"]:
+        raise ErrorCuotaE2BPreventiva(
+            f"Tope preventivo acumulado de E2B alcanzado (${res_q['usado']:.4f} / ${res_q['tope_preventivo']:.2f} USD)."
         )
-        return {
-            "ok": exit_code == 0,
-            "sandbox_id": sandbox_id,
-            "comando": limpio,
-            "stdout": stdout,
-            "stderr": stderr,
-            "exit_code": exit_code,
-            "latencia_ms": latencia_ms,
-            "expiracion": "default_timeout_auto" if dejar_expirar_por_timeout else "killed_immediately",
-            "fuente_credencial": cred["fuente"],
-        }
-    except Exception as exc:
-        if sb is not None and not dejar_expirar_por_timeout:
-            try:
-                sb.kill()
-            except Exception:
-                pass
-        raise ErrorE2BOR27(f"Fallo en E2B Sandbox: {_sanitizar_error_e2b(str(exc), cred['api_key'])}") from exc
+
+    try:
+        cred = obtener_credencial_e2b(ruta=ruta_secreto)
+        fabrica = sandbox_factory or (
+            lambda api_key: _crear_sandbox_core_real(api_key=api_key, timeout_s=DEFAULT_E2B_TIMEOUT_S, permitir_red=True)
+        )
+        t0 = time.monotonic()
+        sb = None
+        try:
+            sb = fabrica(cred["api_key"])
+            sandbox_id = str(getattr(sb, "sandbox_id", "") or "e2b-unknown")
+            res = sb.commands.run(limpio)
+            stdout = str(getattr(res, "stdout", "") or "").strip()
+            stderr = str(getattr(res, "stderr", "") or "").strip()
+            exit_code = int(getattr(res, "exit_code", 0) or 0)
+            latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
+
+            segundos_cobrables = float(DEFAULT_E2B_TIMEOUT_S) if dejar_expirar_por_timeout else max(1.0, latencia_ms / 1000.0)
+            tarifa_h = float(finops.valor_catalogo("cuotas_e2b", "firecracker_2vcpu_1gib_segundo_usd"))
+            costo_credito = round(max(min_hello_usd, segundos_cobrables * tarifa_h), 6)
+            finops.registrar_uso_y_costo(
+                task_id="e2b-hello-onboarding",
+                turno=1,
+                agent_role="ejecutor_sandbox",
+                proveedor_cli="e2b-sandbox",
+                modelo="e2b-firecracker-base",
+                familia="e2b",
+                region="global",
+                token_source="compute",
+                costo_reportado_proveedor_usd=costo_credito,
+                emitir_sse=False,
+            )
+            return {
+                "ok": exit_code == 0,
+                "sandbox_id": sandbox_id,
+                "comando": limpio,
+                "stdout": stdout,
+                "stderr": stderr,
+                "exit_code": exit_code,
+                "latencia_ms": latencia_ms,
+                "expiracion": "default_timeout_auto" if dejar_expirar_por_timeout else "killed_immediately",
+                "fuente_credencial": cred["fuente"],
+            }
+        except Exception as exc:
+            if sb is not None and not dejar_expirar_por_timeout:
+                try:
+                    sb.kill()
+                except Exception:
+                    pass
+            raise ErrorE2BOR27(f"Fallo en E2B Sandbox: {_sanitizar_error_e2b(str(exc), cred['api_key'])}") from exc
+        finally:
+            if sb is not None and not dejar_expirar_por_timeout:
+                try:
+                    sb.kill()
+                except Exception:
+                    pass
     finally:
-        if sb is not None and not dejar_expirar_por_timeout:
-            try:
-                sb.kill()
-            except Exception:
-                pass
+        finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
 
 
 def ejecutar_sandbox_e2b(
@@ -388,80 +410,93 @@ def ejecutar_sandbox_e2b(
         raise ErrorCuotaE2BPreventiva(
             f"Tope preventivo acumulado de E2B alcanzado (${cuota['consumido_acumulado_usd']:.4f} / ${cuota['tope_preventivo_usd']:.2f} USD)."
         )
-
-    cred = obtener_credencial_e2b(ruta=ruta_secreto)
-    plazo = max(10, min(600, int(timeout_s or 120)))
-    fabrica = sandbox_factory or (
-        lambda api_key: _crear_sandbox_core_real(api_key=api_key, timeout_s=plazo + 30, permitir_red=permitir_red)
+    tope_prev_s = float(cuota["tope_preventivo_usd"])
+    min_sb_usd = float(finops.valor_catalogo("cuotas_e2b", "costo_minimo_sandbox_usd"))
+    res_q = finops.verificar_y_reservar_cuota_conector(
+        "e2b-sandbox",
+        tope_preventivo=tope_prev_s,
+        unidades=min_sb_usd,
+        metrica="api_equivalente_usd",
+        desde_ts=0.0,
     )
-
-    if task_id:
-        eventos.BUS.emitir(
-            task_id,
-            "SANDBOX_STATE",
-            {"state": "iniciando_firecracker_e2b", "lane": "e2b_sandbox", "allow_internet": bool(permitir_red)},
-            turno=turno,
-            actor="e2b-firecracker",
+    if not res_q["permitido"]:
+        raise ErrorCuotaE2BPreventiva(
+            f"Tope preventivo acumulado de E2B alcanzado (${res_q['usado']:.4f} / ${res_q['tope_preventivo']:.2f} USD)."
         )
 
-    t0 = time.monotonic()
-    sb = None
-    sandbox_id = ""
     try:
-        sb = fabrica(cred["api_key"])
-        sandbox_id = str(getattr(sb, "sandbox_id", "") or "e2b-vm")
-        if lang == "python":
-            sb.files.write("/tmp/or27_entry.py", limpio)
-            cmd_exec = "python3 -X utf8 -B /tmp/or27_entry.py"
-        elif lang == "node":
-            sb.files.write("/tmp/or27_entry.mjs", limpio)
-            cmd_exec = "node /tmp/or27_entry.mjs"
-        else:
-            sb.files.write("/tmp/or27_entry.sh", limpio)
-            cmd_exec = "bash /tmp/or27_entry.sh"
+        cred = obtener_credencial_e2b(ruta=ruta_secreto)
+        plazo = max(10, min(600, int(timeout_s or 120)))
+        fabrica = sandbox_factory or (
+            lambda api_key: _crear_sandbox_core_real(api_key=api_key, timeout_s=plazo + 30, permitir_red=permitir_red)
+        )
 
-        res = sb.commands.run(cmd_exec, timeout=plazo)
-        stdout = str(getattr(res, "stdout", "") or "").strip()
-        stderr = str(getattr(res, "stderr", "") or "").strip()
-        exit_code = int(getattr(res, "exit_code", 0) or 0)
-    except Exception as exc:
-        err_msg = _sanitizar_error_e2b(str(exc), cred["api_key"])
-        raise ErrorE2BOR27(f"Error ejecutando en MicroVM Firecracker E2B: {err_msg}") from exc
-    finally:
-        if sb is not None:
-            try:
-                sb.kill()
-            except Exception:
-                pass
         if task_id:
             eventos.BUS.emitir(
                 task_id,
                 "SANDBOX_STATE",
-                {"state": "limpio", "lane": "e2b_sandbox", "sandbox_id": sandbox_id},
+                {"state": "iniciando_firecracker_e2b", "lane": "e2b_sandbox", "allow_internet": bool(permitir_red)},
                 turno=turno,
                 actor="e2b-firecracker",
             )
 
-    duracion_s = max(0.2, time.monotonic() - t0)
-    cat = finops.cargar_catalogo_precios()
-    cfg_e2b = cat.get("cuotas_e2b") if isinstance(cat.get("cuotas_e2b"), dict) else {}
-    tarifa_seg = float(cfg_e2b.get("firecracker_2vcpu_1gib_segundo_usd", TARIFA_E2B_SANDBOX_SEGUNDO_USD))
-    costo_credito = round(max(0.00005, duracion_s * tarifa_seg), 6)
+        t0 = time.monotonic()
+        sb = None
+        sandbox_id = ""
+        try:
+            sb = fabrica(cred["api_key"])
+            sandbox_id = str(getattr(sb, "sandbox_id", "") or "e2b-vm")
+            if lang == "python":
+                sb.files.write("/tmp/or27_entry.py", limpio)
+                cmd_exec = "python3 -X utf8 -B /tmp/or27_entry.py"
+            elif lang == "node":
+                sb.files.write("/tmp/or27_entry.mjs", limpio)
+                cmd_exec = "node /tmp/or27_entry.mjs"
+            else:
+                sb.files.write("/tmp/or27_entry.sh", limpio)
+                cmd_exec = "bash /tmp/or27_entry.sh"
 
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "e2b-firecracker-direct",
-        turno=max(1, int(turno or 1)),
-        agent_role="ejecutor_sandbox",
-        proveedor_cli="e2b-sandbox",
-        modelo="e2b-firecracker-microvm",
-        familia="e2b",
-        region="global",
-        token_source="compute",
-        vcpu_segundos=round(duracion_s * 2.0, 3),
-        gib_segundos=round(duracion_s * 1.0, 3),
-        costo_reportado_proveedor_usd=costo_credito,
-        emitir_sse=bool(task_id),
-    )
+            res = sb.commands.run(cmd_exec, timeout=plazo)
+            stdout = str(getattr(res, "stdout", "") or "").strip()
+            stderr = str(getattr(res, "stderr", "") or "").strip()
+            exit_code = int(getattr(res, "exit_code", 0) or 0)
+        except Exception as exc:
+            err_msg = _sanitizar_error_e2b(str(exc), cred["api_key"])
+            raise ErrorE2BOR27(f"Error ejecutando en MicroVM Firecracker E2B: {err_msg}") from exc
+        finally:
+            if sb is not None:
+                try:
+                    sb.kill()
+                except Exception:
+                    pass
+            if task_id:
+                eventos.BUS.emitir(
+                    task_id,
+                    "SANDBOX_STATE",
+                    {"state": "limpio", "lane": "e2b_sandbox", "sandbox_id": sandbox_id},
+                    turno=turno,
+                    actor="e2b-firecracker",
+                )
+
+        duracion_s = max(0.2, time.monotonic() - t0)
+        cat = finops.cargar_catalogo_precios()
+        tarifa_seg = float(finops.valor_catalogo("cuotas_e2b", "firecracker_2vcpu_1gib_segundo_usd", catalogo=cat))
+        costo_credito = round(max(min_sb_usd, duracion_s * tarifa_seg), 6)
+
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "e2b-firecracker-direct",
+            turno=max(1, int(turno or 1)),
+            agent_role="ejecutor_sandbox",
+            proveedor_cli="e2b-sandbox",
+            modelo="e2b-firecracker-microvm",
+            familia="e2b",
+            region="global",
+            token_source="compute",
+            costo_reportado_proveedor_usd=costo_credito,
+            emitir_sse=bool(task_id),
+        )
+    finally:
+        finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
 
     exito = exit_code == 0
     if task_id and (stdout or stderr):
@@ -506,66 +541,79 @@ def ejecutar_desktop_gui_e2b(
         raise ErrorCuotaE2BPreventiva(
             f"Tope preventivo acumulado de E2B alcanzado (${cuota['consumido_acumulado_usd']:.4f} / ${cuota['tope_preventivo_usd']:.2f} USD)."
         )
-
-    cred = obtener_credencial_e2b(ruta=ruta_secreto)
-    ancho = max(640, min(1920, int(resolucion[0])))
-    alto = max(480, min(1080, int(resolucion[1])))
-    plazo = max(15, min(300, int(timeout_s or 90)))
-    fabrica = desktop_factory or (
-        lambda api_key: _crear_sandbox_desktop_real(
-            api_key=api_key,
-            timeout_s=plazo + 30,
-            resolucion=(ancho, alto),
-            permitir_red=permitir_red,
+    tope_prev_d = float(cuota["tope_preventivo_usd"])
+    min_dk_usd = float(finops.valor_catalogo("cuotas_e2b", "costo_minimo_desktop_usd"))
+    res_q = finops.verificar_y_reservar_cuota_conector(
+        "e2b-sandbox",
+        tope_preventivo=tope_prev_d,
+        unidades=min_dk_usd,
+        metrica="api_equivalente_usd",
+        desde_ts=0.0,
+    )
+    if not res_q["permitido"]:
+        raise ErrorCuotaE2BPreventiva(
+            f"Tope preventivo acumulado de E2B alcanzado (${res_q['usado']:.4f} / ${res_q['tope_preventivo']:.2f} USD)."
         )
-    )
 
-    t0 = time.monotonic()
-    sb = None
-    sandbox_id = ""
-    stdout_cmd = ""
     try:
-        sb = fabrica(cred["api_key"])
-        sandbox_id = str(getattr(sb, "sandbox_id", "") or "e2b-desktop-vm")
-        if comando_gui.strip():
-            res_cmd = sb.commands.run(comando_gui.strip(), timeout=min(30, plazo))
-            stdout_cmd = str(getattr(res_cmd, "stdout", "") or "").strip()
-        if espera_ms > 0 and hasattr(sb, "wait"):
-            sb.wait(min(5000, int(espera_ms)))
-        raw_png = bytes(sb.screenshot())
-        if not raw_png.startswith(b"\x89PNG\r\n\x1a\n"):
-            raise ErrorE2BOR27("E2B Desktop no devolvió una captura PNG válida.")
-    except ErrorE2BOR27:
-        raise
-    except Exception as exc:
-        raise ErrorE2BOR27(f"Error en E2B Desktop GUI: {_sanitizar_error_e2b(str(exc), cred['api_key'])}") from exc
+        cred = obtener_credencial_e2b(ruta=ruta_secreto)
+        ancho = max(640, min(1920, int(resolucion[0])))
+        alto = max(480, min(1080, int(resolucion[1])))
+        plazo = max(15, min(300, int(timeout_s or 90)))
+        fabrica = desktop_factory or (
+            lambda api_key: _crear_sandbox_desktop_real(
+                api_key=api_key,
+                timeout_s=plazo + 30,
+                resolucion=(ancho, alto),
+                permitir_red=permitir_red,
+            )
+        )
+
+        t0 = time.monotonic()
+        sb = None
+        sandbox_id = ""
+        stdout_cmd = ""
+        try:
+            sb = fabrica(cred["api_key"])
+            sandbox_id = str(getattr(sb, "sandbox_id", "") or "e2b-desktop-vm")
+            if comando_gui.strip():
+                res_cmd = sb.commands.run(comando_gui.strip(), timeout=min(30, plazo))
+                stdout_cmd = str(getattr(res_cmd, "stdout", "") or "").strip()
+            if espera_ms > 0 and hasattr(sb, "wait"):
+                sb.wait(min(5000, int(espera_ms)))
+            raw_png = bytes(sb.screenshot())
+            if not raw_png.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ErrorE2BOR27("E2B Desktop no devolvió una captura PNG válida.")
+        except ErrorE2BOR27:
+            raise
+        except Exception as exc:
+            raise ErrorE2BOR27(f"Error en E2B Desktop GUI: {_sanitizar_error_e2b(str(exc), cred['api_key'])}") from exc
+        finally:
+            if sb is not None:
+                try:
+                    sb.kill()
+                except Exception:
+                    pass
+
+        duracion_s = max(0.5, time.monotonic() - t0)
+        cat = finops.cargar_catalogo_precios()
+        tarifa_desk = float(finops.valor_catalogo("cuotas_e2b", "desktop_gui_2vcpu_4gib_segundo_usd", catalogo=cat))
+        costo_credito = round(max(min_dk_usd, duracion_s * tarifa_desk), 6)
+
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "e2b-desktop-gui",
+            turno=max(1, int(turno or 1)),
+            agent_role="verificador_g2",
+            proveedor_cli="e2b-sandbox",
+            modelo="e2b-desktop-linux-gui",
+            familia="e2b",
+            region="global",
+            token_source="compute",
+            costo_reportado_proveedor_usd=costo_credito,
+            emitir_sse=bool(task_id),
+        )
     finally:
-        if sb is not None:
-            try:
-                sb.kill()
-            except Exception:
-                pass
-
-    duracion_s = max(0.5, time.monotonic() - t0)
-    cat = finops.cargar_catalogo_precios()
-    cfg_e2b = cat.get("cuotas_e2b") if isinstance(cat.get("cuotas_e2b"), dict) else {}
-    tarifa_desk = float(cfg_e2b.get("desktop_gui_2vcpu_4gib_segundo_usd", TARIFA_E2B_DESKTOP_SEGUNDO_USD))
-    costo_credito = round(max(0.0001, duracion_s * tarifa_desk), 6)
-
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "e2b-desktop-gui",
-        turno=max(1, int(turno or 1)),
-        agent_role="verificador_g2",
-        proveedor_cli="e2b-sandbox",
-        modelo="e2b-desktop-linux-gui",
-        familia="e2b",
-        region="global",
-        token_source="compute",
-        vcpu_segundos=round(duracion_s * 2.0, 3),
-        gib_segundos=round(duracion_s * 4.0, 3),
-        costo_reportado_proveedor_usd=costo_credito,
-        emitir_sse=bool(task_id),
-    )
+        finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
 
     return {
         "ok": True,

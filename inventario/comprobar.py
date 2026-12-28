@@ -112,13 +112,17 @@ def canario_sin_herramientas(ruta, invocador=None) -> dict:
 
 
 if __name__ == "__main__":
+    import sys
+
+    sys.path.insert(0, str(ROOT.parent))
+    from app import finops
+
     parser = argparse.ArgumentParser(description="Validador de inventario y zero-tool canary de OR27.")
     parser.add_argument("--canario", default="", help="Ejecuta el zero-tool canary vivo sobre la clave cli:modelo.")
     args = parser.parse_args()
     data = catalogo()
+    cat_finops = finops.cargar_catalogo_precios()
     if args.canario:
-        import sys
-        sys.path.insert(0, str(ROOT.parent))
         from app import proveedores
 
         if args.canario not in proveedores.RUTAS:
@@ -128,5 +132,9 @@ if __name__ == "__main__":
         raise SystemExit(0 if resultado["ok"] else 1)
     for cli in data.values():
         print(cli["id"], cli["version"] or "sin versión", len(cli["modelos"]), "entradas")
-    print(len(data), "interfaces o componentes,",
-          sum(len(c["modelos"]) for c in data.values()), "entradas con perfiles y alias.")
+    print(
+        len(data),
+        "interfaces o componentes,",
+        sum(len(c["modelos"]) for c in data.values()),
+        f"entradas con perfiles y alias; catálogo FinOps {cat_finops['version_catalogo']} validado con metadatos por familia/sección.",
+    )

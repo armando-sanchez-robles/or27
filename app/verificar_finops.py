@@ -47,16 +47,25 @@ class VerificarFinOps(unittest.TestCase):
             f"Se detectaron literales flotantes fijos en app/finops.py en vez de leer precios_modelos.json: {flotantes_no_triviales}",
         )
 
-        # U-3.2: Inspección AST 2 extendida a todo app/ y evaluacion/ (excluyendo suites verificar_*):
-        # Cero asignaciones numéricas literales a constantes de precios/créditos/topes y cero diccionarios con precios *_usd literales
+        # U-3.2 + I15-3.1 (C1/C2): Inspección AST extendida a todo app/ y evaluacion/ (excluyendo suites verificar_* y módulo congelado #empresas):
+        # Cero asignaciones literales, diccionarios, defaults de parámetros, .get(k, literal) o kwargs con semántica monetaria/cuota.
+        self.assertIn("metadatos_familias", cat)
+        self.assertIn("tipo_cambio_referencial", cat)
+        self.assertGreater(float(cat["tipo_cambio_referencial"]["mxn_por_usd"]), 0.0)
+        for fam_k in cat["familias_respaldo"]:
+            self.assertIn(fam_k, cat["metadatos_familias"])
+            self.assertTrue(str(cat["metadatos_familias"][fam_k]["fuente_oficial_url"]).startswith("https://"))
+
         violaciones_ast = []
         prefijos_prohibidos = ("PRECIO_", "TARIFA_", "CREDITO_", "TOPE_PREVENTIVO_")
         sufijos_prohibidos = ("_USD", "_COMANDOS_MES_FREE", "_MSG_DIA_FREE", "_LLAMADAS_MES_FREE", "_LLAMADAS_MES", "_CREDITOS_MES", "_TOKENS_DIA")
+        patrones_arg_monetario = ("_usd", "tope_preventivo", "umbral_alerta_semanal_pct", "creditos_")
         for carpeta in (db.ROOT / "app", db.ROOT / "evaluacion"):
             for py_file in sorted(carpeta.rglob("*.py")):
-                if py_file.name.startswith("verificar"):
+                if py_file.name.startswith("verificar") or "empresas" in py_file.name:
                     continue
                 tree = ast.parse(py_file.read_text(encoding="utf-8"))
+                rel = py_file.relative_to(db.ROOT)
                 for nodo in ast.walk(tree):
                     if isinstance(nodo, ast.Assign) and isinstance(nodo.value, ast.Constant) and isinstance(nodo.value.value, (int, float)) and not isinstance(nodo.value.value, bool):
                         if nodo.value.value in (0, 0.0):
@@ -65,7 +74,7 @@ class VerificarFinOps(unittest.TestCase):
                             if isinstance(tgt, ast.Name) and (
                                 tgt.id.startswith(prefijos_prohibidos) or tgt.id.endswith(sufijos_prohibidos)
                             ):
-                                violaciones_ast.append(f"{py_file.relative_to(db.ROOT)}:{nodo.lineno}:{tgt.id}={nodo.value.value}")
+                                violaciones_ast.append(f"{rel}:{nodo.lineno}:{tgt.id}={nodo.value.value}")
                     elif isinstance(nodo, ast.Dict):
                         for k_node, v_node in zip(nodo.keys, nodo.values):
                             if (
@@ -77,7 +86,44 @@ class VerificarFinOps(unittest.TestCase):
                                 and not isinstance(v_node.value, bool)
                                 and v_node.value not in (0, 0.0)
                             ):
-                                violaciones_ast.append(f"{py_file.relative_to(db.ROOT)}:{nodo.lineno}:{k_node.value}={v_node.value}")
+                                violaciones_ast.append(f"{rel}:{nodo.lineno}:{k_node.value}={v_node.value}")
+                    elif isinstance(nodo, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        args_pos = [*nodo.args.posonlyargs, *nodo.args.args]
+                        defs_pos = [None] * (len(args_pos) - len(nodo.args.defaults)) + list(nodo.args.defaults)
+                        for arg_n, def_n in [*zip(args_pos, defs_pos), *zip(nodo.args.kwonlyargs, nodo.args.kw_defaults)]:
+                            if (
+                                def_n is not None
+                                and isinstance(def_n, ast.Constant)
+                                and isinstance(def_n.value, (int, float))
+                                and not isinstance(def_n.value, bool)
+                                and def_n.value not in (0, 0.0)
+                                and any(p in arg_n.arg for p in patrones_arg_monetario)
+                            ):
+                                violaciones_ast.append(f"{rel}:{nodo.lineno}:def {nodo.name}({arg_n.arg}={def_n.value})")
+                    elif isinstance(nodo, ast.Call):
+                        if (
+                            isinstance(nodo.func, ast.Attribute)
+                            and nodo.func.attr == "get"
+                            and len(nodo.args) == 2
+                            and isinstance(nodo.args[0], ast.Constant)
+                            and isinstance(nodo.args[0].value, str)
+                            and isinstance(nodo.args[1], ast.Constant)
+                            and isinstance(nodo.args[1].value, (int, float))
+                            and not isinstance(nodo.args[1].value, bool)
+                            and nodo.args[1].value not in (0, 0.0)
+                            and any(p in nodo.args[0].value for p in (*patrones_arg_monetario, "min_pct", "_free"))
+                        ):
+                            violaciones_ast.append(f"{rel}:{nodo.lineno}:.get({nodo.args[0].value!r}, {nodo.args[1].value})")
+                        for kw in nodo.keywords:
+                            if (
+                                kw.arg
+                                and any(p in kw.arg for p in patrones_arg_monetario)
+                                and isinstance(kw.value, ast.Constant)
+                                and isinstance(kw.value.value, (int, float))
+                                and not isinstance(kw.value.value, bool)
+                                and kw.value.value not in (0, 0.0)
+                            ):
+                                violaciones_ast.append(f"{rel}:{nodo.lineno}:kw {kw.arg}={kw.value.value}")
         self.assertEqual(
             violaciones_ast,
             [],

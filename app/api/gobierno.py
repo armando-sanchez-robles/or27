@@ -26,9 +26,9 @@ class EmisionClaveVirtualSolicitud(BaseModel):
     nombre: str = Field(min_length=2, max_length=120)
     tenant_id: str = Field(min_length=2, max_length=80)
     allowed_models: list[str] = Field(default_factory=list, max_length=50)
-    rpm_limit: int = Field(default=60, ge=1, le=10000)
-    tpm_limit: int = Field(default=250000, ge=1000, le=50000000)
-    max_daily_usd: float = Field(default=15.0, gt=0, le=50000)
+    rpm_limit: int | None = Field(default=None, ge=1, le=10000)
+    tpm_limit: int | None = Field(default=None, ge=1000, le=50000000)
+    max_daily_usd: float | None = Field(default=None, gt=0, le=50000)
     modo_finops: Literal["simulacion_paralela", "aplicacion_activa"] = "simulacion_paralela"
     ttl_dias: float | None = Field(default=90.0, gt=0, le=3650)
 
