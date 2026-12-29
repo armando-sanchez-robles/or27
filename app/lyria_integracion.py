@@ -99,6 +99,11 @@ class ErrorBloqueoSeguridadLyria(ValueError):
 # 1. Custodia DPAPI / Secret Manager y Configuración Zero-Prices-In-Code
 # ---------------------------------------------------------------------------
 
+# Tiempo máximo de una llamada a Lyria. La reserva de presupuesto vive ese tiempo más el margen del catálogo.
+TIMEOUT_LYRIA_MS = 300_000
+MS_POR_SEGUNDO = 1000
+
+
 def ruta_secreto_gemini_api() -> Path:
     override = (os.getenv("OR27_GEMINI_API_SECRET_PATH") or "").strip()
     if override:
@@ -254,6 +259,33 @@ def verificar_cuota_lyria_disponible(modelo: str = MODELO_LYRIA_DEFECTO) -> dict
         "presupuesto_max_usd": float(cuotas["presupuesto_mensual_max_usd"]),
         "disponible": True,
     }
+
+
+def reservar_cuota_lyria(modelo: str, *, costo_solicitud_usd: float) -> str:
+    """Aparta el costo de una solicitud contra el tope mensual de Lyria y devuelve el id de la reserva (I16-4.2).
+
+    Cuenta las mismas filas que `gasto_mensual_acumulado_lyria` (modelos
+    `lyria-*`, cualquier proveedor) más las solicitudes en vuelo. Lanza
+    `ErrorCuotaLyriaPreventiva` si no cabe.
+    """
+    cat = finops.cargar_catalogo_precios()
+    tope_prev = float(_cuotas_lyria_catalogo(cat)["presupuesto_mensual_tope_preventivo_usd"])
+    res = finops.verificar_y_reservar_cuota_conector(
+        "lyria",
+        tope_preventivo=tope_prev,
+        unidades=float(costo_solicitud_usd),
+        metrica="api_equivalente_usd",
+        desde_ts=finops.inicio_mes_utc_ts(),
+        modelo_prefijo="lyria-",
+        cualquier_proveedor=True,
+        ttl_reserva_s=finops.ttl_reserva_segundos(TIMEOUT_LYRIA_MS / MS_POR_SEGUNDO, catalogo=cat),
+    )
+    if not res["permitido"]:
+        raise ErrorCuotaLyriaPreventiva(
+            f"Guarda FinOps Lyria: el gasto mensual proyectado (${res['proyectado']:.2f} USD, con solicitudes en curso) "
+            f"excede el tope preventivo (${tope_prev:.2f} USD) configurado en inventario/precios_modelos.json."
+        )
+    return str(res["reserva_id"])
 
 
 def sdk_interactions_disponible() -> tuple[bool, str]:
@@ -540,7 +572,7 @@ def _construir_cliente_genai_lyria(
     *,
     usar_vertex: bool,
     api_key: str = "",
-    timeout_ms: int = 300_000,
+    timeout_ms: int = TIMEOUT_LYRIA_MS,
 ):
     from google import genai
     from google.genai import types
@@ -601,135 +633,141 @@ def generar_musica_lyria(
 
     # 3) Guarda preventiva mensual FinOps (leída de inventario/precios_modelos.json)
     cuota_info = verificar_cuota_lyria_disponible(mod)
-
-    # 4) Resolver backend de autenticación (Gemini API v1beta -> Vertex AI Enterprise)
-    llave_gemini, _fuente_k, cubierto_gcp = resolver_credencial_gemini_api()
-    usar_vertex = not bool(llave_gemini)
-    if client_factory is None and usar_vertex:
-        from . import multimodal_gcp
-
-        v_ok, det_v = multimodal_gcp.gcp_multimodal_disponible()
-        if not v_ok:
-            raise ErrorLyriaOR27(
-                f"Lyria requiere credencial Gemini Developer API (DPAPI) o Vertex AI activo ({det_v})."
-            )
-        cubierto_gcp = True
-
-    # 5) Armar payload `input` de Interactions API (estrictamente SIN system_instruction ni thinking_config)
-    entrada_api: Any = texto_prompt
-    if referencia_instrumental_bytes is not None:
-        mime_ref = validar_referencia_instrumental(referencia_instrumental_bytes, nombre_referencia_instrumental)
-        entrada_api = [
-            {"type": "text", "text": texto_prompt},
-            {
-                "type": "audio",
-                "mime_type": mime_ref,
-                "data": base64.b64encode(referencia_instrumental_bytes).decode("ascii"),
-            },
-        ]
-    elif referencias_imagen:
-        bloques_img: list[dict[str, Any]] = [{"type": "text", "text": texto_prompt}]
-        for raw_img, mime_img in referencias_imagen[:10]:
-            bloques_img.append(
-                {
-                    "type": "image",
-                    "mime_type": mime_img or "image/png",
-                    "data": base64.b64encode(raw_img).decode("ascii"),
-                }
-            )
-        entrada_api = bloques_img
-
-    kwargs_create: dict[str, Any] = {
-        "model": mod,
-        "input": entrada_api,
-    }
-    if previous_interaction_id.strip():
-        kwargs_create["previous_interaction_id"] = previous_interaction_id.strip()
-    fmt_norm = (formato_salida or "mp3").strip().casefold()
-    if fmt_norm == "wav":
-        kwargs_create["response_format"] = {"type": "audio", "mime_type": "audio/wav"}
-
-    fabrica = client_factory or (lambda: _construir_cliente_genai_lyria(usar_vertex=usar_vertex, api_key=llave_gemini))
-    cliente = fabrica()
-
+    # Comprobar no basta: dos solicitudes simultáneas ven el mismo gasto. Se aparta
+    # el costo de esta solicitud hasta que quede asentado o la llamada termine.
+    reserva_id = reservar_cuota_lyria(mod, costo_solicitud_usd=cuota_info["costo_solicitud_usd"])
     try:
-        interaction = cliente.interactions.create(**kwargs_create)
-        extraido = extraer_salida_interaction_lyria(interaction)
-    except ErrorBloqueoSeguridadLyria:
-        # Solicitudes bloqueadas no generan cargo en Google: no registrar gasto en cost_ledger
-        raise
-    except Exception as exc:
-        msg = _sanitizar_error(exc)
-        cod_blk = _detectar_codigo_bloqueo(msg)
-        if cod_blk:
-            raise ErrorBloqueoSeguridadLyria(cod_blk, msg) from exc
-        raise ErrorLyriaOR27(f"Fallo al invocar {mod}: {msg}") from exc
 
-    audio_bytes = extraido["audio_bytes"]
-    insp_g2 = inspeccionar_pista_lyria_g2(audio_bytes, formato=fmt_norm)
-    if not insp_g2["valido"]:
-        raise ErrorLyriaOR27("Veto G2-Media: los bytes devueltos por Lyria no conforman un contenedor MP3/WAV íntegro.")
+        # 4) Resolver backend de autenticación (Gemini API v1beta -> Vertex AI Enterprise)
+        llave_gemini, _fuente_k, cubierto_gcp = resolver_credencial_gemini_api()
+        usar_vertex = not bool(llave_gemini)
+        if client_factory is None and usar_vertex:
+            from . import multimodal_gcp
 
-    # 6) Registro contable FOCUS en `cost_ledger` (tarifa plana oficial por solicitud exitosa; U-5.8 token_source honesto)
-    tid_ctx, turno_ctx = ejecucion.obtener_contexto_tarea()
-    tid_real = task_id or tid_ctx
-    turno_real = int(turno or turno_ctx or 1)
-    proveedor_finops = "vertex" if (usar_vertex or cubierto_gcp) else "gemini-api"
-    uso_raw = getattr(interaction, "usage", None) or getattr(interaction, "usage_metadata", None)
-    uso_dict = (
-        uso_raw
-        if isinstance(uso_raw, dict)
-        else (uso_raw.model_dump() if hasattr(uso_raw, "model_dump") else (vars(uso_raw) if uso_raw is not None and hasattr(uso_raw, "__dict__") else None))
-    )
-    toks_api = finops.extraer_tokens_dict_uso(uso_dict) if isinstance(uso_dict, dict) else None
-    if toks_api and (toks_api.get("input_tokens", 0) > 0 or toks_api.get("output_tokens", 0) > 0):
-        fuente_toks = "exact"
-        in_toks = int(toks_api.get("input_tokens", 0))
-        out_toks = int(toks_api.get("output_tokens", 0))
-    else:
-        fuente_toks = "estimated"
-        in_toks = finops.estimar_tokens_texto(texto_prompt)
-        out_toks = 0
-    reg_finops = finops.registrar_uso_y_costo(
-        task_id=tid_real,
-        turno=turno_real,
-        agent_role="musica_lyria_edicion" if previous_interaction_id else "musica_lyria",
-        proveedor_cli=proveedor_finops,
-        modelo=mod,
-        familia="gemini",
-        region="global",
-        token_source=fuente_toks,
-        input_tokens=in_toks,
-        output_tokens=out_toks,
-        costo_reportado_proveedor_usd=cuota_info["costo_solicitud_usd"],
-    )
+            v_ok, det_v = multimodal_gcp.gcp_multimodal_disponible()
+            if not v_ok:
+                raise ErrorLyriaOR27(
+                    f"Lyria requiere credencial Gemini Developer API (DPAPI) o Vertex AI activo ({det_v})."
+                )
+            cubierto_gcp = True
 
-    if ruta_salida is not None:
-        dest = Path(ruta_salida)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(audio_bytes)
+        # 5) Armar payload `input` de Interactions API (estrictamente SIN system_instruction ni thinking_config)
+        entrada_api: Any = texto_prompt
+        if referencia_instrumental_bytes is not None:
+            mime_ref = validar_referencia_instrumental(referencia_instrumental_bytes, nombre_referencia_instrumental)
+            entrada_api = [
+                {"type": "text", "text": texto_prompt},
+                {
+                    "type": "audio",
+                    "mime_type": mime_ref,
+                    "data": base64.b64encode(referencia_instrumental_bytes).decode("ascii"),
+                },
+            ]
+        elif referencias_imagen:
+            bloques_img: list[dict[str, Any]] = [{"type": "text", "text": texto_prompt}]
+            for raw_img, mime_img in referencias_imagen[:10]:
+                bloques_img.append(
+                    {
+                        "type": "image",
+                        "mime_type": mime_img or "image/png",
+                        "data": base64.b64encode(raw_img).decode("ascii"),
+                    }
+                )
+            entrada_api = bloques_img
 
-    return {
-        "ok": True,
-        "modelo": mod,
-        "backend": "vertex_ai_enterprise" if usar_vertex else "gemini_api_v1beta",
-        "es_edicion_multiturno": bool(previous_interaction_id.strip()),
-        "previous_interaction_id": previous_interaction_id.strip(),
-        "interaction_id": extraido["interaction_id"],
-        "song_plan_y_letra": extraido["song_plan_y_letra"],
-        "audio_bytes": audio_bytes,
-        "g2_media": insp_g2,
-        "provenance": {
-            "synthid_watermark": True,
-            "c2pa_metadata": mod == "lyria-4",
-            "c2pa_atom_detectado": bool(b"c2pa" in audio_bytes.lower() or b"jumb" in audio_bytes.lower()),
-        },
-        "finops": {
-            "api_equivalente_usd": reg_finops["api_equivalente_usd"],
-            "desembolso_neto_usd": reg_finops["desembolso_neto_usd"],
-            "modalidad_cobertura": reg_finops["modalidad_cobertura"],
-        },
-    }
+        kwargs_create: dict[str, Any] = {
+            "model": mod,
+            "input": entrada_api,
+        }
+        if previous_interaction_id.strip():
+            kwargs_create["previous_interaction_id"] = previous_interaction_id.strip()
+        fmt_norm = (formato_salida or "mp3").strip().casefold()
+        if fmt_norm == "wav":
+            kwargs_create["response_format"] = {"type": "audio", "mime_type": "audio/wav"}
+
+        fabrica = client_factory or (lambda: _construir_cliente_genai_lyria(usar_vertex=usar_vertex, api_key=llave_gemini))
+        cliente = fabrica()
+
+        try:
+            interaction = cliente.interactions.create(**kwargs_create)
+            extraido = extraer_salida_interaction_lyria(interaction)
+        except ErrorBloqueoSeguridadLyria:
+            # Solicitudes bloqueadas no generan cargo en Google: no registrar gasto en cost_ledger
+            raise
+        except Exception as exc:
+            msg = _sanitizar_error(exc)
+            cod_blk = _detectar_codigo_bloqueo(msg)
+            if cod_blk:
+                raise ErrorBloqueoSeguridadLyria(cod_blk, msg) from exc
+            raise ErrorLyriaOR27(f"Fallo al invocar {mod}: {msg}") from exc
+
+        audio_bytes = extraido["audio_bytes"]
+        insp_g2 = inspeccionar_pista_lyria_g2(audio_bytes, formato=fmt_norm)
+        if not insp_g2["valido"]:
+            raise ErrorLyriaOR27("Veto G2-Media: los bytes devueltos por Lyria no conforman un contenedor MP3/WAV íntegro.")
+
+        # 6) Registro contable FOCUS en `cost_ledger` (tarifa plana oficial por solicitud exitosa; U-5.8 token_source honesto)
+        tid_ctx, turno_ctx = ejecucion.obtener_contexto_tarea()
+        tid_real = task_id or tid_ctx
+        turno_real = int(turno or turno_ctx or 1)
+        proveedor_finops = "vertex" if (usar_vertex or cubierto_gcp) else "gemini-api"
+        uso_raw = getattr(interaction, "usage", None) or getattr(interaction, "usage_metadata", None)
+        uso_dict = (
+            uso_raw
+            if isinstance(uso_raw, dict)
+            else (uso_raw.model_dump() if hasattr(uso_raw, "model_dump") else (vars(uso_raw) if uso_raw is not None and hasattr(uso_raw, "__dict__") else None))
+        )
+        toks_api = finops.extraer_tokens_dict_uso(uso_dict) if isinstance(uso_dict, dict) else None
+        if toks_api and (toks_api.get("input_tokens", 0) > 0 or toks_api.get("output_tokens", 0) > 0):
+            fuente_toks = "exact"
+            in_toks = int(toks_api.get("input_tokens", 0))
+            out_toks = int(toks_api.get("output_tokens", 0))
+        else:
+            fuente_toks = "estimated"
+            in_toks = finops.estimar_tokens_texto(texto_prompt)
+            out_toks = 0
+        reg_finops = finops.registrar_uso_y_costo(
+            task_id=tid_real,
+            turno=turno_real,
+            agent_role="musica_lyria_edicion" if previous_interaction_id else "musica_lyria",
+            proveedor_cli=proveedor_finops,
+            modelo=mod,
+            familia="gemini",
+            region="global",
+            token_source=fuente_toks,
+            input_tokens=in_toks,
+            output_tokens=out_toks,
+            costo_reportado_proveedor_usd=cuota_info["costo_solicitud_usd"],
+        )
+
+        if ruta_salida is not None:
+            dest = Path(ruta_salida)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(audio_bytes)
+
+        return {
+            "ok": True,
+            "modelo": mod,
+            "backend": "vertex_ai_enterprise" if usar_vertex else "gemini_api_v1beta",
+            "es_edicion_multiturno": bool(previous_interaction_id.strip()),
+            "previous_interaction_id": previous_interaction_id.strip(),
+            "interaction_id": extraido["interaction_id"],
+            "song_plan_y_letra": extraido["song_plan_y_letra"],
+            "audio_bytes": audio_bytes,
+            "g2_media": insp_g2,
+            "provenance": {
+                "synthid_watermark": True,
+                "c2pa_metadata": mod == "lyria-4",
+                "c2pa_atom_detectado": bool(b"c2pa" in audio_bytes.lower() or b"jumb" in audio_bytes.lower()),
+            },
+            "finops": {
+                "api_equivalente_usd": reg_finops["api_equivalente_usd"],
+                "desembolso_neto_usd": reg_finops["desembolso_neto_usd"],
+                "modalidad_cobertura": reg_finops["modalidad_cobertura"],
+            },
+        }
+    finally:
+        finops.liberar_reserva_cuota_conector(reserva_id)
 
 
 def editar_cancion_lyria(

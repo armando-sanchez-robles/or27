@@ -22,5 +22,5 @@
 36. **Arranque de la página local con credencial de un solo uso (derivado de `ADR-051`, 28-dic-2026).** Hoy la sesión local se entrega a peticiones con `Sec-Fetch-Site: same-origin`, cabecera que un proceso local hostil puede falsificar. Idea: `iniciar_or27_cloud.ps1` abre el navegador con un ticket de un solo uso que el servidor canjea por la cookie `HttpOnly`; `/api/sesion` exige esa cookie. Cierra el caso del proceso local sin obligar a `OR27_REQUIRE_AUTH=1`.
 37. **Aislamiento de kernel también con `arranque_web` (derivado de `ADR-051`).** Lanzar el servidor web del entregable y sus pruebas desde un mismo proceso padre ya aislado con `unshare(CLONE_NEWNET)`, para que compartan loopback sin salida de red. Hoy ese modo solo tiene la guarda dentro del proceso (`aislamiento_red: guarda_proceso`).
 38. **Imagen del runner sin `pip`, `uv` ni `npm` en la etapa de ejecución (derivado de `ADR-051`).** Construcción en dos etapas y verificación viva de que `tsx`, `node --test` y `pytest` siguen funcionando.
-39. **Bloquear la política de retención del bucket de auditoría (*Bucket Lock*, derivado de `ADR-050`).** Es irreversible: decisión del usuario.
+39. **Bloquear la política de retención del bucket de auditoría (*Bucket Lock*, derivado de `ADR-050`).** Es irreversible: decisión del usuario. **28-dic-2026: el usuario decidió dejarla sin bloquear por ahora.**
 

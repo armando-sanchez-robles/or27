@@ -18,6 +18,10 @@ from .seguridad_gcp import ErrorSeguridadGCP
 SECRETO_OPENAI_API_CREDITS = "or27-openai-api-credits-key"
 ENDPOINT_OPENAI_RESPONSES = "https://api.openai.com/v1/responses"
 ENDPOINT_OPENAI_FILES = "https://api.openai.com/v1/files"
+# Timeouts HTTP de cada tramo; la reserva de la bolsa cubre la suma de los tramos que la llamada usa.
+TIMEOUT_OPENAI_SUBIDA_S = 60
+TIMEOUT_OPENAI_RESPONSES_S = 120
+TIMEOUT_OPENAI_BORRADO_S = 20
 
 
 def _limite_gratuito_vector_store_bytes() -> int:
@@ -49,7 +53,11 @@ def ejecutar_responses_estructurado(
     files_transport=None,
     responses_transport=None,
 ) -> dict:
-    """Invoca OpenAI Responses API (`strict: true`) limpiando cualquier archivo efímero de `/v1/files` en `finally:`."""
+    """Invoca OpenAI Responses API (`strict: true`) limpiando cualquier archivo efímero de `/v1/files` en `finally:`.
+
+    Antes de llamar aparta el costo estimado en la bolsa mensual con una reserva atómica
+    (`finops.reservar_bolsa_creditos_api`) y la libera siempre al terminar, también si la llamada falla.
+    """
     est_in = finops.estimar_tokens_texto(prompt)
     if archivo_efimero is not None:
         validar_staging_vector_store(len(archivo_efimero[1]))
@@ -62,12 +70,52 @@ def ejecutar_responses_estructurado(
         input_tokens=est_in,
         output_tokens=2048,
     )
-    guarda = finops.verificar_tope_bolsa_creditos_api("openai-api", costo_estimado_llamada_usd=pre_calc["api_equivalente_usd"])
+    timeout_total_s = TIMEOUT_OPENAI_RESPONSES_S
+    if archivo_efimero is not None:
+        timeout_total_s += TIMEOUT_OPENAI_SUBIDA_S + TIMEOUT_OPENAI_BORRADO_S
+    guarda = finops.reservar_bolsa_creditos_api(
+        "openai-api",
+        costo_peor_caso_usd=pre_calc["api_equivalente_usd"],
+        timeout_operacion_s=timeout_total_s,
+    )
     if not guarda["permitido"]:
         raise ErrorOpenAICredits(
             f"Tope preventivo de créditos OpenAI API alcanzado (${guarda['consumido_mes_usd']:.2f} / ${guarda['tope_preventivo_usd']:.2f} USD). $0 cargo a tarjeta."
         )
+    try:
+        return _ejecutar_responses_con_reserva(
+            prompt=prompt,
+            esquema_json=esquema_json,
+            nombre_esquema=nombre_esquema,
+            modelo=modelo,
+            background=background,
+            archivo_efimero=archivo_efimero,
+            est_in=est_in,
+            task_id=task_id,
+            gestor_secretos=gestor_secretos,
+            files_transport=files_transport,
+            responses_transport=responses_transport,
+        )
+    finally:
+        # El costo real ya quedó en cost_ledger (o la llamada falló): la reserva deja de hacer falta.
+        finops.liberar_reserva_cuota_conector(guarda["reserva_id"])
 
+
+def _ejecutar_responses_con_reserva(
+    *,
+    prompt: str,
+    esquema_json: dict,
+    nombre_esquema: str,
+    modelo: str,
+    background: bool,
+    archivo_efimero: tuple[str, bytes] | None,
+    est_in: int,
+    task_id: str,
+    gestor_secretos: secretos_gcp.GestorSecretosGCP | None,
+    files_transport,
+    responses_transport,
+) -> dict:
+    """Cuerpo de la llamada a Responses API; quien llama ya apartó el costo y libera la reserva al volver."""
     api_key = ""
     g = gestor_secretos or secretos_gcp.GESTOR_SECRETOS
     if files_transport is None or responses_transport is None:
@@ -97,7 +145,7 @@ def ejecutar_responses_estructurado(
                     method="POST",
                     headers={"Authorization": f"Bearer {api_key}", "Content-Type": f"multipart/form-data; boundary={boundary}"},
                 )
-                with urllib.request.urlopen(req_up, timeout=60) as r_up:
+                with urllib.request.urlopen(req_up, timeout=TIMEOUT_OPENAI_SUBIDA_S) as r_up:
                     file_id_subido = str(json.loads(r_up.read().decode("utf-8"))["id"])
 
         bloques_input: list[dict] = [{"type": "input_text", "text": prompt}]
@@ -128,7 +176,7 @@ def ejecutar_responses_estructurado(
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             )
             try:
-                with urllib.request.urlopen(req_r, timeout=120) as r_res:
+                with urllib.request.urlopen(req_r, timeout=TIMEOUT_OPENAI_RESPONSES_S) as r_res:
                     resp_json = json.loads(r_res.read().decode("utf-8"))
             except urllib.error.HTTPError as exc:
                 if exc.code in (401, 403):
@@ -146,7 +194,7 @@ def ejecutar_responses_estructurado(
                         method="DELETE",
                         headers={"Authorization": f"Bearer {api_key}"},
                     )
-                    with urllib.request.urlopen(req_del, timeout=20):
+                    with urllib.request.urlopen(req_del, timeout=TIMEOUT_OPENAI_BORRADO_S):
                         archivo_borrado = True
                 except Exception:
                     archivo_borrado = False

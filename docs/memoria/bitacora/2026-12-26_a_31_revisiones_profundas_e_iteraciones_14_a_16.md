@@ -129,3 +129,22 @@
 - **Hallado durante el trabajo:** la reconciliación del despachador se intercalaba entre "poner `pendiente`" y "encolar" al aprobar un gate; resuelto compartiendo el candado de admisión entre endpoints y reconciliación.
 - **Costes y límites** (detalle en `ADR-052`, backlog 40 a 43): una ejecución extra de sandbox por versión de suite que pase; la mutación no cubre Node ni web; el veto HTML de un solo `<h1>` no se tocó; la idempotencia del spool no se ha probado contra Cloud SQL real; el candado de admisión es de proceso.
 - **Numeración:** `ADR-052` se usó para este bloque; el ADR de cierre de la iteración será el siguiente libre.
+
+### 2026-12-28 (Noche) · Push, reinicio de MCP y decisión sobre el bucket del ancla
+
+- **Petición del usuario:** hacer push, reiniciar los MCP antiguos y explicar las opciones del bucket del ancla.
+- **Push:** `main` de `0bd86f0` a `c554f93` (cinco commits de la sesión).
+- **MCP:** detenidos cinco procesos `mcp_servidor.py --stdio` anteriores al Bloque 3 (tres sesiones de Claude Code, Antigravity y Qwen Code), tras comprobar que la cola no tenía trabajos en curso. Cada cliente lo vuelve a arrancar al reconectar.
+- **Decisión del usuario:** el ancla de auditoría se queda en su **bucket dedicado** (la retención de GCS es del bucket entero, no de un prefijo) y **sin bloquear** la retención. El bloqueo sigue en el backlog 39.
+- **Observado, sin investigar:** `cola.es_postgres()` devuelve `False` en un `python -c` suelto aunque la conexión a Cloud SQL funciona. A comprobar en el Bloque 5.
+
+### 2026-12-28 (Noche) · Iteración 16 · Bloque 4 cerrado: FinOps según el modo y sin rama de prueba (`ADR-053`)
+
+- **Petición del usuario:** continuar con el Bloque 4.
+- **`I16-4.1`:** `finops.evaluar_tope_diario_clave`. En `simulacion_paralela` el tope en dinero avisa (cabecera `X-OR27-FinOps-Aviso`) y no bloquea; en `aplicacion_activa` bloquea midiendo `desembolso_neto_usd`. El 429 por RPM/TPM no depende del modo.
+- **`I16-4.2`** (conectores por un agente en paralelo, revisado): `finops.reservar_bolsa_creditos_api` aparta el peor caso de forma atómica en Anthropic, OpenAI, Modal, Deepgram y E2B; la reserva vive el timeout de la operación más un margen del catálogo; E2B asienta toda MicroVM que llegó a crearse. Lyria aparta cada solicitud (las reservas admiten ahora alcance por prefijo de modelo y cualquier proveedor). Axion queda sin convertir.
+- **`I16-4.3`:** al catálogo los límites locales de RPM/TPM, los mínimos y máximos de una clave, los máximos de presupuesto de la API y los plazos de reserva. Prueba de literales ampliada (`test_01b`) con un fragmento sembrado que demuestra que el detector ve cada forma. El validador solo acepta `modo_predeterminado = simulacion_paralela` y exige vigencia y fuente para `infraestructura`, `suscripciones_planas` y `presupuestos_defecto`.
+- **`I16-4.4`:** suscripción prorrateada por la parte del mes transcurrida y repartida entre tenants según su uso; un proveedor sin precio no aporta ahorro y se lista. Ningún código de producción lee `OR27_TEST_HERMETIC`: Vibe se decide por `activa` en el catálogo y el runner da a cada suite su `OR27_DATA_DIR`.
+- **Pruebas:** Suite #57 con 71 pruebas (9 nuevas), nueva Suite #59 `verificar_iteracion_16_finops` (13 pruebas), `test_01b` en `verificar_finops`. Adaptada `verificar_iteracion_15_adversaria.test_09`, que esperaba 429 en modo por defecto con uso de Ultra.
+- **Límites y pendientes:** backlog 44 a 48 (Axion, costos que no se asientan, cotas que no son duras, timeouts fuera del catálogo, PostgreSQL real).
+

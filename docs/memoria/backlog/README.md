@@ -47,3 +47,8 @@
 | 41 | Veto de estructura HTML que hoy pasa con un único `<h1>` | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |
 | 42 | Identificador propio por evento en el spool de PostgreSQL y prueba contra Cloud SQL real | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |
 | 43 | Admisión atómica de la secuencia completa entre procesos | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |
+| 44 | Guarda de Axion con reserva y con filas `axion:*` que la alimenten | [proveedores_y_suscripciones.md](proveedores_y_suscripciones.md) |
+| 45 | Asentar el costo de Modal fallido y de Anthropic/OpenAI sin `task_id` | [proveedores_y_suscripciones.md](proveedores_y_suscripciones.md) |
+| 46 | Cotas duras de peor caso en OpenAI (`max_output_tokens`) y Deepgram STT | [proveedores_y_suscripciones.md](proveedores_y_suscripciones.md) |
+| 47 | Timeouts de conectores en el catálogo y limpieza de claves sin lector | [proveedores_y_suscripciones.md](proveedores_y_suscripciones.md) |
+| 48 | Reservas de bolsa probadas contra Cloud SQL real | [proveedores_y_suscripciones.md](proveedores_y_suscripciones.md) |

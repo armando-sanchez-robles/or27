@@ -106,5 +106,4 @@ jobs:
           OR27_DB_BACKEND: "postgres"
           OR27_DB_DSN: "postgresql://or27_ci:or27_ci_ephemeral_password@127.0.0.1:5432/or27_test"
           OR27_EMBEDDINGS: "0"
-          OR27_TEST_HERMETIC: "1"
         run: python -X utf8 -B -m unittest -v app.verificar_postgres_ci

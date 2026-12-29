@@ -39,8 +39,14 @@ from .. import (
 from .dependencias import exigir_rol_admin, verificar_acceso_router
 
 
-def _aplicar_gobierno_vk_conector(request: Request) -> None:
-    """Aplica rpm_limit/tpm_limit y max_daily_usd de la Virtual API Key también en endpoints de conectores (C5)."""
+def _aplicar_gobierno_vk_conector(request: Request, response: Response) -> None:
+    """Aplica rpm_limit/tpm_limit y max_daily_usd de la Virtual API Key también en endpoints de conectores (C5).
+
+    El 429 por RPM/TPM protege de abuso y vale en cualquier modo. El tope en
+    dinero depende del modo FinOps (`finops.evaluar_tope_diario_clave`): en
+    `simulacion_paralela` avisa en la cabecera `X-OR27-FinOps-Aviso` y deja
+    pasar; solo `aplicacion_activa` responde 429.
+    """
     vk = getattr(request.state, "virtual_key", None)
     if vk is None:
         return
@@ -48,17 +54,14 @@ def _aplicar_gobierno_vk_conector(request: Request) -> None:
 
     _srv._aplicar_cuota_rpm_tpm(vk, request.url.path)
     if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-        tope_diario = float(vk.get("max_daily_usd") or 0.0)
-        if tope_diario > 0.0:
-            gasto_hoy = finops.gasto_periodo_usd(
-                desde_ts=finops.inicio_dia_utc_ts(),
-                tenant_id=str(vk.get("tenant_id") or ""),
-            )["api_equivalente_usd"]
-            if gasto_hoy >= tope_diario:
-                raise HTTPException(
-                    429,
-                    f"Presupuesto diario max_daily_usd de la Virtual API Key agotado (${gasto_hoy:.4f} / ${tope_diario:.2f} USD).",
-                )
+        veredicto = finops.evaluar_tope_diario_clave(vk)
+        if veredicto["bloquea"]:
+            raise HTTPException(429, veredicto["aviso"])
+        if veredicto["superado"]:
+            request.state.finops_aviso = veredicto
+            response.headers["X-OR27-FinOps-Aviso"] = (
+                f"max_daily_usd superado; modo={veredicto['modo_finops']}; no bloquea"
+            )
 
 
 def _acotar_repo_memoria_por_tenant(request: Request, repo_solicitado: str) -> str:

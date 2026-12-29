@@ -2,7 +2,7 @@
 
 Garantías operativas y de integridad:
 1. Aislamiento automático fuera de OneDrive: cuando el workspace reside bajo una carpeta sincronizada por OneDrive
-   (y no estamos en `OR27_TEST_HERMETIC=1` ni `OR27_WORKDIR` temporal), el directorio activo de trabajo SQLite WAL
+   (y no hay `OR27_DATA_DIR` ni `OR27_WORKDIR` temporal), el directorio activo de trabajo SQLite WAL
    se ubica en `%LOCALAPPDATA%\\OR27\\datos` (o `OR27_DATA_DIR`), migrando en caliente `orquestador.sqlite` y
    `memoria.sqlite` mediante la API nativa `sqlite3.Connection.backup()`.
 2. Persistencia de SQLite en Google Cloud Storage (`gs://<bucket>/sqlite-sync/<db>.sqlite`):
@@ -185,8 +185,6 @@ def resolver_directorio_datos_sqlite(
         return ruta_ov
 
     base = Path(base_workdir).resolve()
-    if (os.getenv("OR27_TEST_HERMETIC") or "").strip() == "1":
-        return base / "datos"
 
     workdir_env = (os.getenv("OR27_WORKDIR") or "").strip()
     if workdir_env and not es_ruta_onedrive(Path(workdir_env)):

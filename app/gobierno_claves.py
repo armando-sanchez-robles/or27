@@ -215,6 +215,22 @@ def modelo_permitido_por_lista(modelo: str, allowed_models: list[str] | tuple[st
     return False
 
 
+
+def limites_clave() -> dict:
+    """Mínimos y máximos admitidos para rpm, tpm y tope diario de una Virtual API Key, leídos del catálogo."""
+    def _v(campo: str):
+        return finops.valor_catalogo("gobierno_claves_defecto", campo)
+
+    return {
+        "rpm_limit_min": int(_v("rpm_limit_min")),
+        "rpm_limit_max": int(_v("rpm_limit_max")),
+        "tpm_limit_min": int(_v("tpm_limit_min")),
+        "tpm_limit_max": int(_v("tpm_limit_max")),
+        "max_daily_usd_min": float(_v("max_daily_usd_min")),
+        "max_daily_usd_max": float(_v("max_daily_usd_max")),
+    }
+
+
 def emitir_clave_virtual(
     *,
     nombre: str,
@@ -251,9 +267,10 @@ def emitir_clave_virtual(
     rpm_val = int(finops.valor_catalogo("gobierno_claves_defecto", "rpm_limit")) if rpm_limit is None else int(rpm_limit)
     tpm_val = int(finops.valor_catalogo("gobierno_claves_defecto", "tpm_limit")) if tpm_limit is None else int(tpm_limit)
     usd_val = float(finops.valor_catalogo("gobierno_claves_defecto", "max_daily_usd")) if max_daily_usd is None else float(max_daily_usd)
-    rpm = max(1, min(10_000, rpm_val))
-    tpm = max(1_000, min(50_000_000, tpm_val))
-    tope_usd = max(0.05, min(50_000.0, usd_val))
+    lim = limites_clave()
+    rpm = max(lim["rpm_limit_min"], min(lim["rpm_limit_max"], rpm_val))
+    tpm = max(lim["tpm_limit_min"], min(lim["tpm_limit_max"], tpm_val))
+    tope_usd = max(lim["max_daily_usd_min"], min(lim["max_daily_usd_max"], usd_val))
 
     if es_postgres():
         from .almacen import postgres

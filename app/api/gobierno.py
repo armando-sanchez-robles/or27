@@ -22,13 +22,17 @@ router_evaluacion = APIRouter(
 )
 
 
+# Los límites admitidos al emitir una clave viven en el catálogo (gobierno_claves_defecto).
+_LIMITES_CLAVE = gobierno_claves.limites_clave()
+
+
 class EmisionClaveVirtualSolicitud(BaseModel):
     nombre: str = Field(min_length=2, max_length=120)
     tenant_id: str = Field(min_length=2, max_length=80)
     allowed_models: list[str] = Field(default_factory=list, max_length=50)
-    rpm_limit: int | None = Field(default=None, ge=1, le=10000)
-    tpm_limit: int | None = Field(default=None, ge=1000, le=50000000)
-    max_daily_usd: float | None = Field(default=None, gt=0, le=50000)
+    rpm_limit: int | None = Field(default=None, ge=_LIMITES_CLAVE["rpm_limit_min"], le=_LIMITES_CLAVE["rpm_limit_max"])
+    tpm_limit: int | None = Field(default=None, ge=_LIMITES_CLAVE["tpm_limit_min"], le=_LIMITES_CLAVE["tpm_limit_max"])
+    max_daily_usd: float | None = Field(default=None, gt=0, le=_LIMITES_CLAVE["max_daily_usd_max"])
     modo_finops: Literal["simulacion_paralela", "aplicacion_activa"] = "simulacion_paralela"
     ttl_dias: float | None = Field(default=90.0, gt=0, le=3650)
 

@@ -281,6 +281,44 @@ def _auditar_codigo_e2b(codigo: str, *, contiene_sensibles: bool = False, strict
     return limpio
 
 
+def _costo_segundos_e2b(segundos: float, *, campo_tarifa: str, minimo_usd: float) -> float:
+    """Costo de `segundos` de MicroVM a la tarifa por segundo del catálogo, con el mínimo por operación como piso."""
+    tarifa_seg = float(finops.valor_catalogo("cuotas_e2b", campo_tarifa))
+    return round(max(float(minimo_usd), max(0.0, float(segundos)) * tarifa_seg), 6)
+
+
+def _asentar_costo_e2b(
+    *,
+    task_id: str,
+    turno: int,
+    agent_role: str,
+    modelo: str,
+    segundos: float,
+    campo_tarifa: str,
+    minimo_usd: float,
+    emitir_sse: bool,
+) -> float:
+    """Asienta en `cost_ledger` el consumo de una MicroVM que llegó a crearse, haya terminado bien o no.
+
+    E2B cobra por segundo desde que la MicroVM existe: una ejecución que falla después de crearla
+    también gasta crédito y debe contar para el tope.
+    """
+    costo_credito = _costo_segundos_e2b(segundos, campo_tarifa=campo_tarifa, minimo_usd=minimo_usd)
+    finops.registrar_uso_y_costo(
+        task_id=task_id,
+        turno=max(1, int(turno or 1)),
+        agent_role=agent_role,
+        proveedor_cli="e2b-sandbox",
+        modelo=modelo,
+        familia="e2b",
+        region="global",
+        token_source="compute",
+        costo_reportado_proveedor_usd=costo_credito,
+        emitir_sse=emitir_sse,
+    )
+    return costo_credito
+
+
 def _crear_sandbox_core_real(*, api_key: str, timeout_s: int, permitir_red: bool) -> Any:
     import e2b
 
@@ -315,12 +353,18 @@ def ejecutar_ejemplo_oficial_e2b(
         )
     tope_prev_h = float(cuota["tope_preventivo_usd"])
     min_hello_usd = float(finops.valor_catalogo("cuotas_e2b", "costo_minimo_hello_usd"))
+    # Peor caso: la MicroVM vive su timeout completo. La reserva dura ese plazo más el margen del catálogo.
     res_q = finops.verificar_y_reservar_cuota_conector(
         "e2b-sandbox",
         tope_preventivo=tope_prev_h,
-        unidades=min_hello_usd,
+        unidades=_costo_segundos_e2b(
+            DEFAULT_E2B_TIMEOUT_S,
+            campo_tarifa="firecracker_2vcpu_1gib_segundo_usd",
+            minimo_usd=min_hello_usd,
+        ),
         metrica="api_equivalente_usd",
         desde_ts=0.0,
+        ttl_reserva_s=finops.ttl_reserva_segundos(DEFAULT_E2B_TIMEOUT_S),
     )
     if not res_q["permitido"]:
         raise ErrorCuotaE2BPreventiva(
@@ -342,22 +386,6 @@ def ejecutar_ejemplo_oficial_e2b(
             stderr = str(getattr(res, "stderr", "") or "").strip()
             exit_code = int(getattr(res, "exit_code", 0) or 0)
             latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
-
-            segundos_cobrables = float(DEFAULT_E2B_TIMEOUT_S) if dejar_expirar_por_timeout else max(1.0, latencia_ms / 1000.0)
-            tarifa_h = float(finops.valor_catalogo("cuotas_e2b", "firecracker_2vcpu_1gib_segundo_usd"))
-            costo_credito = round(max(min_hello_usd, segundos_cobrables * tarifa_h), 6)
-            finops.registrar_uso_y_costo(
-                task_id="e2b-hello-onboarding",
-                turno=1,
-                agent_role="ejecutor_sandbox",
-                proveedor_cli="e2b-sandbox",
-                modelo="e2b-firecracker-base",
-                familia="e2b",
-                region="global",
-                token_source="compute",
-                costo_reportado_proveedor_usd=costo_credito,
-                emitir_sse=False,
-            )
             return {
                 "ok": exit_code == 0,
                 "sandbox_id": sandbox_id,
@@ -377,11 +405,25 @@ def ejecutar_ejemplo_oficial_e2b(
                     pass
             raise ErrorE2BOR27(f"Fallo en E2B Sandbox: {_sanitizar_error_e2b(str(exc), cred['api_key'])}") from exc
         finally:
+            segundos_medidos = max(1.0, time.monotonic() - t0)
             if sb is not None and not dejar_expirar_por_timeout:
                 try:
                     sb.kill()
                 except Exception:
                     pass
+            if sb is not None:
+                # Único asiento, con éxito o con fallo: si la MicroVM se creó, E2B la cobra.
+                # Sin kill inmediato sigue viva (y cobrando) hasta agotar su timeout por defecto.
+                _asentar_costo_e2b(
+                    task_id="e2b-hello-onboarding",
+                    turno=1,
+                    agent_role="ejecutor_sandbox",
+                    modelo="e2b-firecracker-base",
+                    segundos=float(DEFAULT_E2B_TIMEOUT_S) if dejar_expirar_por_timeout else segundos_medidos,
+                    campo_tarifa="firecracker_2vcpu_1gib_segundo_usd",
+                    minimo_usd=min_hello_usd,
+                    emitir_sse=False,
+                )
     finally:
         finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
 
@@ -412,12 +454,20 @@ def ejecutar_sandbox_e2b(
         )
     tope_prev_s = float(cuota["tope_preventivo_usd"])
     min_sb_usd = float(finops.valor_catalogo("cuotas_e2b", "costo_minimo_sandbox_usd"))
+    plazo = max(10, min(600, int(timeout_s or 120)))
+    # La MicroVM se crea con este timeout: es su vida máxima y, por tanto, el peor caso a apartar.
+    vida_max_s = plazo + 30
     res_q = finops.verificar_y_reservar_cuota_conector(
         "e2b-sandbox",
         tope_preventivo=tope_prev_s,
-        unidades=min_sb_usd,
+        unidades=_costo_segundos_e2b(
+            vida_max_s,
+            campo_tarifa="firecracker_2vcpu_1gib_segundo_usd",
+            minimo_usd=min_sb_usd,
+        ),
         metrica="api_equivalente_usd",
         desde_ts=0.0,
+        ttl_reserva_s=finops.ttl_reserva_segundos(vida_max_s),
     )
     if not res_q["permitido"]:
         raise ErrorCuotaE2BPreventiva(
@@ -426,9 +476,8 @@ def ejecutar_sandbox_e2b(
 
     try:
         cred = obtener_credencial_e2b(ruta=ruta_secreto)
-        plazo = max(10, min(600, int(timeout_s or 120)))
         fabrica = sandbox_factory or (
-            lambda api_key: _crear_sandbox_core_real(api_key=api_key, timeout_s=plazo + 30, permitir_red=permitir_red)
+            lambda api_key: _crear_sandbox_core_real(api_key=api_key, timeout_s=vida_max_s, permitir_red=permitir_red)
         )
 
         if task_id:
@@ -443,6 +492,8 @@ def ejecutar_sandbox_e2b(
         t0 = time.monotonic()
         sb = None
         sandbox_id = ""
+        duracion_s = 0.0
+        costo_credito = 0.0
         try:
             sb = fabrica(cred["api_key"])
             sandbox_id = str(getattr(sb, "sandbox_id", "") or "e2b-vm")
@@ -477,24 +528,19 @@ def ejecutar_sandbox_e2b(
                     turno=turno,
                     actor="e2b-firecracker",
                 )
-
-        duracion_s = max(0.2, time.monotonic() - t0)
-        cat = finops.cargar_catalogo_precios()
-        tarifa_seg = float(finops.valor_catalogo("cuotas_e2b", "firecracker_2vcpu_1gib_segundo_usd", catalogo=cat))
-        costo_credito = round(max(min_sb_usd, duracion_s * tarifa_seg), 6)
-
-        finops.registrar_uso_y_costo(
-            task_id=task_id or "e2b-firecracker-direct",
-            turno=max(1, int(turno or 1)),
-            agent_role="ejecutor_sandbox",
-            proveedor_cli="e2b-sandbox",
-            modelo="e2b-firecracker-microvm",
-            familia="e2b",
-            region="global",
-            token_source="compute",
-            costo_reportado_proveedor_usd=costo_credito,
-            emitir_sse=bool(task_id),
-        )
+            if sb is not None:
+                # Único asiento, con éxito o con fallo: si la MicroVM se creó, E2B cobra el tiempo que vivió.
+                duracion_s = max(0.2, time.monotonic() - t0)
+                costo_credito = _asentar_costo_e2b(
+                    task_id=task_id or "e2b-firecracker-direct",
+                    turno=turno,
+                    agent_role="ejecutor_sandbox",
+                    modelo="e2b-firecracker-microvm",
+                    segundos=duracion_s,
+                    campo_tarifa="firecracker_2vcpu_1gib_segundo_usd",
+                    minimo_usd=min_sb_usd,
+                    emitir_sse=bool(task_id),
+                )
     finally:
         finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
 
@@ -543,12 +589,20 @@ def ejecutar_desktop_gui_e2b(
         )
     tope_prev_d = float(cuota["tope_preventivo_usd"])
     min_dk_usd = float(finops.valor_catalogo("cuotas_e2b", "costo_minimo_desktop_usd"))
+    plazo = max(15, min(300, int(timeout_s or 90)))
+    # La MicroVM se crea con este timeout: es su vida máxima y, por tanto, el peor caso a apartar.
+    vida_max_s = plazo + 30
     res_q = finops.verificar_y_reservar_cuota_conector(
         "e2b-sandbox",
         tope_preventivo=tope_prev_d,
-        unidades=min_dk_usd,
+        unidades=_costo_segundos_e2b(
+            vida_max_s,
+            campo_tarifa="desktop_gui_2vcpu_4gib_segundo_usd",
+            minimo_usd=min_dk_usd,
+        ),
         metrica="api_equivalente_usd",
         desde_ts=0.0,
+        ttl_reserva_s=finops.ttl_reserva_segundos(vida_max_s),
     )
     if not res_q["permitido"]:
         raise ErrorCuotaE2BPreventiva(
@@ -559,11 +613,10 @@ def ejecutar_desktop_gui_e2b(
         cred = obtener_credencial_e2b(ruta=ruta_secreto)
         ancho = max(640, min(1920, int(resolucion[0])))
         alto = max(480, min(1080, int(resolucion[1])))
-        plazo = max(15, min(300, int(timeout_s or 90)))
         fabrica = desktop_factory or (
             lambda api_key: _crear_sandbox_desktop_real(
                 api_key=api_key,
-                timeout_s=plazo + 30,
+                timeout_s=vida_max_s,
                 resolucion=(ancho, alto),
                 permitir_red=permitir_red,
             )
@@ -573,6 +626,8 @@ def ejecutar_desktop_gui_e2b(
         sb = None
         sandbox_id = ""
         stdout_cmd = ""
+        duracion_s = 0.0
+        costo_credito = 0.0
         try:
             sb = fabrica(cred["api_key"])
             sandbox_id = str(getattr(sb, "sandbox_id", "") or "e2b-desktop-vm")
@@ -594,24 +649,18 @@ def ejecutar_desktop_gui_e2b(
                     sb.kill()
                 except Exception:
                     pass
-
-        duracion_s = max(0.5, time.monotonic() - t0)
-        cat = finops.cargar_catalogo_precios()
-        tarifa_desk = float(finops.valor_catalogo("cuotas_e2b", "desktop_gui_2vcpu_4gib_segundo_usd", catalogo=cat))
-        costo_credito = round(max(min_dk_usd, duracion_s * tarifa_desk), 6)
-
-        finops.registrar_uso_y_costo(
-            task_id=task_id or "e2b-desktop-gui",
-            turno=max(1, int(turno or 1)),
-            agent_role="verificador_g2",
-            proveedor_cli="e2b-sandbox",
-            modelo="e2b-desktop-linux-gui",
-            familia="e2b",
-            region="global",
-            token_source="compute",
-            costo_reportado_proveedor_usd=costo_credito,
-            emitir_sse=bool(task_id),
-        )
+                # Único asiento, con éxito o con fallo: si la MicroVM se creó, E2B cobra el tiempo que vivió.
+                duracion_s = max(0.5, time.monotonic() - t0)
+                costo_credito = _asentar_costo_e2b(
+                    task_id=task_id or "e2b-desktop-gui",
+                    turno=turno,
+                    agent_role="verificador_g2",
+                    modelo="e2b-desktop-linux-gui",
+                    segundos=duracion_s,
+                    campo_tarifa="desktop_gui_2vcpu_4gib_segundo_usd",
+                    minimo_usd=min_dk_usd,
+                    emitir_sse=bool(task_id),
+                )
     finally:
         finops.liberar_reserva_cuota_conector(res_q["reserva_id"])
 

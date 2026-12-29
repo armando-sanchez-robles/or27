@@ -436,7 +436,6 @@ async def _iniciar_listener_preview_secundario() -> tuple[uvicorn.Server | None,
 async def lifespan(app):
     sync_gcs_sqlite = (
         (os.getenv("OR27_SQLITE_GCS_SYNC") or "").strip() == "1"
-        and (os.getenv("OR27_TEST_HERMETIC") or "").strip() != "1"
         and not db.es_postgres()
     )
     if sync_gcs_sqlite:
@@ -657,7 +656,7 @@ class Solicitud(BaseModel):
     preferencia: str = Field(default="", max_length=150)
     archivos: list[ArchivoProyecto] = Field(default_factory=list, max_length=500)
     modo_finops: Literal["", "simulacion_paralela", "aplicacion_activa"] = ""
-    presupuesto_max_usd: float | None = Field(default=None, gt=0, le=500)
+    presupuesto_max_usd: float | None = Field(default=None, gt=0, le=float(finops.valor_catalogo("presupuestos_defecto", "tarea_max_api_usd_limite")))
     perfil_mcp: Literal["P0", "P1", "P2", "P3"] = "P0"
     auditoria_profunda: bool = False
     usar_consenso: bool = False
@@ -880,8 +879,8 @@ def _aplicar_cuota_rpm_tpm(vk: dict | None, mensaje: str) -> dict:
         tpm_lim = int(vk["tpm_limit"])
     else:
         scope = "tenant:personal"
-        rpm_lim = int(os.getenv("OR27_LOCAL_RPM_LIMIT") or "240")
-        tpm_lim = int(os.getenv("OR27_LOCAL_TPM_LIMIT") or "5000000")
+        rpm_lim = int(os.getenv("OR27_LOCAL_RPM_LIMIT") or finops.valor_catalogo("gobierno_claves_defecto", "local_rpm_limit"))
+        tpm_lim = int(os.getenv("OR27_LOCAL_TPM_LIMIT") or finops.valor_catalogo("gobierno_claves_defecto", "local_tpm_limit"))
     ver = resiliencia.LIMITADOR_CUOTAS.verificar_y_consumir(
         scope,
         rpm_limit=rpm_lim,

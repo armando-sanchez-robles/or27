@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import sqlite3
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -1279,6 +1280,219 @@ class VetoDeSuites(unittest.TestCase):
         motor.aplicar_vetos_deterministas(juicio, independiente, [], ronda=1, es_py_req=True, es_node_req=False)
         self.assertEqual(juicio["veredicto"], "INCIERTO")
         self.assertIn("U-INDEPENDIENTE", [e["id"] for e in juicio["evaluaciones"]])
+
+
+class FinOpsSegunModo(_BaseCadena):
+    """I16-4.1, 4.3 y 4.4 · El tope diario respeta el modo, el ahorro no se infla y nada depende de una variable de prueba."""
+
+    def setUp(self):
+        super().setUp()
+        from fastapi.testclient import TestClient
+
+        from app import finops, gobierno_claves, resiliencia, server
+
+        self.finops, self.gobierno, self.server = finops, gobierno_claves, server
+        finops.asegurar_tabla_finops()
+        gobierno_claves.asegurar_tablas_gobierno()
+        finops.restablecer_politica_finops()
+        self.addCleanup(finops.restablecer_politica_finops)
+        finops._AVISOS_TOPE_DIARIO.clear()
+        self._cm = TestClient(server.app, base_url="http://127.0.0.1:8765")
+        self.client = self._cm.__enter__()
+        self.addCleanup(lambda: self._cm.__exit__(None, None, None))
+        self._limitador = resiliencia.LIMITADOR_CUOTAS
+
+    def _vk(self, tenant, **kw):
+        return self.gobierno.emitir_clave_virtual(nombre=f"vk-{tenant}", tenant_id=tenant, **kw)
+
+    def _uso_ultra(self, tenant, veces=3):
+        """Uso cubierto por la suscripción Ultra: mucho equivalente API, desembolso de $0."""
+        for _ in range(veces):
+            fila = self.finops.registrar_uso_y_costo(
+                task_id="t-ultra", tenant_id=tenant, proveedor_cli="agy", modelo="claude-opus-5-5-low",
+                input_tokens=5_000_000, output_tokens=2_000_000, emitir_sse=False,
+            )
+        return fila
+
+    def _llamar_conectores(self, api_key):
+        from app import lyria_integracion, memoria_episodica
+
+        cab = {"Authorization": f"Bearer {api_key}"}
+        musica = {"audio_bytes": b"x", "modelo": "lyria-4", "formato": "mp3"}
+        with mock.patch.object(lyria_integracion, "generar_musica_lyria", return_value=musica), \
+                mock.patch.object(memoria_episodica, "recall", return_value={"resultados": []}):
+            r_lyria = self.client.post("/api/lyria/generar", headers=cab, json={"prompt": "tema instrumental breve"})
+            r_recall = self.client.post("/api/memoria-episodica/recall", headers=cab, json={"query": "decisiones previas"})
+        return r_lyria, r_recall
+
+    def test_f1_tope_diario_no_bloquea_ultra_en_modo_por_defecto(self):
+        vk = self._vk("acme")
+        self._uso_ultra("acme")
+        gasto = self.finops.gasto_periodo_usd(desde_ts=self.finops.inicio_dia_utc_ts(), tenant_id="acme")
+        self.assertGreater(gasto["api_equivalente_usd"], 10 * vk["max_daily_usd"], "el tenant debe estar al 1000 % del tope")
+        self.assertEqual(gasto["desembolso_neto_usd"], 0.0)
+
+        r_lyria, r_recall = self._llamar_conectores(vk["api_key"])
+        self.assertEqual(r_lyria.status_code, 200, r_lyria.text)
+        self.assertEqual(r_recall.status_code, 200, r_recall.text)
+        self.assertIn("no bloquea", r_lyria.headers.get("X-OR27-FinOps-Aviso", ""))
+
+    def test_f1_aplicacion_activa_mide_desembolso_y_entonces_bloquea(self):
+        vk = self._vk("beta", modo_finops="aplicacion_activa")
+        self._uso_ultra("beta")
+        r_lyria, r_recall = self._llamar_conectores(vk["api_key"])
+        self.assertEqual((r_lyria.status_code, r_recall.status_code), (200, 200), "con desembolso $0 no hay nada que frenar")
+
+        self.finops.registrar_uso_y_costo(
+            task_id="t-pago", tenant_id="beta", proveedor_cli="gemini-api", modelo="gemini-3-flash-preview",
+            costo_reportado_proveedor_usd=2 * vk["max_daily_usd"], emitir_sse=False,
+        )
+        r_lyria, r_recall = self._llamar_conectores(vk["api_key"])
+        self.assertEqual((r_lyria.status_code, r_recall.status_code), (429, 429))
+        self.assertIn("desembolso", r_lyria.json()["detail"])
+
+    def test_f1_el_429_por_rpm_sigue_valiendo_en_modo_por_defecto(self):
+        vk = self._vk("gamma", rpm_limit=1)
+        r1, r2 = self._llamar_conectores(vk["api_key"])
+        self.assertEqual(r1.status_code, 200, r1.text)
+        self.assertEqual(r2.status_code, 429, "la protección de abuso no depende del modo FinOps")
+
+    def test_f5_suscripcion_prorrateada_y_repartida_una_sola_vez(self):
+        import calendar
+        from datetime import datetime, timezone
+
+        medio_dic = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc).timestamp()
+        self.assertAlmostEqual(self.finops.fraccion_mes_transcurrida(medio_dic), 0.5, places=6)
+        self.assertEqual(calendar.monthrange(2026, 12)[1], 31)
+
+        self._uso_ultra("acme", veces=3)
+        self._uso_ultra("beta", veces=1)
+        ahora = time.time()
+        glob = self.finops.resumen_tablero_finops(ahora_ts=ahora)
+        acme = self.finops.resumen_tablero_finops(tenant_id="acme", ahora_ts=ahora)
+        beta = self.finops.resumen_tablero_finops(tenant_id="beta", ahora_ts=ahora)
+        vacio = self.finops.resumen_tablero_finops(tenant_id="sin-uso", ahora_ts=ahora)
+
+        declarado = glob["costo_suscripciones_mensual_declarado_usd"]
+        prorrateado = glob["costo_suscripciones_prorrateado_usd"]
+        self.assertAlmostEqual(prorrateado, declarado * self.finops.fraccion_mes_transcurrida(ahora), places=6)
+        self.assertLessEqual(prorrateado, declarado)
+        self.assertEqual(glob["costo_suscripciones_asignado_usd"], prorrateado)
+
+        self.assertAlmostEqual(acme["participacion_suscripciones"], 0.75, places=6)
+        self.assertAlmostEqual(beta["participacion_suscripciones"], 0.25, places=6)
+        self.assertAlmostEqual(
+            acme["costo_suscripciones_asignado_usd"] + beta["costo_suscripciones_asignado_usd"], prorrateado, places=5,
+            msg="la suscripción se reparte una sola vez entre los tenants",
+        )
+        self.assertEqual(vacio["costo_suscripciones_asignado_usd"], 0.0)
+        self.assertEqual(vacio["ahorro_neto_real_usd"], 0.0, "un tenant sin uso no carga la suscripción entera")
+
+    def test_f5_proveedor_sin_precio_no_genera_ahorro(self):
+        antes = self.finops.resumen_tablero_finops()
+        fila = self.finops.registrar_uso_y_costo(
+            task_id="t-raro", proveedor_cli="cli-nuevo", modelo="modelo-inexistente-9",
+            input_tokens=1_000_000, output_tokens=1_000_000, emitir_sse=False,
+        )
+        self.assertEqual(fila["ahorro_ultra_usd"], 0.0)
+        self.assertTrue(fila["sin_precio"])
+        despues = self.finops.resumen_tablero_finops()
+        self.assertEqual(despues["ahorro_bruto_lista_vs_desembolso_usd"], antes["ahorro_bruto_lista_vs_desembolso_usd"])
+        self.assertEqual(
+            [(x["provider"], x["operaciones"]) for x in despues["proveedores_sin_precio"]], [("cli-nuevo", 1)]
+        )
+
+    def test_f6_vibe_se_decide_por_catalogo_y_no_por_variable_de_prueba(self):
+        import copy
+
+        vibe = dict(proveedor_cli="vibe", modelo="mistral-large-4-0", input_tokens=1_000_000, output_tokens=100_000)
+        cat = self.finops.cargar_catalogo_precios()
+
+        def con_activa(valor):
+            c = copy.deepcopy(cat)
+            for sub in c["suscripciones_planas"]:
+                if sub["id"] == "mistral_vibe":
+                    sub.pop("activa", None)
+                    if valor is not None:
+                        sub["activa"] = valor
+            return c
+
+        casa = Path(self._tmp.name) / "casa-sin-vibe"
+        casa.mkdir()
+        with mock.patch.dict(os.environ, {"MISTRAL_API_KEY": "clave-ficticia-de-prueba"}), \
+                mock.patch.object(Path, "home", return_value=casa):
+            declarada = self.finops.calcular_costo_operacion(**vibe, catalogo=con_activa(True))
+            self.assertEqual((declarada["modalidad_cobertura"], declarada["desembolso_neto_usd"]), ("mistral_vibe", 0.0))
+            negada = self.finops.calcular_costo_operacion(**vibe, catalogo=con_activa(False))
+            self.assertEqual(negada["modalidad_cobertura"], "mistral_api_key_payg")
+            self.assertGreater(negada["desembolso_neto_usd"], 0.0)
+
+            # Sin declaración manda la máquina; la antigua variable de prueba ya no convierte una API key en suscripción.
+            for entorno in ({}, {"OR27_TEST_HERMETIC": "1"}):
+                with mock.patch.dict(os.environ, entorno):
+                    detectada = self.finops.calcular_costo_operacion(**vibe, catalogo=con_activa(None))
+                    self.assertEqual(detectada["modalidad_cobertura"], "mistral_api_key_payg", entorno)
+            self.assertEqual(self.finops.estado_suscripcion_vibe(catalogo=con_activa(None))["origen"], "deteccion_local")
+
+        self.assertEqual(self.finops.estado_suscripcion_vibe()["origen"], "catalogo")
+        self.assertTrue(self.finops.estado_suscripcion_vibe()["has_paid_vibe_entitlement"])
+
+    def test_f6_la_variable_de_prueba_no_cambia_el_directorio_de_datos(self):
+        from app.almacen import sqlite_gcs_sync
+
+        base = Path(self._tmp.name) / "trabajo"
+        base.mkdir()
+        limpio = {k: v for k, v in os.environ.items() if k not in ("OR27_DATA_DIR", "OR27_WORKDIR", "OR27_TEST_HERMETIC")}
+        with mock.patch.dict(os.environ, limpio, clear=True):
+            sin = sqlite_gcs_sync.resolver_directorio_datos_sqlite(base, permitir_migracion_auto=False)
+            with mock.patch.dict(os.environ, {"OR27_TEST_HERMETIC": "1"}):
+                con = sqlite_gcs_sync.resolver_directorio_datos_sqlite(base, permitir_migracion_auto=False)
+            self.assertEqual(sin, con)
+            destino = Path(self._tmp.name) / "datos-explicitos"
+            with mock.patch.dict(os.environ, {"OR27_DATA_DIR": str(destino)}):
+                self.assertEqual(sqlite_gcs_sync.resolver_directorio_datos_sqlite(base), destino.resolve())
+
+    def test_f7_el_catalogo_no_puede_arrancar_limitando_ni_sin_fuentes(self):
+        import copy
+
+        cat = self.finops.cargar_catalogo_precios()
+        self.finops.validar_catalogo_precios(copy.deepcopy(cat))
+
+        def roto(mutar):
+            c = copy.deepcopy(cat)
+            mutar(c)
+            with self.assertRaises(self.finops.ErrorCatalogoFinOps):
+                self.finops.validar_catalogo_precios(c)
+
+        roto(lambda c: c["presupuestos_defecto"].__setitem__("modo_predeterminado", "aplicacion_activa"))
+        for seccion in ("infraestructura", "suscripciones_planas", "presupuestos_defecto"):
+            roto(lambda c, s=seccion: c["metadatos_secciones"].pop(s))
+            roto(lambda c, s=seccion: c["metadatos_secciones"].__setitem__(s, {"fecha_vigencia": "2026-12-28"}))
+            roto(lambda c, s=seccion: c["metadatos_secciones"][s].__setitem__("fecha_vigencia", "28-12-2026"))
+        roto(lambda c: [s.__setitem__("activa", "si") for s in c["suscripciones_planas"] if s["id"] == "mistral_vibe"])
+
+        costo = self.finops.calcular_costo_operacion(proveedor_cli="agy", modelo="gemini-3-flash-preview", input_tokens=1000)
+        self.assertEqual(costo["origen_vigencia"], "familia")
+
+    def test_f3_limites_de_clave_y_de_presupuesto_salen_del_catalogo(self):
+        import copy
+
+        lim = self.gobierno.limites_clave()
+        vk = self._vk("delta", rpm_limit=10**9, tpm_limit=10**12, max_daily_usd=10.0**9)
+        self.assertEqual(
+            (vk["rpm_limit"], vk["tpm_limit"], vk["max_daily_usd"]),
+            (lim["rpm_limit_max"], lim["tpm_limit_max"], lim["max_daily_usd_max"]),
+        )
+        cat = copy.deepcopy(self.finops.cargar_catalogo_precios())
+        cat["gobierno_claves_defecto"]["rpm_limit_max"] = 7
+        with mock.patch.object(self.finops, "cargar_catalogo_precios", return_value=cat):
+            self.assertEqual(self._vk("epsilon", rpm_limit=500)["rpm_limit"], 7)
+
+        tok = self.client.get("/api/sesion", headers=_NAVEGADOR).json()["csrf_token"]
+        maximo = float(self.finops.valor_catalogo("presupuestos_defecto", "tarea_max_api_usd_limite"))
+        r = self.client.post("/api/finops/modo", headers={**_NAVEGADOR, "X-OR27-Token": tok},
+                             json={"tarea_max_api_usd": maximo + 1})
+        self.assertEqual(r.status_code, 422, r.text)
 
 
 if __name__ == "__main__":

@@ -46,11 +46,16 @@ from .dependencias import exigir_rol_admin, verificar_acceso_router
 router = APIRouter(tags=["salud-finops"], dependencies=[Depends(verificar_acceso_router)])
 
 
+def _limite_presupuesto(campo: str) -> float:
+    """Máximo que la API acepta para un presupuesto; vive en el catálogo, no aquí."""
+    return float(finops.valor_catalogo("presupuestos_defecto", campo))
+
+
 class PoliticaFinOpsSolicitud(BaseModel):
     modo_finops: Literal["simulacion_paralela", "aplicacion_activa"] | None = None
-    tarea_max_api_usd: float | None = Field(default=None, gt=0, le=500)
-    diario_proyecto_max_api_usd: float | None = Field(default=None, gt=0, le=5000)
-    mensual_global_max_api_usd: float | None = Field(default=None, gt=0, le=50000)
+    tarea_max_api_usd: float | None = Field(default=None, gt=0, le=_limite_presupuesto("tarea_max_api_usd_limite"))
+    diario_proyecto_max_api_usd: float | None = Field(default=None, gt=0, le=_limite_presupuesto("diario_proyecto_max_api_usd_limite"))
+    mensual_global_max_api_usd: float | None = Field(default=None, gt=0, le=_limite_presupuesto("mensual_global_max_api_usd_limite"))
     restablecer: bool = False
 
 

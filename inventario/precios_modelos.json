@@ -55,6 +55,9 @@
     "tarea_max_api_usd": 2.5,
     "diario_proyecto_max_api_usd": 15.0,
     "mensual_global_max_api_usd": 100.0,
+    "tarea_max_api_usd_limite": 500.0,
+    "diario_proyecto_max_api_usd_limite": 5000.0,
+    "mensual_global_max_api_usd_limite": 50000.0,
     "creditos_mensuales_gcp_usd": 100.0,
     "tarea_max_rondas": 4,
     "tarea_max_segundos": 1800.0,
@@ -83,7 +86,10 @@
     "guardas_cuota": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://mistral.ai/pricing"},
     "conectores_cero_cuenta_fase1": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://osv.dev/docs/"},
     "gobierno_claves_defecto": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://focus.finops.org/"},
-    "conciliacion_focus": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://focus.finops.org/"}
+    "conciliacion_focus": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://focus.finops.org/"},
+    "infraestructura": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://cloud.google.com/run/pricing"},
+    "suscripciones_planas": {"fecha_vigencia": "2026-12-28", "fuente_interna": "Importes mensuales declarados por el titular de las suscripciones. No salen de una tarifa pública: son lo que se paga. Mistral Vibe confirmado el 2026-12-28."},
+    "presupuestos_defecto": {"fecha_vigencia": "2026-12-26", "fuente_interna": "Política FinOps propia de OR27 (AGENTS.md §2). modo_predeterminado es un invariante: el validador solo acepta simulacion_paralela."}
   },
   "metadatos_familias": {
     "gemini": {"fecha_vigencia": "2026-12-26", "fuente_oficial_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing"},
@@ -114,6 +120,14 @@
     "rpm_limit": 60,
     "tpm_limit": 250000,
     "max_daily_usd": 15.0,
+    "local_rpm_limit": 240,
+    "local_tpm_limit": 5000000,
+    "rpm_limit_min": 1,
+    "rpm_limit_max": 10000,
+    "tpm_limit_min": 1000,
+    "tpm_limit_max": 50000000,
+    "max_daily_usd_min": 0.05,
+    "max_daily_usd_max": 50000.0,
     "ttl_dias_defecto": 90.0,
     "max_edad_clave_gcp_dias": 90,
     "kimi_claw_rpm_limit": 12,
@@ -133,6 +147,13 @@
     "nota": "Plazo máximo que una tarea puede quedar en esperando_aprobacion. Vencido, el gate se cierra como expirado y la tarea pasa a incierta; no se aprueba ni se rechaza sola. 0 desactiva el vencimiento.",
     "fecha": "2026-12-28",
     "fuente": "Decisión operativa OR27 (ADR-052)"
+  },
+  "reservas_cuota": {
+    "ttl_defecto_s": 180,
+    "margen_s": 60,
+    "nota": "Vida de una reserva de cuota o de bolsa de dinero si nadie la libera. Las operaciones largas reservan por su timeout máximo más margen_s, nunca menos que ttl_defecto_s.",
+    "fecha": "2026-12-28",
+    "fuente": "Decisión operativa OR27 (Iteración 16, Bloque 4)"
   },
   "ancla_auditoria_gcs": {
     "descripcion": "Punto de control externo de la cadena de auditoria (I16-1.2, ADR-050). Opt-in por configuracion operativa.",
@@ -167,7 +188,7 @@
     {"id": "minimax_mplan_explore", "nombre": "MiniMax M Plan Explore ($55/mes · 3x Go)", "cli": "opencode", "prefijo_modelo": "minimax/", "costo_mensual_declarado_usd": 55.0},
     {"id": "minimax_mplan_explore", "nombre": "MiniMax Estudio Multimodal (mmx)", "cli": "mmx", "prefijo_modelo": "", "costo_mensual_declarado_usd": 55.0},
     {"id": "xai_grok_build", "nombre": "xAI Grok Build (1P grok-4.*)", "cli": "grok", "prefijo_modelo": "grok-4.", "costo_mensual_declarado_usd": 30.0},
-    {"id": "mistral_vibe", "nombre": "Mistral Vibe (Soberanía Europea)", "cli": "vibe", "prefijo_modelo": "", "costo_mensual_declarado_usd": 15.0}
+    {"id": "mistral_vibe", "nombre": "Mistral Vibe (Soberanía Europea)", "cli": "vibe", "prefijo_modelo": "", "costo_mensual_declarado_usd": 15.0, "activa": true, "nota_activa": "Declaración del titular (2026-12-28). Prevalece sobre la detección local de la credencial; con false se cobra como API key de pago por uso."}
   ],
   "bolsas_creditos_api": {
     "gcp_creditos_mensuales_usd": 100.0,

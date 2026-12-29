@@ -1,5 +1,6 @@
 """Suite de verificación offline para Capacidad 6.1 (FinOps para IA, catálogo versionado y contabilidad paralela FOCUS)."""
 import ast
+import re
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,119 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from . import contratos, estado as db, eventos, finops, finops_conciliacion, memoria, observabilidad, proveedores, selector, server
+
+
+
+_RX_NOMBRE_IMPORTE = re.compile(r"(_usd|usd_|creditos_)", re.I)
+_RX_NOMBRE_LIMITE = re.compile(r"(_usd|usd_|creditos_|rpm_limit|tpm_limit|tope_preventivo)", re.I)
+_RX_ENV_LIMITE = re.compile(r"(USD|LIMIT|TOPE|CUOTA|PRESUPUESTO)")
+_RX_NUMERO_TEXTO = re.compile(r"\d+(\.\d+)?")
+
+
+def _es_literal_numerico(nodo) -> bool:
+    if isinstance(nodo, ast.Constant):
+        return isinstance(nodo.value, (int, float)) and not isinstance(nodo.value, bool)
+    if isinstance(nodo, ast.UnaryOp):
+        return _es_literal_numerico(nodo.operand)
+    if isinstance(nodo, ast.BinOp):
+        return _es_literal_numerico(nodo.left) and _es_literal_numerico(nodo.right)
+    return False
+
+
+def _valor_literal(nodo):
+    try:
+        return ast.literal_eval(nodo) if isinstance(nodo, ast.Constant) else eval(compile(ast.Expression(nodo), "<literal>", "eval"), {"__builtins__": {}})
+    except Exception:
+        return None
+
+
+def _es_trivial(nodo) -> bool:
+    return _valor_literal(nodo) in (0, 1)
+
+
+def _lee_entorno(nodo) -> str:
+    """Nombre de la variable si `nodo` es `os.getenv("X", …)` u `os.environ.get("X", …)`; si no, cadena vacía."""
+    if not (isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Attribute) and nodo.args):
+        return ""
+    es_getenv = nodo.func.attr == "getenv"
+    es_environ_get = nodo.func.attr == "get" and isinstance(nodo.func.value, ast.Attribute) and nodo.func.value.attr == "environ"
+    if not (es_getenv or es_environ_get):
+        return ""
+    primero = nodo.args[0]
+    return str(primero.value) if isinstance(primero, ast.Constant) and isinstance(primero.value, str) else ""
+
+
+def _respaldo_numerico(nodo) -> bool:
+    if not isinstance(nodo, ast.Constant):
+        return False
+    if isinstance(nodo.value, bool):
+        return False
+    if isinstance(nodo.value, (int, float)):
+        return nodo.value not in (0, 1)
+    return isinstance(nodo.value, str) and bool(_RX_NUMERO_TEXTO.fullmatch(nodo.value)) and nodo.value not in ("0", "1")
+
+
+def _literales_monetarios_encubiertos(tree, rel: str) -> list[str]:
+    """Topes e importes escritos en código con formas que la inspección de `test_01` no reconoce."""
+    out: list[str] = []
+    for nodo in ast.walk(tree):
+        if isinstance(nodo, ast.BoolOp) and isinstance(nodo.op, ast.Or):
+            var = _lee_entorno(nodo.values[0])
+            if var and _RX_ENV_LIMITE.search(var) and _respaldo_numerico(nodo.values[-1]):
+                out.append(f"{rel}:{nodo.lineno}: env {var} or {nodo.values[-1].value!r}")
+        var = _lee_entorno(nodo)
+        if var and _RX_ENV_LIMITE.search(var) and len(nodo.args) == 2 and _respaldo_numerico(nodo.args[1]):
+            out.append(f"{rel}:{nodo.lineno}: env {var}, {nodo.args[1].value!r}")
+
+        if isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Name) and nodo.func.id in ("min", "max"):
+            literales = [a for a in nodo.args if _es_literal_numerico(a) and not _es_trivial(a)]
+            nombres = [
+                x.id
+                for a in nodo.args
+                if not _es_literal_numerico(a) and not (isinstance(a, ast.Call) and isinstance(a.func, ast.Name) and a.func.id in ("min", "max"))
+                for x in ast.walk(a)
+                if isinstance(x, ast.Name)
+            ]
+            if literales and any(_RX_NOMBRE_IMPORTE.search(n) for n in nombres):
+                out.append(f"{rel}:{nodo.lineno}: {nodo.func.id}({', '.join(str(_valor_literal(a)) for a in literales)}, …)")
+
+        if (
+            isinstance(nodo, ast.AnnAssign)
+            and isinstance(nodo.target, ast.Name)
+            and _RX_NOMBRE_LIMITE.search(nodo.target.id)
+            and isinstance(nodo.value, ast.Call)
+            and isinstance(nodo.value.func, ast.Name)
+            and nodo.value.func.id == "Field"
+        ):
+            for kw in nodo.value.keywords:
+                if kw.arg in ("le", "lt", "ge", "gt", "default") and _es_literal_numerico(kw.value) and not _es_trivial(kw.value):
+                    out.append(f"{rel}:{nodo.lineno}: Field {nodo.target.id} {kw.arg}={_valor_literal(kw.value)}")
+
+        if isinstance(nodo, ast.Assign) and isinstance(nodo.value, (ast.BinOp, ast.UnaryOp)) and _es_literal_numerico(nodo.value) and not _es_trivial(nodo.value):
+            for tgt in nodo.targets:
+                if isinstance(tgt, ast.Name) and _RX_NOMBRE_IMPORTE.search(tgt.id):
+                    out.append(f"{rel}:{nodo.lineno}: {tgt.id} = {_valor_literal(nodo.value)}")
+
+        if isinstance(nodo, ast.Call):
+            for kw in nodo.keywords:
+                if not kw.arg:
+                    continue
+                if "ttl_reserva" in kw.arg and _es_literal_numerico(kw.value):
+                    out.append(f"{rel}:{nodo.lineno}: kw {kw.arg}={_valor_literal(kw.value)}")
+                elif _RX_NOMBRE_IMPORTE.search(kw.arg) and isinstance(kw.value, (ast.BinOp, ast.UnaryOp)) and _es_literal_numerico(kw.value) and not _es_trivial(kw.value):
+                    out.append(f"{rel}:{nodo.lineno}: kw {kw.arg}={_valor_literal(kw.value)}")
+
+        if isinstance(nodo, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args_pos = [*nodo.args.posonlyargs, *nodo.args.args]
+            defs_pos = [None] * (len(args_pos) - len(nodo.args.defaults)) + list(nodo.args.defaults)
+            for arg_n, def_n in [*zip(args_pos, defs_pos), *zip(nodo.args.kwonlyargs, nodo.args.kw_defaults)]:
+                if def_n is None or not _es_literal_numerico(def_n):
+                    continue
+                if "ttl_reserva" in arg_n.arg:
+                    out.append(f"{rel}:{nodo.lineno}: def {nodo.name}({arg_n.arg}={_valor_literal(def_n)})")
+                elif _RX_NOMBRE_IMPORTE.search(arg_n.arg) and not isinstance(def_n, ast.Constant) and not _es_trivial(def_n):
+                    out.append(f"{rel}:{nodo.lineno}: def {nodo.name}({arg_n.arg}={_valor_literal(def_n)})")
+    return out
 
 
 class VerificarFinOps(unittest.TestCase):
@@ -129,6 +243,43 @@ class VerificarFinOps(unittest.TestCase):
             [],
             f"Se detectaron precios, créditos o cuotas literales fuera de precios_modelos.json: {violaciones_ast}",
         )
+
+    def test_01b_literales_que_la_inspeccion_anterior_no_veia(self):
+        """I16-4.3 (F3): formas de escribir un tope en código que escapaban a `test_01`.
+
+        Cubre el respaldo numérico de una variable de entorno, el literal
+        posicional de `min`/`max` junto a un importe, los límites de
+        `Field(le=…)`, las expresiones aritméticas de literales y el plazo de
+        las reservas. Primero comprueba que el detector ve cada forma en un
+        fragmento sembrado; después que el código real no tiene ninguna.
+        """
+        sembrado = (
+            'import os\n'
+            'from pydantic import BaseModel, Field\n'
+            'a = int(os.getenv("OR27_LOCAL_RPM_LIMIT") or "240")\n'
+            'b = float(os.environ.get("OR27_TOPE_USD", "12.5"))\n'
+            'tope_usd = max(0.05, min(50_000.0, usd_val))\n'
+            'class M(BaseModel):\n'
+            '    max_daily_usd: float = Field(default=None, gt=0, le=50000)\n'
+            'PRECIO_BASE_USD = 5 * 3\n'
+            'def f(x, ttl_reserva_s=180):\n'
+            '    return g(x, costo_usd=2 * 1.5)\n'
+        )
+        vistos = _literales_monetarios_encubiertos(ast.parse(sembrado), "sembrado.py")
+        for esperado in ("env OR27_LOCAL_RPM_LIMIT", "env OR27_TOPE_USD", "min(50000.0", "Field max_daily_usd", "PRECIO_BASE_USD", "ttl_reserva_s", "kw costo_usd"):
+            self.assertTrue(any(esperado in v for v in vistos), f"El detector no vio {esperado!r}: {vistos}")
+
+        hallazgos = []
+        for carpeta in (db.ROOT / "app", db.ROOT / "evaluacion"):
+            for py_file in sorted(carpeta.rglob("*.py")):
+                if py_file.name.startswith("verificar") or "empresas" in py_file.name:
+                    continue
+                hallazgos.extend(
+                    _literales_monetarios_encubiertos(
+                        ast.parse(py_file.read_text(encoding="utf-8")), str(py_file.relative_to(db.ROOT))
+                    )
+                )
+        self.assertEqual(hallazgos, [], f"Topes o importes literales fuera de precios_modelos.json: {hallazgos}")
 
     def test_02_validacion_rechaza_catalogo_sin_fecha_fuente_o_con_precio_negativo(self):
         base = json.loads(finops.ruta_catalogo_precios().read_text(encoding="utf-8"))

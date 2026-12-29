@@ -663,7 +663,28 @@ class PruebasIteracion15Adversaria(unittest.TestCase):
                 headers=hdr_a,
                 json={"query": "corporativo"},
             )
-            self.assertEqual(r_conector_tope.status_code, 429)
+            # I16-4.1: en simulacion_paralela el uso cubierto por Ultra (desembolso $0) avisa y no bloquea.
+            self.assertEqual(r_conector_tope.status_code, 200)
+            self.assertIn("X-OR27-FinOps-Aviso", r_conector_tope.headers)
+
+            # Con la clave en aplicacion_activa y desembolso real por encima del tope, el conector sí responde 429.
+            vk_c = gobierno_claves.emitir_clave_virtual(
+                nombre="Key Tenant C", tenant_id="tenant-charlie", max_daily_usd=1.0, modo_finops="aplicacion_activa"
+            )
+            finops.registrar_uso_y_costo(
+                task_id="gasto-charlie-tope",
+                tenant_id="tenant-charlie",
+                proveedor_cli="gemini-api",
+                modelo="gemini-3-flash-preview",
+                costo_reportado_proveedor_usd=2.0,
+                emitir_sse=False,
+            )
+            r_activa = client.post(
+                "/api/memoria-episodica/recall",
+                headers={"Authorization": f"Bearer {vk_c['api_key']}"},
+                json={"query": "corporativo"},
+            )
+            self.assertEqual(r_activa.status_code, 429)
 
             # 4) Escudo anti-recursión HMAC bloquea mutaciones en /api/* (no solo /api/mcp)
             tok_ar = seguridad_azure.generar_token_anti_recursion_hmac("claude")

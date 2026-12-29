@@ -70,6 +70,7 @@ SUITES_OFFLINE: tuple[tuple[str, list[str]], ...] = (
     ("app.verificar_iteracion_15_adversaria", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_iteracion_15_adversaria"]),
     ("app.verificar_iteracion_16_rutas", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_iteracion_16_rutas"]),
     ("app.verificar_iteracion_16_almacen", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_iteracion_16_almacen"]),
+    ("app.verificar_iteracion_16_finops", [sys.executable, "-X", "utf8", "-B", "-m", "app.verificar_iteracion_16_finops"]),
     ("evaluacion.verificar_azure", [sys.executable, "-X", "utf8", "-B", "-m", "evaluacion.verificar_azure"]),
 )
 
@@ -125,7 +126,9 @@ def _higienizar_entorno_offline(base_env: dict[str, str], sub_tmp: Path, cli_cac
     env = dict(base_env)
     for k_del in _VARS_CREDENCIALES_PURGAR_OFFLINE:
         env.pop(k_del, None)
-    env["OR27_TEST_HERMETIC"] = "1"
+    # Cada suite recibe su propio directorio de datos: ninguna escribe en la
+    # carpeta de datos del repositorio ni en la de operación.
+    env["OR27_DATA_DIR"] = str(sub_tmp / "datos")
     env["OR27_DB_BACKEND"] = "sqlite"
     env["OR27_DISABLE_PREVIEW_LISTENER"] = "1"
     env["TEMP"] = str(sub_tmp)

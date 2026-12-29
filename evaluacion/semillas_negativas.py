@@ -345,7 +345,7 @@ def evaluar_semillas_e2e_dictaminar() -> dict[str, Any]:
         with (
             patch.object(db, "DB", base / "seeds.sqlite"),
             patch.object(db, "TASKS", base / "tareas"),
-            patch.dict(os.environ, {"OR27_DB_BACKEND": "sqlite", "OR27_EMBEDDINGS": "0", "OR27_TEST_HERMETIC": "1"}, clear=False),
+            patch.dict(os.environ, {"OR27_DB_BACKEND": "sqlite", "OR27_EMBEDDINGS": "0"}, clear=False),
             patch.dict(proveedores.RUTAS, {r_prod.clave: r_prod, r_ver.clave: r_ver, r_rev.clave: r_rev}, clear=True),
         ):
             db.iniciar()

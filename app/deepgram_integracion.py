@@ -38,6 +38,7 @@ DEEPGRAM_API_BASE = "https://api.deepgram.com/v1"
 TIMEOUT_DEEPGRAM_META_S = 20.0
 TIMEOUT_DEEPGRAM_STT_S = 240.0
 TIMEOUT_DEEPGRAM_TTS_S = 45.0
+TIMEOUT_COMPRESION_OPUS_S = 180
 
 MAX_BYTES_DEEPGRAM = 250 * 1024 * 1024  # 250 MiB
 MAX_SEGUNDOS_DEEPGRAM = 4 * 3600  # 4 horas (14,400 s)
@@ -442,7 +443,7 @@ def _comprimir_audio_masivo_opus(entrada: Path, carpeta_trabajo: Path) -> tuple[
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=180,
+            timeout=TIMEOUT_COMPRESION_OPUS_S,
             creationflags=_OCULTO,
         )
         if res.returncode == 0 and destino_ogg.is_file() and destino_ogg.stat().st_size > 0:
@@ -601,72 +602,84 @@ def transcribir_audio_nova3(
         raise ValueError("El audio supera las 4 horas máximas permitidas en OR27.")
 
     costo_reserva_usd = calcular_costo_stt_deepgram(dur_reserva, multilingue=multilingue, diarizar=bool(diarizar))
-    guarda = finops.verificar_tope_bolsa_creditos_api("deepgram-api", costo_estimado_llamada_usd=costo_reserva_usd)
+    # Reserva atómica en la bolsa: cubre la compresión local (si aplica) más el timeout HTTP de la transcripción.
+    plazo_reserva_s = TIMEOUT_DEEPGRAM_STT_S
+    if isinstance(origen_audio, (str, Path)) and tam > UMBRAL_COMPRESION_OPUS_BYTES:
+        plazo_reserva_s += TIMEOUT_COMPRESION_OPUS_S
+    guarda = finops.reservar_bolsa_creditos_api(
+        "deepgram-api",
+        costo_peor_caso_usd=costo_reserva_usd,
+        timeout_operacion_s=plazo_reserva_s,
+    )
     if not guarda["permitido"]:
         raise ErrorCuotaDeepgramPreventiva(
             f"Tope preventivo acumulado de Deepgram alcanzado (${guarda['consumido_mes_usd']:.4f} + "
             f"${costo_reserva_usd:.4f} > ${guarda['tope_preventivo_usd']:.2f} USD de $200.00 gratis)."
         )
 
-    cred = obtener_credencial_deepgram(ruta=ruta_secreto)
-    if isinstance(origen_audio, (str, Path)):
-        ruta_in = Path(origen_audio)
-        if ruta_in.stat().st_size > UMBRAL_COMPRESION_OPUS_BYTES:
-            with tempfile.TemporaryDirectory(prefix="or27-dg-opus-", dir=carpeta_trabajo) as tmp_op:
-                payload_bytes, content_type = _comprimir_audio_masivo_opus(ruta_in, Path(tmp_op))
-        else:
-            payload_bytes = ruta_in.read_bytes()
-            content_type = _MIME_POR_EXT.get(ruta_in.suffix.casefold(), mime_type or "audio/wav")
-    else:
-        payload_bytes = bytes(origen_audio)
-        content_type = mime_type or "audio/wav"
-
-    params: dict[str, str] = {
-        "model": "nova-3",
-        "smart_format": "true",
-        "punctuate": "true",
-        "utterances": "true",
-        "diarize": "true" if diarizar else "false",
-    }
-    if idioma_limpio:
-        params["language"] = idioma_limpio
-    else:
-        params["detect_language"] = "true"
-
-    url = f"{DEEPGRAM_API_BASE}/listen?{urllib.parse.urlencode(params)}"
-    hdrs = {
-        "Authorization": f"Token {cred['api_key']}",
-        "Content-Type": content_type,
-        "Accept": "application/json",
-    }
-    transporte = http_transport or _http_deepgram_real
-    t0 = time.monotonic()
-    _, _, raw_resp = transporte("POST", url, hdrs, payload_bytes, timeout_s=TIMEOUT_DEEPGRAM_STT_S)
-    latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
-
     try:
-        parsed_json = json.loads(raw_resp.decode("utf-8"))
-    except ValueError as exc:
-        raise ErrorDeepgramOR27("Respuesta JSON inválida recibida desde Deepgram Nova-3.") from exc
+        cred = obtener_credencial_deepgram(ruta=ruta_secreto)
+        if isinstance(origen_audio, (str, Path)):
+            ruta_in = Path(origen_audio)
+            if ruta_in.stat().st_size > UMBRAL_COMPRESION_OPUS_BYTES:
+                with tempfile.TemporaryDirectory(prefix="or27-dg-opus-", dir=carpeta_trabajo) as tmp_op:
+                    payload_bytes, content_type = _comprimir_audio_masivo_opus(ruta_in, Path(tmp_op))
+            else:
+                payload_bytes = ruta_in.read_bytes()
+                content_type = _MIME_POR_EXT.get(ruta_in.suffix.casefold(), mime_type or "audio/wav")
+        else:
+            payload_bytes = bytes(origen_audio)
+            content_type = mime_type or "audio/wav"
 
-    extraido = _extraer_resultado_nova3(parsed_json)
-    dur_facturada = extraido["duracion_facturada_s"] or max(0.1, float(duracion_estimada_s or 0.0))
-    costo_real_usd = calcular_costo_stt_deepgram(dur_facturada, multilingue=multilingue, diarizar=bool(diarizar))
+        params: dict[str, str] = {
+            "model": "nova-3",
+            "smart_format": "true",
+            "punctuate": "true",
+            "utterances": "true",
+            "diarize": "true" if diarizar else "false",
+        }
+        if idioma_limpio:
+            params["language"] = idioma_limpio
+        else:
+            params["detect_language"] = "true"
 
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "deepgram-stt-direct",
-        turno=max(1, int(turno or 1)),
-        agent_role="multimodal",
-        proveedor_cli="deepgram-api",
-        modelo="nova-3-diarize" if diarizar else "nova-3",
-        familia="deepgram",
-        region="global",
-        token_source="estimated",
-        input_tokens=max(1, int(math.ceil(dur_facturada))),
-        output_tokens=finops.estimar_tokens_texto(extraido["transcripcion"]) if extraido["transcripcion"] else 0,
-        costo_reportado_proveedor_usd=costo_real_usd,
-        emitir_sse=bool(task_id),
-    )
+        url = f"{DEEPGRAM_API_BASE}/listen?{urllib.parse.urlencode(params)}"
+        hdrs = {
+            "Authorization": f"Token {cred['api_key']}",
+            "Content-Type": content_type,
+            "Accept": "application/json",
+        }
+        transporte = http_transport or _http_deepgram_real
+        t0 = time.monotonic()
+        _, _, raw_resp = transporte("POST", url, hdrs, payload_bytes, timeout_s=TIMEOUT_DEEPGRAM_STT_S)
+        latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
+
+        try:
+            parsed_json = json.loads(raw_resp.decode("utf-8"))
+        except ValueError as exc:
+            raise ErrorDeepgramOR27("Respuesta JSON inválida recibida desde Deepgram Nova-3.") from exc
+
+        extraido = _extraer_resultado_nova3(parsed_json)
+        dur_facturada = extraido["duracion_facturada_s"] or max(0.1, float(duracion_estimada_s or 0.0))
+        costo_real_usd = calcular_costo_stt_deepgram(dur_facturada, multilingue=multilingue, diarizar=bool(diarizar))
+
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "deepgram-stt-direct",
+            turno=max(1, int(turno or 1)),
+            agent_role="multimodal",
+            proveedor_cli="deepgram-api",
+            modelo="nova-3-diarize" if diarizar else "nova-3",
+            familia="deepgram",
+            region="global",
+            token_source="estimated",
+            input_tokens=max(1, int(math.ceil(dur_facturada))),
+            output_tokens=finops.estimar_tokens_texto(extraido["transcripcion"]) if extraido["transcripcion"] else 0,
+            costo_reportado_proveedor_usd=costo_real_usd,
+            emitir_sse=bool(task_id),
+        )
+    finally:
+        # El costo real ya quedó en cost_ledger (o la llamada falló): se suelta lo apartado.
+        finops.liberar_reserva_cuota_conector(guarda["reserva_id"])
 
     sobre_seguro, nonce = seguridad_llm.envolver_datos_no_confiables(
         extraido["transcripcion_diarizada"] or extraido["transcripcion"],
@@ -736,60 +749,69 @@ def sintetizar_voz_aura(
         raise ValueError("Formato de salida Aura TTS inválido (usa 'mp3' o 'wav').")
 
     costo_est_usd = calcular_costo_tts_deepgram(len(limpio), modelo=voz)
-    guarda = finops.verificar_tope_bolsa_creditos_api("deepgram-api", costo_estimado_llamada_usd=costo_est_usd)
+    # Reserva atómica en la bolsa: el costo por carácter enviado es el peor caso de la síntesis.
+    guarda = finops.reservar_bolsa_creditos_api(
+        "deepgram-api",
+        costo_peor_caso_usd=costo_est_usd,
+        timeout_operacion_s=TIMEOUT_DEEPGRAM_TTS_S,
+    )
     if not guarda["permitido"]:
         raise ErrorCuotaDeepgramPreventiva(
             f"Tope preventivo acumulado de Deepgram alcanzado (${guarda['consumido_mes_usd']:.4f} + "
             f"${costo_est_usd:.4f} > ${guarda['tope_preventivo_usd']:.2f} USD de $200.00 gratis)."
         )
 
-    cred = obtener_credencial_deepgram(ruta=ruta_secreto)
-    params: dict[str, str] = {"model": voz}
-    if fmt == "mp3":
-        params["encoding"] = "mp3"
-    else:
-        params["encoding"] = "linear16"
-        params["container"] = "wav"
-        params["sample_rate"] = str(max(8000, min(48000, int(sample_rate))))
+    try:
+        cred = obtener_credencial_deepgram(ruta=ruta_secreto)
+        params: dict[str, str] = {"model": voz}
+        if fmt == "mp3":
+            params["encoding"] = "mp3"
+        else:
+            params["encoding"] = "linear16"
+            params["container"] = "wav"
+            params["sample_rate"] = str(max(8000, min(48000, int(sample_rate))))
 
-    url = f"{DEEPGRAM_API_BASE}/speak?{urllib.parse.urlencode(params)}"
-    hdrs = {
-        "Authorization": f"Token {cred['api_key']}",
-        "Content-Type": "application/json",
-        "Accept": "audio/mpeg" if fmt == "mp3" else "audio/wav",
-    }
-    cuerpo = json.dumps({"text": limpio}, ensure_ascii=False).encode("utf-8")
-    transporte = http_transport or _http_deepgram_real
+        url = f"{DEEPGRAM_API_BASE}/speak?{urllib.parse.urlencode(params)}"
+        hdrs = {
+            "Authorization": f"Token {cred['api_key']}",
+            "Content-Type": "application/json",
+            "Accept": "audio/mpeg" if fmt == "mp3" else "audio/wav",
+        }
+        cuerpo = json.dumps({"text": limpio}, ensure_ascii=False).encode("utf-8")
+        transporte = http_transport or _http_deepgram_real
 
-    t0 = time.monotonic()
-    _, resp_hdrs, audio_bytes = transporte("POST", url, hdrs, cuerpo, timeout_s=TIMEOUT_DEEPGRAM_TTS_S)
-    latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        t0 = time.monotonic()
+        _, resp_hdrs, audio_bytes = transporte("POST", url, hdrs, cuerpo, timeout_s=TIMEOUT_DEEPGRAM_TTS_S)
+        latencia_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
-    _validar_binario_audio_g2(audio_bytes, fmt)
-    chars_cobrados_hdr = resp_hdrs.get("dg-char-count", "")
-    chars_reales = int(chars_cobrados_hdr) if str(chars_cobrados_hdr).isdigit() else len(limpio)
-    costo_real_usd = calcular_costo_tts_deepgram(chars_reales, modelo=voz)
-    sha256_hex = hashlib.sha256(audio_bytes).hexdigest()
+        _validar_binario_audio_g2(audio_bytes, fmt)
+        chars_cobrados_hdr = resp_hdrs.get("dg-char-count", "")
+        chars_reales = int(chars_cobrados_hdr) if str(chars_cobrados_hdr).isdigit() else len(limpio)
+        costo_real_usd = calcular_costo_tts_deepgram(chars_reales, modelo=voz)
+        sha256_hex = hashlib.sha256(audio_bytes).hexdigest()
 
-    if ruta_salida is not None:
-        dest = Path(ruta_salida)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(audio_bytes)
+        if ruta_salida is not None:
+            dest = Path(ruta_salida)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(audio_bytes)
 
-    finops.registrar_uso_y_costo(
-        task_id=task_id or "deepgram-tts-direct",
-        turno=max(1, int(turno or 1)),
-        agent_role="multimodal",
-        proveedor_cli="deepgram-api",
-        modelo=voz,
-        familia="deepgram",
-        region="global",
-        token_source="estimated",
-        input_tokens=chars_reales,
-        output_tokens=0,
-        costo_reportado_proveedor_usd=costo_real_usd,
-        emitir_sse=bool(task_id),
-    )
+        finops.registrar_uso_y_costo(
+            task_id=task_id or "deepgram-tts-direct",
+            turno=max(1, int(turno or 1)),
+            agent_role="multimodal",
+            proveedor_cli="deepgram-api",
+            modelo=voz,
+            familia="deepgram",
+            region="global",
+            token_source="estimated",
+            input_tokens=chars_reales,
+            output_tokens=0,
+            costo_reportado_proveedor_usd=costo_real_usd,
+            emitir_sse=bool(task_id),
+        )
+    finally:
+        # El costo real ya quedó en cost_ledger (o la llamada falló): se suelta lo apartado.
+        finops.liberar_reserva_cuota_conector(guarda["reserva_id"])
 
     return {
         "ok": True,

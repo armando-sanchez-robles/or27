@@ -425,19 +425,18 @@ def ejecutar_sandbox_modal(
 
     plazo_s = max(10, min(1800, int(timeout_s)))
     mem_gib = max(0.25, float(memoria_mib) / 1024.0)
-    # Estimar reserva preventiva conservadora desde el catálogo antes de arrancar contenedor
-    min_res_s = float(finops.valor_catalogo("cuotas_modal", "reserva_minima_segundos"))
-    ratio_res = float(finops.valor_catalogo("cuotas_modal", "reserva_timeout_ratio"))
-    segundos_reserva = min(float(plazo_s), max(min_res_s, float(plazo_s) * ratio_res))
+    # Peor caso: el contenedor corre el plazo completo. Se aparta ese costo en la bolsa con una
+    # reserva atómica antes de arrancar; dos ejecuciones simultáneas no pueden gastar el mismo saldo.
     costo_reserva_usd = calcular_costo_segundos_modal(
-        segundos_reserva,
+        float(plazo_s),
         gpu=gpu_norm,
         cpu_cores=cpu_cores,
         memoria_gib=mem_gib,
     )
-    guarda = finops.verificar_tope_bolsa_creditos_api(
+    guarda = finops.reservar_bolsa_creditos_api(
         "modal-compute",
-        costo_estimado_llamada_usd=costo_reserva_usd,
+        costo_peor_caso_usd=costo_reserva_usd,
+        timeout_operacion_s=plazo_s,
     )
     if not guarda["permitido"]:
         raise ErrorCuotaModalPreventiva(
@@ -445,74 +444,78 @@ def ejecutar_sandbox_modal(
             f"${costo_reserva_usd:.2f} > ${guarda['tope_preventivo_usd']:.2f} USD de $30.00 gratis)."
         )
 
-    cred = obtener_credencial_modal(ruta=ruta_secreto)
-    pkgs_limpios = tuple(
-        p.strip()
-        for p in (paquetes_pip or ())
-        if isinstance(p, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\[\]<>=!,-]{0,80}", p.strip())
-    )
-
-    if task_id:
-        eventos.BUS.emitir(
-            task_id,
-            "SANDBOX_STATE",
-            {"state": "asignando_gpu_modal", "lane": "modal_gpu", "gpu": gpu_norm, "block_network": bool(block_network)},
-            turno=turno,
-            actor="modal-gpu",
-        )
-
-    runner = sandbox_runner or _ejecutar_en_sdk_modal_real
     try:
-        res_raw = runner(
-            token_id=cred["token_id"],
-            token_secret=cred["token_secret"],
-            codigo=codigo,
-            gpu_norm=gpu_norm,
-            paquetes_pip=pkgs_limpios,
-            timeout_s=plazo_s,
-            block_network=block_network,
-            cpu_cores=float(cpu_cores),
-            memoria_mib=int(memoria_mib),
+        cred = obtener_credencial_modal(ruta=ruta_secreto)
+        pkgs_limpios = tuple(
+            p.strip()
+            for p in (paquetes_pip or ())
+            if isinstance(p, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\[\]<>=!,-]{0,80}", p.strip())
         )
-    except (ErrorModalOR27, ErrorSeguridadModal, ErrorCuotaModalPreventiva):
-        raise
-    except Exception as exc:
-        # Sanitizar cualquier posible eco accidental del secreto antes de propagar
-        msg = seguridad_llm.redactar_pii_y_secretos_l1(str(exc))["texto"]
-        raise ErrorModalOR27(f"Fallo ejecutando sandbox en Modal ({gpu_norm}): {msg[:350]}") from exc
-    finally:
+
         if task_id:
             eventos.BUS.emitir(
                 task_id,
                 "SANDBOX_STATE",
-                {"state": "limpio", "lane": "modal_gpu"},
+                {"state": "asignando_gpu_modal", "lane": "modal_gpu", "gpu": gpu_norm, "block_network": bool(block_network)},
                 turno=turno,
                 actor="modal-gpu",
             )
 
-    rc = int(res_raw.get("returncode", 1))
-    duracion_s = max(0.01, float(res_raw.get("duracion_s") or 0.1))
-    stdout_clean = seguridad_llm.redactar_pii_y_secretos_l1(str(res_raw.get("stdout") or ""), redactar_emails=False)["texto"]
-    stderr_clean = seguridad_llm.redactar_pii_y_secretos_l1(str(res_raw.get("stderr") or ""), redactar_emails=False)["texto"]
-    costo_real_usd = calcular_costo_segundos_modal(
-        duracion_s,
-        gpu=gpu_norm,
-        cpu_cores=cpu_cores,
-        memoria_gib=mem_gib,
-    )
+        runner = sandbox_runner or _ejecutar_en_sdk_modal_real
+        try:
+            res_raw = runner(
+                token_id=cred["token_id"],
+                token_secret=cred["token_secret"],
+                codigo=codigo,
+                gpu_norm=gpu_norm,
+                paquetes_pip=pkgs_limpios,
+                timeout_s=plazo_s,
+                block_network=block_network,
+                cpu_cores=float(cpu_cores),
+                memoria_mib=int(memoria_mib),
+            )
+        except (ErrorModalOR27, ErrorSeguridadModal, ErrorCuotaModalPreventiva):
+            raise
+        except Exception as exc:
+            # Sanitizar cualquier posible eco accidental del secreto antes de propagar
+            msg = seguridad_llm.redactar_pii_y_secretos_l1(str(exc))["texto"]
+            raise ErrorModalOR27(f"Fallo ejecutando sandbox en Modal ({gpu_norm}): {msg[:350]}") from exc
+        finally:
+            if task_id:
+                eventos.BUS.emitir(
+                    task_id,
+                    "SANDBOX_STATE",
+                    {"state": "limpio", "lane": "modal_gpu"},
+                    turno=turno,
+                    actor="modal-gpu",
+                )
 
-    reg_finops = finops.registrar_uso_y_costo(
-        task_id=task_id or "modal-directo",
-        turno=turno,
-        agent_role="ejecutor_sandbox",
-        proveedor_cli="modal-compute",
-        modelo=f"modal-sandbox-{gpu_norm.lower()}",
-        familia="infra",
-        region="global",
-        token_source="compute",
-        costo_reportado_proveedor_usd=costo_real_usd,
-        emitir_sse=bool(task_id),
-    )
+        rc = int(res_raw.get("returncode", 1))
+        duracion_s = max(0.01, float(res_raw.get("duracion_s") or 0.1))
+        stdout_clean = seguridad_llm.redactar_pii_y_secretos_l1(str(res_raw.get("stdout") or ""), redactar_emails=False)["texto"]
+        stderr_clean = seguridad_llm.redactar_pii_y_secretos_l1(str(res_raw.get("stderr") or ""), redactar_emails=False)["texto"]
+        costo_real_usd = calcular_costo_segundos_modal(
+            duracion_s,
+            gpu=gpu_norm,
+            cpu_cores=cpu_cores,
+            memoria_gib=mem_gib,
+        )
+
+        reg_finops = finops.registrar_uso_y_costo(
+            task_id=task_id or "modal-directo",
+            turno=turno,
+            agent_role="ejecutor_sandbox",
+            proveedor_cli="modal-compute",
+            modelo=f"modal-sandbox-{gpu_norm.lower()}",
+            familia="infra",
+            region="global",
+            token_source="compute",
+            costo_reportado_proveedor_usd=costo_real_usd,
+            emitir_sse=bool(task_id),
+        )
+    finally:
+        # El costo real ya quedó en cost_ledger (o la ejecución falló): se suelta lo apartado.
+        finops.liberar_reserva_cuota_conector(guarda["reserva_id"])
 
     if task_id and (stdout_clean or stderr_clean):
         eventos.BUS.emitir_consola(

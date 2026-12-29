@@ -56,3 +56,4 @@
 | [ADR-050](ADR-050_auditoria_sellada_sin_resellado_y_ancla_remota_gcs.md) | Auditoría sellada sin resellado, legado de un solo uso y ancla remota en GCS |
 | [ADR-051](ADR-051_sesion_administrativa_positiva_y_fronteras_fail_closed.md) | Sesión administrativa solo para la página local, `#empresas` solo admin y fronteras que fallan cerrado |
 | [ADR-052](ADR-052_admision_unica_fencing_preventivo_y_veto_por_mutacion.md) | Admisión única de trabajo, fencing que previene y veto determinista por mutación |
+| [ADR-053](ADR-053_finops_tope_segun_modo_reserva_de_bolsas_y_sin_rama_de_prueba.md) | Tope diario según el modo, reserva atómica de las bolsas de dinero y producción sin rama de prueba |
