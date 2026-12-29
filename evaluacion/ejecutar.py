@@ -5,6 +5,7 @@ import datetime
 import hashlib
 import json
 import os
+import random
 import shutil
 import sys
 import threading
@@ -178,12 +179,21 @@ def escribir_json(ruta, datos):
     ruta.write_text(json.dumps(datos, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def metricas_eventos(detalle):
-    eventos = detalle.get("eventos", [])
+def metricas_eventos(detalle, turno=None):
+    """Métricas de los eventos de UN turno.
+
+    El detalle de la tarea acumula los eventos de todos los turnos; sumarlo entero en cada turno contaba varias veces
+    el mismo gasto (I16-6.2). Con `turno`, solo cuentan los eventos cuya etapa pertenece a ese turno.
+    """
+    from . import metricas
+
+    eventos = detalle.get("eventos", []) if turno is None else metricas.eventos_del_turno(detalle, turno)
     costos = [e["cost"] for e in eventos if isinstance(e.get("cost"), (int, float))]
+    llamadas = [e for e in eventos if metricas.es_llamada_a_modelo(e)]
     return {"modelos": list(dict.fromkeys(e.get("model", "") for e in eventos if e.get("model"))),
             "llamadas": len(eventos), "costo_conocido": round(sum(costos), 8),
-            "costo_desconocido": any(e.get("cost") is None for e in eventos)}
+            "costo_desconocido": any(e.get("cost") is None for e in eventos),
+            "llamadas_modelo": len(llamadas), "llamadas_sin_precio": sum(e.get("cost") is None for e in llamadas)}
 
 
 def recuperar_historial(cliente, backend, caso, raiz, max_turnos, sin_oraculos, vigente):
@@ -248,7 +258,7 @@ def recuperar_historial(cliente, backend, caso, raiz, max_turnos, sin_oraculos, 
                  "estado_orquestador": version["status"], "veredicto": version["veredicto"],
                  "duracion": round(sum(e.get("duration", 0) or 0 for e in eventos), 3),
                  "archivos": version["entregas"], "recuperado_snapshot": True}
-        turno.update(metricas_eventos(detalle))
+        turno.update(metricas_eventos(detalle, indice))
         despues = resumen_archivos(proyecto)
         turno["cambiados"] = sorted(n for n in set(antes) | set(despues) if antes.get(n) != despues.get(n))
         turno["oraculo"] = ({"estado": "omitido"} if sin_oraculos else
@@ -383,7 +393,7 @@ def ejecutar_caso(cliente, backend, caso, raiz, max_turnos, preferencia, sin_ora
         resultado["id_tarea"] = tid
         detalle, espera_error = cliente.esperar(tid)
         escribir_json(carpeta / "detalle.json", detalle)
-        turno.update(metricas_eventos(detalle), estado_orquestador=detalle.get("status", "desconocido"),
+        turno.update(metricas_eventos(detalle, indice), estado_orquestador=detalle.get("status", "desconocido"),
                      veredicto=detalle.get("veredicto", ""), duracion=round(time.monotonic() - inicio, 3))
         if espera_error:
             turno.update(estado="error_espera", error=espera_error)
@@ -460,13 +470,25 @@ def informe(salida, resultados):
                "turnos": len(turnos), "turnos_superados": sum(t.get("oraculo", {}).get("estado") == "superado" for t in turnos),
                "costo_conocido": round(sum(t.get("costo_conocido", 0) for t in turnos), 8),
                "costo_desconocido": any(t.get("costo_desconocido") for t in turnos)}
+    # Denominador completo: los turnos que no llegaron a ejecutarse también cuentan (I16-6.2).
+    try:
+        max_turnos = int(json.loads((salida / "configuracion.json").read_text(encoding="utf-8")).get("max_turnos", 4))
+    except (OSError, ValueError):
+        max_turnos = max((len(c["turnos"]) for c in resultados), default=0)
+    llamadas_modelo = sum(t.get("llamadas_modelo", 0) for t in turnos)
+    resumen.update(turnos_previstos=len(resultados) * max_turnos,
+                   llamadas_modelo=llamadas_modelo, llamadas_sin_precio=sum(t.get("llamadas_sin_precio", 0) for t in turnos))
     escribir_json(salida / "resumen.json", {"resumen": resumen, "casos": resultados})
     lineas = ["# Evaluación OR27", "", f"- Casos funcionales: {resumen['casos_funcionales']}/{resumen['casos']}",
               f"- Continuidad completa: {resumen['continuidad_completa']}/{resumen['casos']}",
               f"- Aprobados por OR27: {resumen['aprobados_por_or27']}/{resumen['casos']}",
-              f"- Turnos superados: {resumen['turnos_superados']}/{resumen['turnos']}",
+              f"- Turnos superados: {resumen['turnos_superados']} de {resumen['turnos_previstos']} previstos "
+              f"({resumen['turnos']} llegaron a ejecutarse)",
               f"- pass@{k_max}: {pass_at_k_prom} · pass^{k_max}: {pass_hat_k_prom} (sobre {resumen['casos_unicos']} casos únicos)",
-              f"- Costo conocido: {resumen['costo_conocido']} USD; hay costos desconocidos: {resumen['costo_desconocido']}", "",
+              f"- Costo conocido: {resumen['costo_conocido']} USD (piso: {resumen['llamadas_sin_precio']} de "
+              f"{resumen['llamadas_modelo']} llamadas a modelo no tienen precio)",
+              "- Sensibilidad, especificidad y kappa del juez interno, causas por turno e intervalos por clúster: "
+              "`python -m evaluacion.metricas <esta carpeta>`.", "",
               "| Caso | Rep | Nivel | Turnos | Funcional | Chat | OR27 |", "|---|---:|---:|---:|---|---|---|"]
     for idx_r, c in enumerate(resultados, 1):
         rep_tag = c.get("repeticion", 1)
@@ -496,6 +518,9 @@ def main():
     p.add_argument("--categoria", choices=("analisis", "cambios", "creacion"))
     p.add_argument("--repeticiones", type=int, default=1, choices=range(1, 11))
     p.add_argument("--concurrencia", type=int, default=1, choices=range(1, 9), help="Conversaciones independientes simultáneas")
+    p.add_argument("--orden-aleatorio", action="store_true",
+                   help="Baraja el orden de casos y repeticiones (con --semilla) para que el orden no favorezca siempre a los mismos")
+    p.add_argument("--semilla", type=int, default=27, help="Semilla del orden aleatorio; queda guardada en configuracion.json")
     p.add_argument("--max-turnos", type=int, default=4, choices=range(1, 5))
     p.add_argument("--perfil", default="", help="Preferencia CLI:modelo para todos los turnos")
     p.add_argument("--timeout", type=int, default=1800, help="Espera máxima por turno, en segundos")
@@ -536,12 +561,20 @@ def main():
         if args.sin_oraculos
         else ("azure" if type(backend).__name__ == "OraculosAzure" else "gcp_cloud_run")
     )
+    from . import metricas
+
     escribir_json(salida / "configuracion.json", {"url": args.url, "perfil": args.perfil,
                   "max_turnos": args.max_turnos, "repeticiones": args.repeticiones,
                   "concurrencia": args.concurrencia,
                   "casos": [c["id"] for c in casos], "sin_oraculos": args.sin_oraculos,
-                  "oraculos": motor_oraculos})
+                  "oraculos": motor_oraculos,
+                  # Oráculos y casos congelados por hash: dos corridas solo son comparables si coinciden (I16-6.2).
+                  "huellas": metricas.huellas(),
+                  "orden": "aleatorio" if args.orden_aleatorio else "por_repeticion", "semilla": args.semilla,
+                  "repeticiones_independientes": False})
     trabajos = [(rep, caso) for rep in range(1, args.repeticiones + 1) for caso in casos]
+    if args.orden_aleatorio:
+        random.Random(args.semilla).shuffle(trabajos)
     resultados = []
     lock_inf = threading.Lock()
 

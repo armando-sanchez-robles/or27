@@ -82,7 +82,12 @@ Para ejecutar la batería progresiva completa con inferencia real multi-familia,
 python -X utf8 -B -m evaluacion.ejecutar --repeticiones 3 --concurrencia 4 --confirmar-inferencia
 ```
 
-- **Línea base empírica `OR27 v7.0.0` congelada sin selección de intentos (`20261227-095007-efd1c6` · `45` conversaciones / `10` familias):** **`pass@1 = 0.5333`** (`24/45`), **`pass@3 = 0.6667`** (`10/15`), **`pass^3 = 0.3333`** (`5/15`: `A1, A2, N2, N3, N4`), **`120/148` (`81.08 %`)** turnos evaluados superados y precisión de aprobación del juez frente al oráculo externo de **`82.24 %`** (`88 TP / 107`, evidencia en [evaluacion/resultados/20261227-095007-efd1c6/resumen.md](evaluacion/resultados/20261227-095007-efd1c6/resumen.md)). Las 3 causas raíz descubiertas en esa corrida (`Cambios` sin ruta de tests inicial, fusión `componentes` en `A4 T2` y cancelación/timeout de pool en `N5`) quedaron corregidas en `OR27 v7.1.0` (`ADR-048`).
+- **Línea base empírica `OR27 v7.0.0` congelada sin selección de intentos (`20261227-095007-efd1c6` · `45` conversaciones, `180` turnos previstos, `18` perfiles en `8` familias), recalculada el 29-dic-2026 sin repetir inferencia** (`python -m evaluacion.metricas`):
+  - Con los oráculos del día de la corrida: `24/45` conversaciones completas (`0.53`, IC 95 % por clúster de caso `[0.31, 0.73]`) y `120` turnos superados de `180` previstos (`148` llegaron a evaluarse).
+  - Con los oráculos actuales: `31/45` (`0.69`, IC `[0.49, 0.87]`) y `136/180`. **`16` rechazos de aquel día eran del oráculo, no de la entrega** (`C1` y `N1` por un requisito que el enunciado no pedía; `A3` y `A4` por comparar subcadenas).
+  - **El juez interno no discrimina:** sensibilidad `0.72`, especificidad `0.25` (`3` de `12` entregas incorrectas rechazadas), kappa `-0.01`. Aprobarlo todo daría más precisión que la suya.
+  - Costo conocido **`$48.31`** (no `$100.80`: se sumaban los eventos acumulados en cada turno) y es un piso: el `47 %` de las llamadas a modelo no tiene precio.
+  - Esa corrida es anterior a los arreglos de `v7.1.0` y de la Iteración 16: **ningún arreglo está validado todavía con una corrida viva**. Detalle y límites de la medición en [docs/memoria/sesiones/evaluacion_y_baterias.md](docs/memoria/sesiones/evaluacion_y_baterias.md).
 
 ---
 

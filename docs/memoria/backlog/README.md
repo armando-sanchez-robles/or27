@@ -55,3 +55,7 @@
 | 49 | Sincronización SQLite con GCS: generación, push periódico y cifrado de cliente (solo si SQLite vuelve a ser base de operación) | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |
 | 50 | Quitar el límite `fastapi<0.130` adaptando las dos pruebas que inspeccionan rutas | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |
 | 51 | Rebase de los PR de Dependabot, locks al día y rango de `pypdf` | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |
+| 52 | Etiquetado independiente del corpus de oráculos y juez con modelo para `A1–A5` | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |
+| 53 | Semillas del Eval Gate con dictámenes grabados de corridas reales (30 negativas y 30 positivas) | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |
+| 54 | Trocear macro-pruebas y mover los `grep` de fuente a un lint de coherencia | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |
+| 55 | Repeticiones independientes en la batería (historial del selector congelado) | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |

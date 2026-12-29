@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from . import cola
 from . import estado as db
 from . import motor
 from . import proveedores as cli
@@ -29,6 +30,13 @@ def archivo(texto, nombre="guia.txt"):
     return {"archivos": [{"ruta": nombre, "contenido": texto}]}
 
 
+# `Pruebas.ejecutar` no limita la duración total de la tarea (depende de la carga
+# de la máquina), sino el tiempo que la tarea pasa sin ningún cambio observable.
+# Con la espera entre reintentos anulada (ver `setUp`) no hay pausas legítimas.
+PLAZO_SIN_AVANCE_S = 5.0
+PLAZO_TOTAL_S = 120.0  # guarda contra un bucle que avanza sin terminar nunca
+
+
 def dictamen(v):
     estado = "CUMPLE" if v == "APROBADO" else "FALLA" if v == "RECHAZADO" else "INCIERTO"
     return {"veredicto": v, "evidencia": "Comprobación de la guía", "cambios": "Completar patrones." if v != "APROBADO" else "",
@@ -47,19 +55,31 @@ class Pruebas(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {k: "" for k in os.environ if k.startswith("OR27_") and k != "OR27_CONFIG_OPERATIVA"}))
         for r in cli.RUTAS.values():
             self.enterContext(patch.dict(cli.RUTAS, {r.clave: cli.Ruta(**{**vars(r), "binario": ("simulado",)})}))
+        # Los reintentos durables se reencolan disponibles de inmediato: el calendario
+        # 2 s, 4 s… se prueba aparte con reloj inyectado (PruebasTiempoCola).
+        self.esperas_pedidas = []
+        self.enterContext(patch.object(cola, "RETARDO_REINTENTO", self.sin_espera))
         self.client = self.enterContext(TestClient(app))
+
+    def sin_espera(self, intento, base):
+        self.esperas_pedidas.append((intento, base))
+        return 0.0
 
     def ejecutar(self, fake, mensaje="Crea un archivo de texto con patrones de diseño.", endpoint="/api/tareas"):
         with patch.object(cli, "invocar", side_effect=fake):
             res = self.client.post(endpoint, json={"mensaje": mensaje})
             self.assertEqual(res.status_code, 200, res.text)
-            limite = time.monotonic() + 25.0
-            while time.monotonic() < limite:
+            inicio = ultimo_avance = time.monotonic()
+            visto = None
+            while time.monotonic() - ultimo_avance < PLAZO_SIN_AVANCE_S and time.monotonic() - inicio < PLAZO_TOTAL_S:
                 t = self.client.get("/api/tareas/" + res.json()["id"]).json()
                 if t["status"] not in ("pendiente", "ejecutando"):
                     return t
+                foto = json.dumps(t, sort_keys=True, ensure_ascii=False)
+                if foto != visto:
+                    visto, ultimo_avance = foto, time.monotonic()
                 time.sleep(.025)
-        self.fail("No terminó")
+        self.fail(f"No terminó: {time.monotonic() - ultimo_avance:.1f} s sin avance, {time.monotonic() - inicio:.1f} s en total")
 
     def test_respaldo_y_correccion(self):
         intentos = []
@@ -115,6 +135,9 @@ class Pruebas(unittest.TestCase):
                 return archivo("primero", "uno.txt"), r.modelo, None
             raise cli.Fallo("tiempo", "Límite")
         t = self.ejecutar(falla, "Genera dos documentos")
+        # El fallo transitorio se reintentó dos veces por la cola durable; la espera de cada
+        # reintento (2 s y 4 s con la política real) la decidió la política inyectada: ninguna.
+        self.assertEqual(self.esperas_pedidas, [(1, 2.0), (2, 2.0)])
         self.assertTrue(t["reanudable"])
         self.assertFalse(t["archivos"])
         self.assertEqual(t["plan"][0]["estado"], "completado")
@@ -255,6 +278,80 @@ class Pruebas(unittest.TestCase):
             self.assertEqual(cli.leer(ruta, json.dumps(out))[0], obj)
             with self.assertRaises(cli.Fallo):
                 cli.leer(ruta, '{"parcial":{"ok":true}')
+
+
+class PruebasTiempoCola(unittest.TestCase):
+    """Reloj y espera entre reintentos de la cola, inyectados: ninguna prueba duerme."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.enterContext(patch.object(db, "DB", base / "test.sqlite"))
+        self.enterContext(patch.object(db, "TASKS", base / "tareas"))
+        self.enterContext(patch.dict(os.environ, {"OR27_DB_BACKEND": "sqlite"}))
+        db.iniciar()
+        cola.asegurar_tabla_sqlite()
+        self.hora = [1_900_000_000.0]
+        self.enterContext(patch.object(cola, "RELOJ", lambda: self.hora[0]))
+
+    def avanzar(self, segundos):
+        self.hora[0] += segundos
+
+    def test_backoff_exponencial_con_reloj_inyectado(self):
+        tid = db.crear("Reintentos con espera creciente")
+        job = cola.encolar_trabajo(tid, turno=1, max_attempts=4)
+        inicio = time.monotonic()
+        for intento, espera in [(1, 2.0), (2, 4.0), (3, 8.0)]:
+            reclamado = cola.reclamar_siguiente("w1", lease_seconds=60.0)
+            self.assertIsNotNone(reclamado, f"intento {intento}")
+            self.assertEqual((reclamado["id"], reclamado["attempt"]), (job["id"], intento))
+            self.assertEqual(cola.fallar_trabajo(job["id"], "w1", "fallo transitorio"), "queued")
+            self.assertIsNone(cola.reclamar_siguiente("w1"), f"disponible sin esperar tras el intento {intento}")
+            self.avanzar(espera - 0.01)
+            self.assertIsNone(cola.reclamar_siguiente("w1"), f"disponible antes de {espera} s tras el intento {intento}")
+            self.avanzar(0.01)
+        ultimo = cola.reclamar_siguiente("w1", lease_seconds=60.0)
+        self.assertEqual(ultimo["attempt"], 4)
+        self.assertEqual(cola.fallar_trabajo(job["id"], "w1", "fallo definitivo"), "dead_letter")
+        self.avanzar(3600.0)
+        self.assertIsNone(cola.reclamar_siguiente("w1"))
+        self.assertLess(time.monotonic() - inicio, 2.0, "la prueba no debe esperar el backoff en tiempo real")
+
+    def test_base_y_politica_de_espera_sustituibles(self):
+        tid = db.crear("Política de espera sustituida")
+        job = cola.encolar_trabajo(tid, turno=1, max_attempts=3)
+        cola.reclamar_siguiente("w1")
+        self.assertEqual(cola.fallar_trabajo(job["id"], "w1", "fallo", base_backoff=10.0), "queued")
+        self.avanzar(9.99)
+        self.assertIsNone(cola.reclamar_siguiente("w1"))
+        self.avanzar(0.01)
+        self.assertEqual(cola.reclamar_siguiente("w1")["attempt"], 2)
+        pedidos = []
+
+        def fija(intento, base):
+            pedidos.append((intento, base))
+            return 0.5
+
+        with patch.object(cola, "RETARDO_REINTENTO", fija):
+            self.assertEqual(cola.fallar_trabajo(job["id"], "w1", "fallo"), "queued")
+        self.assertEqual(pedidos, [(2, 2.0)])
+        self.assertIsNone(cola.reclamar_siguiente("w1"))
+        self.avanzar(0.5)
+        self.assertEqual(cola.reclamar_siguiente("w1")["attempt"], 3)
+
+    def test_lease_vencido_se_recupera_al_avanzar_el_reloj(self):
+        tid = db.crear("Lease que vence")
+        job = cola.encolar_trabajo(tid, turno=1, max_attempts=2)
+        self.assertEqual(cola.reclamar_siguiente("w1", lease_seconds=30.0)["attempt"], 1)
+        self.avanzar(29.0)
+        self.assertIsNone(cola.reclamar_siguiente("w2"))
+        self.assertTrue(cola.latido(job["id"], "w1", lease_seconds=30.0)["activo"])
+        self.avanzar(29.0)
+        self.assertIsNone(cola.reclamar_siguiente("w2"), "el latido debe extender el lease")
+        self.avanzar(2.0)
+        recuperado = cola.reclamar_siguiente("w2", lease_seconds=30.0)
+        self.assertEqual((recuperado["id"], recuperado["attempt"]), (job["id"], 2))
 
 
 if __name__ == "__main__":

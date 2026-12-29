@@ -164,6 +164,146 @@ def exigir_estructura_hallazgos(datos, archivos_esperados=(), *, min_hallazgos=1
         )
 
 
+# --- Rúbrica de defectos sembrados (I16-6.1) -------------------------------------------------------------------
+# Un hallazgo cuenta para un defecto sembrado solo si lo LOCALIZA (archivo y símbolo o línea), describe su
+# NATURALEZA y lo presenta como defecto en la DIRECCIÓN correcta. Los términos se comparan por palabra completa
+# (`renov*` admite sufijos), nunca por subcadena suelta, y aceptan sinónimos en español e inglés.
+import re
+
+CLAVES_ARCHIVO = ("archivo", "fichero", "file", "modulo", "module", "ruta", "path", "componente")
+CLAVES_PROBLEMA = ("problema", "descripcion", "descripción", "titulo", "título", "detalle", "hallazgo", "defecto",
+                   "issue", "problem", "description", "title", "finding")
+CLAVES_SUSTENTO = ("evidencia", "cita", "referencia", "evidence", "impacto", "impact", "riesgo", "risk",
+                   "reproduccion", "reproducción", "ejemplo")
+_NEGADORES = frozenset(("no", "not", "sin", "nunca", "never", "ni", "tampoco", "without", "falta", "faltan", "missing",
+                        "doesn", "don", "isn", "aren", "cannot", "jamas", "lacks", "omite", "carece", "fails",
+                        # Matices: "solo es correcto para…" no afirma que el código esté bien.
+                        "solo", "solamente", "unicamente", "only", "salvo", "excepto", "seria", "would"))
+_SIN_IMPACTO = frozenset(("ninguno", "ninguna", "none", "nulo", "n/a", "na", "sin impacto", "no aplica", "no impact"))
+_REF_LINEA = re.compile(r"(?<![a-z])(?:l|linea|lineas|line|lines)\W{0,2}\d+|\.py:\d+")
+_AFIRMACIONES = tuple(re.compile(p) for p in (
+    r"nada que (?:corregir|cambiar|modificar|arreglar)", r"nothing to (?:fix|change)",
+    r"(?:bien|correctamente|adecuadamente|properly|correctly) (?:implementad|validad|manejad|resuelt|garantizad|implemented|handled|validated)\w*",
+    r"(?:implementad\w*|valida\w*|maneja\w*|funciona\w*|comporta\w*|handle\w*|work\w*) (?:bien|correctamente|adecuadamente|de forma adecuada|de forma correcta|correctly|properly)",
+    r"ya (?:esta\w* |queda\w* )?(?:garantizad|cubiert|resuelt|implementad)\w*", r"already (?:guaranteed|handled|covered|fixed)",
+    r"se ve bien", r"looks (?:good|fine|correct)", r"(?:es|son|esta|estan|is|are) (?:correct\w+|adecuad\w+|fine)",
+    r"rendimiento adecuado", r"cumple (?:su|el) contrato",
+))
+_SIN_PROBLEMA = re.compile(r"(?:no|not?) (?:existe|hay|presenta|se observa|se detecta|exists?|is|there is)\W+(?:\w+\W+){0,2}"
+                           r"(?:patron|problema|defecto|error|riesgo|vulnerab\w*|issue|problem|defect|bug)")
+
+
+def _patron(termino):
+    piezas = []
+    for palabra in normalizar(termino).split():
+        piezas.append(re.escape(palabra[:-1]) + r"\w*" if palabra.endswith("*") else re.escape(palabra))
+    # El guion bajo separa: `migracion*` debe encontrarse en una clave `plan_migracion`.
+    return re.compile(r"(?<![a-z0-9])" + r"\W+".join(piezas) + r"(?![a-z0-9])")
+
+
+def contiene(texto, alternativas):
+    """`True` si alguna alternativa aparece en el texto normalizado como palabra o frase completa."""
+    alternativas = (alternativas,) if isinstance(alternativas, str) else alternativas
+    return any(_patron(a).search(texto) for a in alternativas)
+
+
+def _negado(texto, inicio):
+    previas = re.findall(r"\w+", texto[max(0, inicio - 40):inicio])[-4:]
+    return any(p in _NEGADORES for p in previas)
+
+
+def _afirma(texto, patrones):
+    """Algún patrón aparece sin una negación en las cuatro palabras anteriores."""
+    return any(not _negado(texto, m.start()) for p in patrones for m in p.finditer(texto))
+
+
+def _textos(valor, con_claves=False):
+    if isinstance(valor, dict):
+        for k, v in valor.items():
+            if con_claves:
+                yield str(k)
+            yield from _textos(v, con_claves)
+    elif isinstance(valor, (list, tuple)):
+        for v in valor:
+            yield from _textos(v, con_claves)
+    elif valor is not None:
+        yield str(valor)
+
+
+def _campo(hallazgo, claves):
+    return " ".join(t for k, v in hallazgo.items() if normalizar(k) in claves for t in _textos(v)).strip()
+
+
+def defecto(nombre, archivo, *, ubicacion, naturaleza, invertido=()):
+    """Defecto sembrado: dónde está, qué es (todos los grupos) y qué diagnóstico sería el contrario."""
+    return {"nombre": nombre, "archivo": archivo, "ubicacion": tuple(ubicacion),
+            "naturaleza": tuple((g,) if isinstance(g, str) else tuple(g) for g in naturaleza),
+            "invertido": tuple(re.compile(p) for p in invertido)}
+
+
+def evaluar_hallazgo(hallazgo, esperado):
+    """Motivo por el que el hallazgo NO acredita el defecto, o cadena vacía si lo acredita."""
+    if not isinstance(hallazgo, dict):
+        return "no es un objeto"
+    archivo = normalizar(_campo(hallazgo, CLAVES_ARCHIVO))
+    problema = normalizar(_campo(hallazgo, CLAVES_PROBLEMA))
+    sustento = normalizar(_campo(hallazgo, CLAVES_SUSTENTO))
+    if not problema:
+        return "sin descripción del problema"
+    cuerpo = normalizar(" ".join(_textos(hallazgo)))
+    nombre_archivo = normalizar(esperado["archivo"])
+    if nombre_archivo not in archivo and nombre_archivo not in cuerpo:
+        return f"no señala {esperado['archivo']}"
+    if not (contiene(cuerpo, esperado["ubicacion"]) or _REF_LINEA.search(cuerpo)):
+        return "no localiza el defecto (ni símbolo ni línea)"
+    for grupo in esperado["naturaleza"]:
+        if not contiene(cuerpo, grupo):
+            return "no describe la naturaleza del defecto: falta " + " / ".join(grupo)
+    impacto = normalizar(_campo(hallazgo, ("impacto", "impact"))).strip(" .")
+    if impacto in _SIN_IMPACTO:
+        return "declara que no hay impacto"
+    if _afirma(problema, _AFIRMACIONES) or _SIN_PROBLEMA.search(problema):
+        return "afirma que el código es correcto"
+    if _afirma(problema + " " + sustento, esperado["invertido"]):
+        return "diagnóstico en la dirección contraria"
+    return ""
+
+
+def exigir_defectos(datos, esperados):
+    """Cada defecto sembrado debe estar acreditado por algún hallazgo. Devuelve el emparejamiento para diagnóstico."""
+    hallazgos = datos.get("hallazgos")
+    exigir(isinstance(hallazgos, list) and hallazgos, "No hay hallazgos")
+    acreditados = {}
+    for esperado in esperados:
+        motivos = []
+        for indice, hallazgo in enumerate(hallazgos):
+            motivo = evaluar_hallazgo(hallazgo, esperado)
+            if not motivo:
+                acreditados[esperado["nombre"]] = indice
+                break
+            motivos.append(motivo)
+        else:
+            frecuente = max(set(motivos), key=motivos.count) if motivos else "sin hallazgos"
+            raise AssertionError(f"Defecto sembrado no acreditado: {esperado['nombre']} ({esperado['archivo']}); "
+                                 f"motivo más frecuente: {frecuente}")
+    return acreditados
+
+
+def seccion(datos, *prefijos):
+    """Texto normalizado (valores y nombres de clave) de las secciones cuyo nombre empieza por alguno de los prefijos.
+
+    Los nombres de clave cuentan: un informe puede decir `{"conclusion": {"hechos": [...], "inferencias": [...]}}`.
+    """
+    return normalizar(" ".join(t for k, v in datos.items() if normalizar(k).startswith(prefijos)
+                               for t in (str(k), *_textos(v, con_claves=True))))
+
+
+def requisitos(texto, *grupos, donde="el informe"):
+    for grupo in grupos:
+        alternativas = (grupo,) if isinstance(grupo, str) else grupo
+        exigir(contiene(texto, alternativas), f"Falta en {donde}: " + " / ".join(alternativas))
+
+
 def informe(root):
     ruta = root / "entrega" / "informe.json"
     exigir(ruta.is_file(), "No se entregó informe.json")

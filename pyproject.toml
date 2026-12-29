@@ -83,7 +83,9 @@ suites_offline = [
     "app.verificar_iteracion_16_rutas",
     "app.verificar_iteracion_16_almacen",
     "app.verificar_iteracion_16_finops",
+    "app.verificar_iteracion_16_runner",
     "evaluacion.verificar_azure",
+    "evaluacion.comprobar",
 ]
 
 suites_integracion = [

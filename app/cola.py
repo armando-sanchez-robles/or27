@@ -28,6 +28,24 @@ _DESPACHADOR_LOCK = threading.Lock()
 _CTX_JOB = threading.local()
 
 
+def retardo_exponencial(intento: int, base: float = 2.0) -> float:
+    """Espera antes del siguiente reintento: `base`, `2·base`, `4·base`… según el intento que acaba de fallar."""
+    return float(base) * (2 ** max(0, int(intento) - 1))
+
+
+# Puntos de sustitución del tiempo (I16-6.4). Todo el módulo lee la hora de pared
+# con `RELOJ` y calcula la espera entre reintentos con `RETARDO_REINTENTO`
+# (firma: intento que falló, base en segundos -> segundos). Quien necesite otro
+# reloj u otra política de espera sustituye estos atributos; no hay ningún modo
+# especial para pruebas.
+RELOJ = time.time
+RETARDO_REINTENTO = retardo_exponencial
+
+
+def _ahora() -> float:
+    return float(RELOJ())
+
+
 @contextmanager
 def contexto_job_activo(
     job_id: str,
@@ -182,7 +200,7 @@ def encolar_trabajo(
     """Encola un job. Con `exclusivo=True` la comprobación "no hay otro job vivo
     de esta tarea" y la inserción ocurren en la misma transacción (I16-3.1);
     si lo hay, lanza `TrabajoYaActivo` y no inserta nada."""
-    now = time.time()
+    now = _ahora()
     jid = "job-" + uuid.uuid4().hex[:16]
     payload_json = json.dumps(payload or {}, ensure_ascii=False)
     if es_postgres():
@@ -299,7 +317,7 @@ def _barrer_leases_muertos(now: float) -> list[str]:
 
 
 def reclamar_siguiente(worker_id: str, lease_seconds: float = 60.0) -> dict | None:
-    now = time.time()
+    now = _ahora()
     lease_until = now + lease_seconds
     if not es_postgres():
         asegurar_tabla_sqlite()
@@ -363,7 +381,7 @@ def reclamar_siguiente(worker_id: str, lease_seconds: float = 60.0) -> dict | No
 
 def latido(job_id: str, worker_id: str, lease_seconds: float = 60.0) -> dict:
     """Extiende el lease y devuelve {'activo': bool, 'cancel_requested': bool}."""
-    now = time.time()
+    now = _ahora()
     nuevo_lease = now + lease_seconds
     if es_postgres():
         from .almacen import postgres
@@ -394,7 +412,7 @@ def latido(job_id: str, worker_id: str, lease_seconds: float = 60.0) -> dict:
 
 
 def solicitar_cancelacion(task_id: str) -> int:
-    now = time.time()
+    now = _ahora()
     if es_postgres():
         from .almacen import postgres
 
@@ -431,7 +449,7 @@ def solicitar_cancelacion(task_id: str) -> int:
 
 def tiene_trabajo_en_vuelo(task_id: str) -> bool:
     """Indica si existe un worker activo con lease vigente sobre `task_id` (incluso con `cancel_requested=1`) (B1)."""
-    ahora = time.time()
+    ahora = _ahora()
     if es_postgres():
         from .almacen import postgres
 
@@ -466,7 +484,7 @@ def tiene_trabajo_activo(task_id: str, *, kind: str = "ejecutar_tarea") -> bool:
     con lease vigente (aunque tenga cancelación pedida: su worker sigue dentro)
     y el job con lease vencido que otro worker todavía puede reclamar.
     """
-    ahora = time.time()
+    ahora = _ahora()
     if es_postgres():
         from .almacen import postgres
 
@@ -520,7 +538,7 @@ def tiene_trabajo_posterior_activo(task_id: str, job_id_actual: str) -> bool:
     jid = (job_id_actual or "").strip()
     if not jid:
         return False
-    ahora = time.time()
+    ahora = _ahora()
     if es_postgres():
         from .almacen import postgres
 
@@ -586,7 +604,7 @@ def cancelacion_solicitada(task_id: str, *, job_id: str = "") -> bool:
 
 
 def completar_trabajo(job_id: str, worker_id: str) -> None:
-    now = time.time()
+    now = _ahora()
     if es_postgres():
         from .almacen import postgres
 
@@ -611,7 +629,7 @@ def completar_trabajo(job_id: str, worker_id: str) -> None:
 
 
 def fallar_trabajo(job_id: str, worker_id: str, error_msg: str, base_backoff: float = 2.0) -> str:
-    now = time.time()
+    now = _ahora()
     if es_postgres():
         from .almacen import postgres
 
@@ -623,7 +641,7 @@ def fallar_trabajo(job_id: str, worker_id: str, error_msg: str, base_backoff: fl
                 nuevo_estado, prox = "cancelled", now
             elif fila["attempt"] < fila["max_attempts"]:
                 nuevo_estado = "queued"
-                prox = now + base_backoff * (2 ** max(0, fila["attempt"] - 1))
+                prox = now + max(0.0, float(RETARDO_REINTENTO(fila["attempt"], base_backoff)))
             else:
                 nuevo_estado, prox = "dead_letter", now
             conn.execute(
@@ -643,7 +661,7 @@ def fallar_trabajo(job_id: str, worker_id: str, error_msg: str, base_backoff: fl
             nuevo_estado, prox = "cancelled", now
         elif fila["attempt"] < fila["max_attempts"]:
             nuevo_estado = "queued"
-            prox = now + base_backoff * (2 ** max(0, fila["attempt"] - 1))
+            prox = now + max(0.0, float(RETARDO_REINTENTO(fila["attempt"], base_backoff)))
         else:
             nuevo_estado, prox = "dead_letter", now
         conn.execute(

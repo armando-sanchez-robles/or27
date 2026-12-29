@@ -290,6 +290,14 @@ def dictaminar(t, selector, datos, contexto=None, fuentes=(), proyecto=(), indep
         propias = []
     if es_py_req and (not propias or any(r.get("ok") is None for r in propias)):
         detalle = next(((r.get("salida") or r.get("error", ""))[-4000:] for r in propias or [] if r.get("ok") is None), "")
+        descubrimiento = next((r["error_descubrimiento"] for r in propias if r.get("ok") is None and r.get("error_descubrimiento")), "")
+        if descubrimiento:
+            guardar_juicio(t, dict(veredicto="INCIERTO",
+                                   evidencia=("Las pruebas del productor no se pudieron descubrir. " + descubrimiento)[:1500],
+                                   cambios="Corrige el descubrimiento: el archivo de pruebas debe contener casos unittest, funciones test_* "
+                                           "o aserciones ejecutables, y ser importable desde la raíz del proyecto.\n" + detalle),
+                           "verificacion:descubrimiento")
+            return
         guardar_juicio(t, dict(veredicto="INCIERTO",
                                evidencia="No hay evidencia ejecutable suficiente en las pruebas del productor para aprobar esta entrega Python.",
                                cambios="Ejecuta pruebas válidas del productor con un mínimo de un caso descubierto y repite la revisión.\n" + detalle),
@@ -745,14 +753,23 @@ def probar_proyecto(t, archivos):
     for patron in patrones:
         inicio = time.monotonic()
         relativo, destino_evidencia = destino_evidencias(t, "productor", patron)
+        # I16-6.5: el formato real (script de aserciones, pytest, unittest) decide cómo se descubre.
+        plano = ejecucion.preparar_descubrimiento(archivos, patron)
         try:
             resultado = ejecucion.ejecutar_proyecto(
-                archivos, patron, str(destino_evidencia),
+                plano["archivos"], plano["patron"], str(destino_evidencia),
                 arranque_web=ejecucion.arranque_web(t.get("plan", []), archivos))
             error = None
         except (ValueError, OSError) as exc:
             resultado = dict(ok=None, salida="", error=str(exc), motor="Docker")
             error = Fallo("motor", str(exc))
+        resultado = dict(resultado, formatos_pruebas=plano["formatos"], adaptador_descubrimiento=plano["adaptador"])
+        diagnostico = ejecucion.diagnostico_descubrimiento(resultado, plano) if error is None else ""
+        if diagnostico:
+            # 0 pruebas con archivo de pruebas presente: error de descubrimiento con causa, no silencio.
+            resultado.update(error_descubrimiento=diagnostico,
+                             error=diagnostico + "\n" + (resultado.get("error") or ""))
+            error = Fallo("descubrimiento", diagnostico)
         if error is None and resultado.get("ok") is None and resultado.get("error"):
             error = Fallo("evidencia", resultado["error"])
         db.registrar(t["id"], f"Turno {turno(t)} · Pruebas {patron}", "pruebas",

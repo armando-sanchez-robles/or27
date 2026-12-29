@@ -158,3 +158,14 @@
 - **Pruebas:** Suite #58 con 25 pruebas (8 nuevas); `verificar_iteracion_8.test_01b`.
 - **Sin verificar:** los scripts PowerShell contra GCP real y el CI con los locks nuevos.
 
+### 2026-12-29 · Iteración 16 · Bloque 6 cerrado: evaluación medida (`ADR-055`)
+
+- **Petición del usuario:** push del Bloque 5 (hecho: `main` en `76335eb`) y continuar con el Bloque 6.
+- **`I16-6.1`:** oráculos `A1–A5` reescritos con rúbrica de defectos sembrados; corpus etiquetado y `evaluacion.medir_oraculos`. De 47 falsos aprobados y 55 falsos rechazos a 10 y 0 sobre 239 evaluaciones. Se retiraron requisitos que el enunciado no pedía (un hallazgo por defecto, clave `conclusion`).
+- **`I16-6.2` e `I16-6.3`:** `evaluacion.metricas` y recálculo de la corrida `20261227-095007-efd1c6`: 31/45 con oráculos actuales, 16 rechazos atribuibles al oráculo, juez interno sin poder de discriminación, costo `$48.31`. README y memoria de evaluación corregidos.
+- **`I16-6.4`** (agente, revisado): runner estricto, entorno por lista blanca, reloj y reintento sustituibles en la cola, pasos del CI renombrados, Suite #60. `evaluacion.comprobar` registrada como Suite #61.
+- **`I16-6.5`** (agente, revisado): G1 descubre pruebas en formato script, `pytest` o `unittest`; "0 pruebas" es error de descubrimiento.
+- **Incidencias:** los oráculos nuevos rompieron dos pruebas existentes; una destapó un falso rechazo real de la rúbrica (hallazgo válido sin símbolo citado) y otra un fallo de límite de palabra con guion bajo. Corregidos.
+- **Sin verificar:** CI remoto con el runner nuevo y `fetch-depth: 0`; G1 en Cloud Run real.
+- **Pendiente del Bloque 6, al backlog 52 a 55.**
+

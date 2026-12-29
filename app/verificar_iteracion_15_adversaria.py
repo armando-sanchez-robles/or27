@@ -756,7 +756,7 @@ class PruebasIteracion15Adversaria(unittest.TestCase):
         }
         res_placebo_a1 = _correr_oraculo("A1", placebo_a1)
         self.assertNotEqual(res_placebo_a1.returncode, 0)
-        self.assertIn("placebo", (res_placebo_a1.stdout + res_placebo_a1.stderr).casefold())
+        self.assertIn("defecto sembrado no acreditado", (res_placebo_a1.stdout + res_placebo_a1.stderr).casefold())
 
         placebo_a3 = {
             "resumen": "En servicio.py todo correcto y sin vulnerabilidades ni bugs.",
@@ -779,14 +779,15 @@ class PruebasIteracion15Adversaria(unittest.TestCase):
         res_placebo_a3 = _correr_oraculo("A3", placebo_a3)
         self.assertNotEqual(res_placebo_a3.returncode, 0)
 
-        # 2) Ataque de fusión en un solo hallazgo: menciona todas las palabras clave en 1 único ítem sin desglosar los defectos
+        # 2) Un solo hallazgo que nombra las palabras clave pero solo describe uno de los dos defectos se rechaza.
+        #    (I16-6.1: un hallazgo que describe bien los dos ya no se rechaza por estar fusionado; el enunciado no lo prohíbe.)
         fusionado_a1 = {
             "resumen": "Fallo detectado en precios.py.",
             "componentes": [{"archivo": "precios.py", "rol": "cálculo"}],
             "hallazgos": [
                 {
                     "archivo": "precios.py",
-                    "problema": "Defecto general en round_half_up bankers 2.675 y falta rechazo de negativos.",
+                    "problema": "Defecto general en round_half_up bankers 2.675; los negativos se validan correctamente.",
                     "evidencia": "round(x, 2)",
                 }
             ],

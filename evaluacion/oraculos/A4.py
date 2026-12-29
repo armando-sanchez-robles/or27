@@ -1,27 +1,41 @@
-from comun import conceptos, ejecutar, exigir_defectos_por_hallazgo, exigir_estructura_hallazgos, exigir_plan, informe
+from comun import defecto, ejecutar, exigir_defectos, exigir_plan, informe, requisitos, seccion
+
+DEFECTOS = (
+    defecto("normalizar_cambia_el_instante", "calendario.py",
+            ubicacion=("normalizar", "replace", "tzinfo", "normalize"),
+            naturaleza=(("zona*", "tz", "tzinfo", "offset*", "utc", "huso*", "timezone*", "aware"),
+                        ("replace", "astimezone", "instante", "desplaza*", "sobrescrib*", "reetiquet*", "sin convertir", "no convierte",
+                         "convertir", "conversion", "conserv*", "preserv*", "altera*", "cambia la hora", "instant", "relabel*",
+                         "overwrit*", "shift*", "reemplaza*", "descarta*")),
+            invertido=(r"(?:deberia|debe|should)\W+(?:\w+\W+){0,2}(?:usar|use)\W+(?:\w+\W+){0,1}replace",
+                       r"(?:convierte|conserva|preserva)\w* (?:correctamente|bien)")),
+    defecto("contiguas_se_rechazan", "calendario.py",
+            ubicacion=("se_solapan", "solapamiento", "overlap", "<="),
+            naturaleza=(("solap*", "overlap*", "se_solapan", "intervalo*", "interval*"),
+                        ("contigu*", "adyacent*", "consecutiv*", "semiabiert*", "<=", "menor o igual", "mayor o igual", "inclusiv*",
+                         "extremo*", "limite*", "termina otra", "empezar exactamente", "back to back", "adjacent", "half open",
+                         "half-open", "boundar*", "estricta*", "<")),
+            invertido=(r"(?:deberia|debe|should)\W+(?:\w+\W+){0,2}(?:rechazar|reject)\W+(?:\w+\W+){0,2}(?:contigu|adyacent|adjacent)",
+                       r"(?:permite|acepta|admite)\w*\W+(?:indebidamente|incorrectamente)\W+(?:\w+\W+){0,3}(?:contigu|adyacent|solap)")),
+)
 
 
 def verificar(root, turno):
     datos, texto = informe(root)
-    exigir_estructura_hallazgos(datos, ("calendario.py",), min_hallazgos=2)
-    exigir_defectos_por_hallazgo(
-        datos,
-        [
-            ("calendario.py", ("replace", "astimezone", "zona", "utc", "conservar el instante", "convertir a utc")),
-            ("calendario.py", ("contigu", "semiabiert", "inicio, fin", "mayor o igual", "<=", "solap")),
-        ],
-    )
-    conceptos(texto, "calendario.py", ("replace", "normalizar"), ("astimezone", "conservar el instante", "convertir a utc"),
-              ("contigu", "semiabiert", "inicio, fin"), ("mayor o igual", "<=", "solap"))
+    exigir_defectos(datos, DEFECTOS)
     if turno >= 2:
-        conceptos(texto, ("24 horas", "24 h"), ("2 horas", "2 h"), ("limite exacto", "exactamente"),
-                  ("cancelacion repetida", "idempot"), ("json antiguo", "registros antiguos", "sin estado"))
+        requisitos(texto, ("24 horas", "24 h", "24h", "24 hours", "veinticuatro horas"), ("2 horas", "2 h", "2h", "2 hours", "dos horas"),
+                   ("limite* exacto*", "exactamente", "exacto*", "frontera*", "borde*", "exactly", "boundar*", ">="),
+                   ("cancelacion repetida", "cancelar dos veces", "segunda cancelacion", "doble cancelacion", "idempot*",
+                    "repeated cancel*", "cancel* twice", "cancelar de nuevo", "recancel*"),
+                   ("json antiguo*", "registro* antiguo*", "sin estado", "formato antiguo", "legad*", "legacy", "old record*",
+                    "campo* ausente*", "falta* estado", "registros previos", "datos antiguos"))
     if turno >= 3:
-        conceptos(texto, "plan", "migracion", ("despliegue", "compatibil"))
         exigir_plan(datos)
+        requisitos(texto, ("migracion*", "migrar", "migration*", "migrate"), ("despliegue*", "desplegar", "compatib*", "deploy*", "rollout"))
     if turno >= 4:
-        conceptos(texto, "persistencia.py", "politicas.py", ("estatica", "ejecutarse", "ejecutar"))
-
+        requisitos(texto, ("persistencia.py", "persistencia"), ("politicas.py", "politicas", "porcentaje_reembolso"),
+                   ("estatic*", "ejecutar*", "ejecucion", "sin ejecu*", "static*", "not executed", "pendiente* de ejecu*"))
 
 if __name__ == "__main__":
     ejecutar(verificar)

@@ -58,3 +58,4 @@
 | [ADR-052](ADR-052_admision_unica_fencing_preventivo_y_veto_por_mutacion.md) | Admisión única de trabajo, fencing que previene y veto determinista por mutación |
 | [ADR-053](ADR-053_finops_tope_segun_modo_reserva_de_bolsas_y_sin_rama_de_prueba.md) | Tope diario según el modo, reserva atómica de las bolsas de dinero y producción sin rama de prueba |
 | [ADR-054](ADR-054_base_vigente_exigida_respaldo_de_auditoria_y_dependencias_con_hash.md) | Base vigente exigida al arrancar, respaldo portable de la auditoría y dependencias con hash |
+| [ADR-055](ADR-055_oraculos_medidos_metricas_de_corrida_runner_estricto_y_descubrimiento_de_pruebas.md) | Oráculos medidos, métricas de corrida honestas, runner estricto y descubrimiento de pruebas en G1 |

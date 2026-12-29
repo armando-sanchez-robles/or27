@@ -1169,13 +1169,12 @@ class VerificarIteracion14OR27(unittest.TestCase):
                 f"Router {dom} carece de Depends(verificar_acceso_router) por construcción",
             )
         for r_api in rutas_api:
-            if hasattr(r_api, "dependant") and hasattr(r_api.dependant, "dependencies"):
-                deps_calls = {d.call for d in r_api.dependant.dependencies}
-                self.assertIn(
-                    verificar_acceso_router,
-                    deps_calls,
-                    f"Ruta {r_api.path} carece de Depends(verificar_acceso_router) por construcción",
-                )
+            deps_calls = {d.call for d in r_api.dependant.dependencies}
+            self.assertIn(
+                verificar_acceso_router,
+                deps_calls,
+                f"Ruta {r_api.path} carece de Depends(verificar_acceso_router) por construcción",
+            )
 
         self.assertEqual(empresas_taller_comun.hex_a_rgb("#1a2b3c"), (26, 43, 60))
         self.assertEqual(empresas_taller_comun.formatear_timestamp_srt(65.25), "00:01:05,250")

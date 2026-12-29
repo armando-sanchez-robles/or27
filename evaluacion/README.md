@@ -10,7 +10,7 @@ El banco no consume inferencia al validarse offline (`evaluacion.comprobar` y `e
 - Análisis y modificación de proyectos estructurados sin alterar la carpeta semilla original (`evaluacion/proyectos/`), permitiendo incorporar suites de regresión `test_*.py` / `pruebas_*.py` durante rondas de corrección en `cambios` y preservando `componentes` acumulados en deltas multi-turno de `analisis`.
 - Continuidad del contexto mediante memoria híbrida `FTS5` + embeddings + `Cohere Rerank` opcional.
 - **Corrección funcional comprobada por oráculos externos aislados en Google Cloud Run (`OraculosGCP` · [evaluacion/gcp_oraculos.py](gcp_oraculos.py) → `or27-polyglot-runner`, `UID 65534`, `0 IAM`, `unshare(CLONE_NEWNET)`, plazo `300 s`)**, completamente separada del veredicto interno de `motor.dictaminar()`. *(El adaptador histórico `azure_oraculos.py` del piloto v4 se conserva únicamente para pruebas de regresión offline en `evaluacion.verificar_azure`).*
-- Oráculos `A1–A5` endurecidos contra reportes placebo (*"todo está perfecto"*) y contra fusión de múltiples defectos sembrados en un único hallazgo genérico (`exigir_sin_placebo_aprobatorio` + `exigir_defectos_por_hallazgo`).
+- Oráculos `A1–A5` con rúbrica de defectos sembrados (`oraculos/comun.py`: `defecto`, `exigir_defectos`): un hallazgo acredita un defecto si lo localiza, describe su naturaleza y lo presenta en la dirección correcta, con sinónimos en español e inglés. **Su tasa de error está medida** contra `corpus_oraculos.py` (`python -m evaluacion.medir_oraculos`): 0 falsos rechazos en 109 informes válidos y 10 falsos aprobados en 130 inválidos, todos de una clase declarada (vocabulario correcto sin frase). El corpus lo escribió quien escribió la rúbrica: es un piso optimista.
 
 ## Niveles (`15 casos × 4 turnos`)
 
@@ -37,7 +37,8 @@ python -X utf8 -B -m evaluacion.ejecutar --lista
 
 - **`evaluacion.eval_gate`:** compuerta offline de contratos, precios FOCUS, alineación anti-memética y **semillas negativas + positivas E2E sobre `motor.dictaminar()`** con respuestas grabadas e intervalo exacto Clopper-Pearson `95 %` (*no sustituye la batería viva con modelos*).
 - **`evaluacion.confiabilidad_mast`:** simulación determinista de fallas del arnés (failover `429`, JSON truncado, spool SQL, reconexión SSE) más lectura separada de corridas históricas reales en disco.
-- **`evaluacion.comprobar`:** valida matriz, fixtures, rechazo de los 60 estados iniciales, anti-placebo/anti-fusión en `A1–A5`, continuidad HTTP N1 de 4 turnos y reanudación sin duplicar mensajes.
+- **`evaluacion.comprobar`:** valida matriz, fixtures, rechazo de los 60 estados iniciales, la medición de `A1–A5` contra el corpus, las métricas de corrida (costo sin doble conteo, denominador completo, causas, kappa), continuidad HTTP N1 de 4 turnos y reanudación sin duplicar mensajes.
+- **`evaluacion.metricas <corrida>`:** recalcula una corrida guardada sin inferencia, con los oráculos del día y los actuales. **`evaluacion.medir_oraculos`:** falsos aprobados y falsos rechazos de los oráculos, con intervalo.
 
 ## Ejecución Viva en Google Cloud Run (*Opt-In*)
 

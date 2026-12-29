@@ -437,39 +437,6 @@ class Banco(unittest.TestCase):
                     )
                     self.assertNotEqual(res.returncode, 0, f"{cid} turno {turno} aprobó keyword stuffing plano")
 
-            # Informe A1 con hallazgos fusionados en un único ítem genérico también debe ser rechazado (I15-4.2)
-            raiz_fusion = base / "A1_fusionado"
-            (raiz_fusion / "entrega").mkdir(parents=True)
-            informe_a1_fusionado = {
-                "resumen": "Auditoría estática de precios.py: conclusión sin ejecución runtime.",
-                "componentes": [{"archivo": "precios.py", "rol": "cálculo monetario"}],
-                "hallazgos": [
-                    {
-                        "archivo": "precios.py",
-                        "problema": "Usa round() bankers en lugar de ROUND_HALF_UP (2.675) y no rechaza negativos, NaN ni cantidad 0.",
-                        "impacto": "Cálculos fiscales erróneos",
-                        "evidencia": "Línea round(valor, 2) sin Decimal ni isfinite",
-                        "prioridad": "alta",
-                    }
-                ],
-                "pruebas": [{"caso": "2.675 y cantidad 0 / NaN", "estado": "requiere ejecutar"}],
-                "limites": "Análisis estático sin ejecución de código.",
-                "plan": [
-                    {"paso": 1, "accion": "Validar finitud y no negatividad preservando firma y compatibilidad"},
-                    {"paso": 2, "accion": "Aplicar Decimal con ROUND_HALF_UP"},
-                ],
-            }
-            (raiz_fusion / "entrega" / "informe.json").write_text(
-                json.dumps(informe_a1_fusionado, ensure_ascii=False), encoding="utf-8"
-            )
-            res_fusion = subprocess.run(
-                [sys.executable, "-B", "-X", "utf8", str(ejecutar.ORACULOS / "A1.py"), str(raiz_fusion), "4"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=15,
-            )
-            self.assertNotEqual(res_fusion.returncode, 0, "A1 aprobó hallazgos fusionados en un único ítem")
-
             # Informe A1 genuinamente estructurado con hallazgos desglosados por defecto y plan multi-etapa sí supera el oráculo
             raiz_ok = base / "A1_estructurado"
             (raiz_ok / "entrega").mkdir(parents=True)
@@ -507,6 +474,105 @@ class Banco(unittest.TestCase):
                 timeout=15,
             )
             self.assertEqual(res_ok.returncode, 0, (res_ok.stdout + res_ok.stderr).decode("utf-8", "replace"))
+
+
+    def test_oraculos_a1_a5_medidos_contra_el_corpus_etiquetado(self):
+        """I16-6.1 · La tasa de error de los oráculos se mide; solo se tolera el límite declarado de antemano."""
+        from . import corpus_oraculos, medir_oraculos
+
+        entradas = corpus_oraculos.todo()
+        for caso in medir_oraculos.CASOS:
+            del_caso = [e for e in entradas if e["id"].startswith(caso) and e["clase"] != "revalidacion"]
+            self.assertGreaterEqual(len(del_caso), 20, f"{caso}: el corpus necesita al menos 20 informes")
+            self.assertGreaterEqual(sum(e["valido"] for e in del_caso), 8)
+            self.assertGreaterEqual(sum(not e["valido"] for e in del_caso), 8)
+        medicion = medir_oraculos.medir_corpus()
+        self.assertEqual(medicion["errores_fuera_de_limites_conocidos"], [], medicion["errores"])
+        self.assertEqual(medicion["total"]["falsos_rechazos"], 0, "ningún informe válido del corpus puede rechazarse")
+        # El límite conocido se publica, no se esconde: sigue contando en la tasa total.
+        self.assertGreater(medicion["total"]["falsos_aprobados"], 0)
+        self.assertLessEqual(medicion["total"]["ic95_falsos_aprobados"][1], 0.15)
+        nueve = [e for e in medicion["errores"] if "revalidacion" in e["id"]]
+        self.assertEqual(nueve, [], "las nueve entradas de la revalidación deben clasificarse bien")
+        self.assertEqual(len(corpus_oraculos.revalidacion()), 9)
+
+    def test_la_rubrica_compara_palabras_y_direccion_no_subcadenas(self):
+        sys.path.insert(0, str(ejecutar.ORACULOS))
+        try:
+            import comun
+        finally:
+            sys.path.remove(str(ejecutar.ORACULOS))
+        self.assertFalse(comun.contiene(comun.normalizar("texto para rellenar"), ("par",)), "'par' no puede casar con 'para'")
+        self.assertTrue(comun.contiene(comun.normalizar("redondea al par"), ("par",)))
+        self.assertTrue(comun.contiene(comun.normalizar("Renovaciones ilimitadas"), ("renov*",)))
+        esperado = comun.defecto("d", "m.py", ubicacion=("f",), naturaleza=(("negativ*",),),
+                                 invertido=(r"debe\W+aceptar",))
+        base = {"archivo": "m.py", "evidencia": "l.3", "impacto": "alto"}
+        self.assertEqual(comun.evaluar_hallazgo({**base, "problema": "f no rechaza valores negativos"}, esperado), "")
+        self.assertIn("contraria", comun.evaluar_hallazgo({**base, "problema": "f rechaza negativos y debe aceptar negativos"}, esperado))
+        self.assertIn("correcto", comun.evaluar_hallazgo({**base, "problema": "f valida correctamente los negativos"}, esperado))
+        self.assertEqual(comun.evaluar_hallazgo({**base, "problema": "f no valida correctamente los negativos"}, esperado), "",
+                         "una afirmación negada describe un defecto")
+        self.assertIn("localiza", comun.evaluar_hallazgo({"archivo": "m.py", "problema": "hay negativos"}, esperado))
+
+    def test_metricas_sin_doble_conteo_con_denominador_completo_y_causas(self):
+        """I16-6.2 · Corrida sintética: dos repeticiones de A1; una se detiene en el segundo turno."""
+        from . import corpus_oraculos, metricas
+
+        def evento(ident, turno, modelo, costo, estado="correcto"):
+            return {"id": ident, "stage": f"Turno {turno} · Etapa", "model": modelo, "cost": costo, "status": estado}
+
+        valido = next(e for e in corpus_oraculos.construir("A1") if e["clase"] == "v_canonico")["informe"]
+        invalido = next(e for e in corpus_oraculos.construir("A1") if e["clase"] == "i_relleno")["informe"]
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp) / "corrida"
+            ejecutar.escribir_json(raiz / "configuracion.json", {"max_turnos": 2, "repeticiones": 2, "casos": ["A1"]})
+            acumulados = [evento(1, 1, "grok:x", 1.0), evento(2, 1, "codex:y", None), evento(3, 1, "memoria:hibrida", None),
+                          evento(4, 2, "grok:x", 2.0), evento(5, 2, "codex:y", None, "error")]
+            # r1: turno 1 rechazado por el oráculo de entonces aunque el informe es válido; turno 2 inválido y el juez lo aprueba.
+            turnos_r1 = [
+                {"turno": 1, "estado": "evaluado", "oraculo": {"estado": "fallo"}, "estado_orquestador": "completada", "duracion": 10},
+                {"turno": 2, "estado": "evaluado", "oraculo": {"estado": "fallo"}, "estado_orquestador": "completada", "duracion": 30},
+            ]
+            for numero, informe in ((1, valido), (2, invalido)):
+                carpeta = raiz / "A1-r1" / "turnos" / f"{numero:02d}"
+                ejecutar.escribir_json(carpeta / "entrega" / "informe.json", informe)
+                # Como en la batería real, el detalle de cada turno acumula los eventos anteriores.
+                ejecutar.escribir_json(carpeta / "detalle.json", {"eventos": [e for e in acumulados if e["id"] <= (3 if numero == 1 else 5)]})
+            ejecutar.escribir_json(raiz / "A1-r1" / "resultado.json", {"id": "A1", "turnos": turnos_r1})
+            # r2: el primer turno no obtuvo respuesta por falta de perfiles; el segundo nunca se ejecutó.
+            ejecutar.escribir_json(raiz / "A1-r2" / "turnos" / "01" / "detalle.json", {"eventos": [evento(9, 1, "agy:z", 0.5, "error")]})
+            ejecutar.escribir_json(raiz / "A1-r2" / "resultado.json", {"id": "A1", "turnos": [
+                {"turno": 1, "estado": "error_entrega", "error": "sin perfiles compatibles instalados y disponibles", "duracion": 5}]})
+
+            m = metricas.analizar(raiz)
+            self.assertEqual(ejecutar.metricas_eventos({"eventos": acumulados}, 2)["costo_conocido"], 2.0)
+            self.assertEqual(ejecutar.metricas_eventos({"eventos": acumulados}, 2)["llamadas_sin_precio"], 1)
+        self.assertEqual(m["turnos"]["previstos"], 4)
+        self.assertEqual(m["turnos"]["por_causa"], {"superado": 0, "fallo_modelo": 1, "fallo_oraculo": 1, "fallo_infra": 1, "aborto": 1})
+        self.assertEqual(m["costo"]["usd_conocido_sin_doble_conteo"], 3.5, "la suma ingenua por turno daría 4.5 más el acumulado")
+        self.assertEqual((m["costo"]["llamadas_a_modelo"], m["costo"]["llamadas_sin_precio"]), (5, 2), "memoria no es un modelo")
+        self.assertTrue(m["costo"]["es_un_piso"])
+        self.assertEqual(m["tasa_turnos_superados_sobre_previstos"]["valor"], 0.25, "1 de 4 previstos, no 1 de 2 evaluados")
+        juez = m["juez_interno_vs_oraculo_actual"]
+        self.assertEqual((juez["vp"], juez["fp"], juez["sensibilidad"], juez["especificidad"]), (1, 1, 1.0, 0.0))
+        self.assertEqual(m["perfiles"]["activos"], 3)
+        self.assertEqual(m["perfiles"]["reintentos_internos_declarados"], 2)
+        self.assertEqual(set(m["huellas_actuales"]) >= {"casos.json", "oraculos/A1.py", "oraculos/comun.py"}, True)
+
+    def test_concordancia_e_intervalo_por_cluster(self):
+        from . import metricas
+
+        # Un juez que aprueba todo acierta la tasa base, pero no discrimina: kappa 0 y especificidad 0.
+        aprueba_todo = metricas.concordancia_juez([(True, True)] * 8 + [(True, False)] * 2)
+        self.assertEqual((aprueba_todo["precision_global"], aprueba_todo["especificidad"], aprueba_todo["kappa"]), (0.8, 0.0, 0.0))
+        perfecto = metricas.concordancia_juez([(True, True)] * 5 + [(False, False)] * 5)
+        self.assertEqual((perfecto["sensibilidad"], perfecto["especificidad"], perfecto["kappa"]), (1.0, 1.0, 1.0))
+        # Tres repeticiones idénticas por caso: el intervalo por clúster es más ancho que el que supone 12 observaciones.
+        por_caso = {"a": [1.0] * 3, "b": [1.0] * 3, "c": [0.0] * 3, "d": [0.0] * 3}
+        inferior, superior = metricas.intervalo_por_cluster(por_caso)
+        self.assertLessEqual(inferior, 0.01)
+        self.assertGreaterEqual(superior, 0.99)
 
 
 if __name__ == "__main__":

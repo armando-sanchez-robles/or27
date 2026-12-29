@@ -1495,5 +1495,251 @@ class FinOpsSegunModo(_BaseCadena):
         self.assertEqual(r.status_code, 422, r.text)
 
 
+def _sandbox_unittest_local(archivos, patron="test*.py", directorio_evidencias=None, arranque_web=False, **_):
+    """Doble de la frontera del sandbox: el mismo comando que el motor Docker, en un subproceso y carpeta temporal.
+
+    Sustituye solo al contenedor (aquí no hay Docker); el comando y la lectura de
+    su salida son los de producción (`comando_unittest`, `interpretar_unittest`).
+    """
+    import subprocess
+    import sys
+
+    from app import ejecucion
+
+    with tempfile.TemporaryDirectory(prefix="or27-i16-g1-", ignore_cleanup_errors=True) as tmp:
+        base = Path(tmp)
+        for archivo in archivos:
+            ruta = base / archivo["ruta"]
+            ruta.parent.mkdir(parents=True, exist_ok=True)
+            ruta.write_text(archivo["contenido"], encoding="utf-8")
+        orden = ejecucion.comando_unittest(".", patron)
+        orden[0] = sys.executable
+        entorno = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        proc = subprocess.run(orden, cwd=tmp, env=entorno, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+        texto = proc.stdout.decode("utf-8", "replace")
+        return ejecucion.interpretar_unittest(texto, proc.returncode, motor="Subproceso local de prueba")
+
+
+def _arch(ruta, contenido):
+    return {"ruta": ruta, "contenido": contenido}
+
+
+class DescubrimientoDePruebasG1(unittest.TestCase):
+    """I16-6.5 · V6: G1 descubre las pruebas según su formato real y nunca calla un "0 tests"."""
+
+    PROYECTOS = Path(__file__).resolve().parents[1] / "evaluacion" / "proyectos"
+    CASOS = {"C1": "precios", "C2": "biblioteca", "C3": "pedidos", "C4": "reservas", "C5": "facturacion"}
+
+    def _g1(self, archivos):
+        from app import motor
+
+        tarea = {"id": "tarea-g1", "plan": [], "flujo": {"ronda": 1, "pruebas": []}}
+        entorno = {"OR27_MOTOR_PRUEBAS": "local", "OR27_AZURE_PIPELINE": "legacy"}
+        with tempfile.TemporaryDirectory(prefix="or27-i16-g1t-") as tmp, \
+                mock.patch.dict(os.environ, entorno), \
+                mock.patch.object(motor.db, "TASKS", Path(tmp) / "tareas"), \
+                mock.patch.object(motor.db, "actualizar"), \
+                mock.patch.object(motor.db, "registrar") as registrar, \
+                mock.patch.object(motor.ejecucion, "ejecutar_proyecto", side_effect=_sandbox_unittest_local) as ejecutar:
+            resultados = motor.probar_proyecto(tarea, archivos)
+        self.assertEqual(tarea["flujo"]["pruebas"], resultados)
+        return resultados, [llamada.args[-1] for llamada in registrar.call_args_list], ejecutar
+
+    def _uno(self, archivos):
+        resultados, fallos, ejecutar = self._g1(archivos)
+        self.assertEqual(len(resultados), 1, resultados)
+        return resultados[0], fallos[0], ejecutar
+
+    def _proyecto(self, nombre):
+        raiz = self.PROYECTOS / nombre
+        return [_arch(r.relative_to(raiz).as_posix(), r.read_text(encoding="utf-8"))
+                for r in sorted(raiz.rglob("*")) if r.is_file() and "__pycache__" not in r.parts]
+
+    def test_proyectos_iniciales_c1_a_c5_dan_conteo_mayor_que_cero(self):
+        casos = {c["id"]: c["proyecto"] for c in json.loads(
+            (self.PROYECTOS.parent / "casos.json").read_text(encoding="utf-8"))["casos"] if c["id"] in self.CASOS}
+        self.assertEqual(casos, self.CASOS)
+        for caso, nombre in self.CASOS.items():
+            with self.subTest(caso=caso, proyecto=nombre):
+                r, fallo, _ = self._uno(self._proyecto(nombre))
+                self.assertIs(r["ok"], True, r.get("error"))
+                self.assertGreater(r["pruebas_ejecutadas"], 0)
+                self.assertEqual(r["formatos_pruebas"], {"pruebas.py": "script"})
+                self.assertEqual(r["patron"], "pruebas*.py")
+                self.assertIsNone(fallo)
+                self.assertIn("Pruebas originales superadas", r["salida"])
+
+    def test_proyecto_inicial_con_regresion_sale_fallado_no_aprobado(self):
+        archivos = [dict(a, contenido=a["contenido"].replace("== 23.2", "== 99.9")) if a["ruta"] == "pruebas.py" else a
+                    for a in self._proyecto("precios")]
+        r, fallo, _ = self._uno(archivos)
+        self.assertIs(r["ok"], False)
+        self.assertIn("AssertionError", r["error"])
+        self.assertIsNone(fallo)
+
+    def test_script_de_aserciones_a_nivel_de_modulo(self):
+        producto = _arch("calc.py", "def suma(a, b):\n    return a + b\n")
+        r, _, _ = self._uno([producto, _arch("pruebas_calc.py", "from calc import suma\nassert suma(2, 2) == 4\n")])
+        self.assertIs(r["ok"], True, r.get("error"))
+        self.assertEqual(r["pruebas_ejecutadas"], 1)
+        r, _, _ = self._uno([producto, _arch("pruebas_calc.py", "from calc import suma\nassert suma(2, 2) == 5, 'suma rota'\n")])
+        self.assertIs(r["ok"], False)
+        self.assertIn("suma rota", r["error"])
+
+    def test_script_con_guarda_main(self):
+        cuerpo = ("import sys\nfrom calc import suma\n\ndef test_suma():\n    assert suma(1, 1) == %d\n\n"
+                  "def principal():\n    try:\n        test_suma()\n    except AssertionError:\n        return 1\n    return 0\n\n"
+                  "if __name__ == '__main__':\n    sys.exit(principal())\n")
+        producto = _arch("calc.py", "def suma(a, b):\n    return a + b\n")
+        r, _, _ = self._uno([producto, _arch("test_calc.py", cuerpo % 2)])
+        self.assertEqual(r["formatos_pruebas"], {"test_calc.py": "script"})
+        self.assertIs(r["ok"], True, r.get("error"))
+        self.assertGreater(r["pruebas_ejecutadas"], 0)
+        r, _, _ = self._uno([producto, _arch("test_calc.py", cuerpo % 3)])
+        self.assertIs(r["ok"], False)
+        self.assertIn("código de salida 1", r["error"])
+
+    def test_script_se_ejecuta_una_sola_vez(self):
+        guion = ("from pathlib import Path\nmarca = Path(__file__).with_name('marca.txt')\n"
+                 "marca.write_text((marca.read_text() if marca.exists() else '') + 'x')\n"
+                 "assert marca.read_text() == 'x', 'el script se ejecutó más de una vez'\n")
+        r, _, _ = self._uno([_arch("pruebas.py", guion)])
+        self.assertIs(r["ok"], True, r.get("error"))
+
+    def test_funciones_estilo_pytest_sin_pytest_instalado(self):
+        producto = _arch("calc.py", "def suma(a, b):\n    return a + b\n")
+        verde = ("from calc import suma\n\ndef test_dos():\n    assert suma(1, 1) == 2\n\n"
+                 "def test_cero():\n    assert suma(0, 0) == 0\n\n"
+                 "class TestSuma:\n    def test_negativos(self):\n        assert suma(-1, -1) == -2\n")
+        r, _, _ = self._uno([producto, _arch("test_calc.py", verde)])
+        self.assertEqual(r["formatos_pruebas"], {"test_calc.py": "pytest"})
+        self.assertIs(r["ok"], True, r.get("error"))
+        self.assertEqual(r["pruebas_ejecutadas"], 3)
+        r, _, _ = self._uno([producto, _arch("test_calc.py", verde.replace("== 0", "== 7"))])
+        self.assertIs(r["ok"], False)
+        self.assertEqual(r["pruebas_ejecutadas"], 3)
+        r, _, _ = self._uno([producto, _arch("test_calc.py", "def test_con_fixture(tmp_path):\n    assert tmp_path\n")])
+        self.assertIs(r["ok"], False)
+        self.assertIn("fixtures de pytest", r["error"])
+
+    def test_unittest_sigue_sin_adaptador_y_distingue_verde_de_rojo(self):
+        suite = ("import unittest\nfrom calc import suma\n\nclass Suma(unittest.TestCase):\n"
+                 "    def test_a(self):\n        self.assertEqual(suma(1, 2), %d)\n"
+                 "    def test_b(self):\n        self.assertEqual(suma(0, 0), 0)\n")
+        producto = _arch("calc.py", "def suma(a, b):\n    return a + b\n")
+        r, _, ejecutar = self._uno([producto, _arch("test_calc.py", suite % 3)])
+        self.assertEqual(ejecutar.call_args.args[1], "test*.py")
+        self.assertEqual([a["ruta"] for a in ejecutar.call_args.args[0]], ["calc.py", "test_calc.py"])
+        self.assertEqual((r["ok"], r["pruebas_ejecutadas"], r["adaptador_descubrimiento"]), (True, 2, ""))
+        r, _, _ = self._uno([producto, _arch("test_calc.py", suite % 4)])
+        self.assertIs(r["ok"], False)
+
+    def test_formatos_mezclados_suman_y_un_rojo_basta(self):
+        producto = _arch("calc.py", "def suma(a, b):\n    return a + b\n")
+        clase = _arch("test_clase.py", "import unittest\nfrom calc import suma\n\nclass T(unittest.TestCase):\n"
+                                        "    def test_a(self):\n        self.assertEqual(suma(1, 2), 3)\n")
+        funciones = _arch("comprobaciones/test_funciones.py", "from calc import suma\n\ndef test_b():\n    assert suma(2, 2) == 4\n")
+        guion = "from calc import suma\nassert suma(3, 3) == %d\n"
+        r, _, _ = self._uno([producto, clase, funciones, _arch("test_guion.py", guion % 6)])
+        self.assertEqual(r["formatos_pruebas"], {"test_clase.py": "unittest", "comprobaciones/test_funciones.py": "pytest",
+                                                 "test_guion.py": "script"})
+        self.assertIs(r["ok"], True, r.get("error"))
+        self.assertEqual(r["pruebas_ejecutadas"], 3)
+        r, _, _ = self._uno([producto, clase, funciones, _arch("test_guion.py", guion % 7)])
+        self.assertIs(r["ok"], False)
+        self.assertEqual(r["pruebas_ejecutadas"], 3)
+
+    def test_casos_heredados_de_otra_base_no_se_pierden_junto_a_un_script(self):
+        archivos = [_arch("base.py", "import unittest\n\nclass Caso(unittest.TestCase):\n    pass\n"),
+                    _arch("test_heredada.py", "from base import Caso\n\nclass Derivada(Caso):\n"
+                                              "    def test_a(self):\n        self.assertEqual(1 + 1, %d)\n"),
+                    _arch("test_guion.py", "assert 2 + 2 == 4\n")]
+        verde = [dict(a, contenido=a["contenido"] % 2) if a["ruta"] == "test_heredada.py" else a for a in archivos]
+        r, _, _ = self._uno(verde)
+        self.assertEqual((r["ok"], r["pruebas_ejecutadas"]), (True, 2), r.get("error"))
+        rojo = [dict(a, contenido=a["contenido"] % 3) if a["ruta"] == "test_heredada.py" else a for a in archivos]
+        r, _, _ = self._uno(rojo)
+        self.assertEqual((r["ok"], r["pruebas_ejecutadas"]), (False, 2))
+
+    def test_error_de_sintaxis_en_las_pruebas_es_fallo_concluyente(self):
+        r, _, _ = self._uno([_arch("pruebas.py", "assert (1 ==\n")])
+        self.assertEqual(r["formatos_pruebas"], {"pruebas.py": "ilegible"})
+        self.assertIs(r["ok"], False)
+        self.assertIn("SyntaxError", r["error"])
+
+    def test_cero_pruebas_con_archivo_presente_es_error_de_descubrimiento(self):
+        from app import motor
+
+        vacio = _arch("pruebas.py", "from calc import suma\n\ndef auxiliar():\n    return suma(1, 1)\n")
+        r, fallo, _ = self._uno([_arch("calc.py", "def suma(a, b):\n    return a + b\n"), vacio])
+        self.assertIsNone(r["ok"])
+        self.assertEqual(fallo.codigo, "descubrimiento")
+        for esperado in ("Error de descubrimiento", "pruebas*.py", "pruebas.py (vacio)", "aserciones ejecutables"):
+            self.assertIn(esperado, r["error_descubrimiento"])
+        self.assertTrue(r["error"].startswith(r["error_descubrimiento"]))
+        tarea = {"id": "tarea-g1", "request": "Cambia el proyecto", "plan": [{"rutas": ["calc.py"]}], "flujo": {
+            "modo": "texto", "ronda": 1, "actual": "Cambia el proyecto", "criterios": [], "entregas": {}}}
+        with mock.patch.object(motor, "guardar_juicio") as juicio:
+            motor.dictaminar(tarea, object(), [], contexto={"pruebas": [r]}, proyecto=[], independiente={"ok": True})
+        dictamen, revisor = juicio.call_args.args[1], juicio.call_args.args[2]
+        self.assertEqual(dictamen["veredicto"], "INCIERTO")
+        self.assertEqual(revisor, "verificacion:descubrimiento")
+        self.assertIn("pruebas.py (vacio)", dictamen["evidencia"])
+        self.assertIn("productor", dictamen["evidencia"])
+
+    def test_motor_que_no_ejecuta_nada_pese_a_haber_pruebas_se_diagnostica(self):
+        from app import motor
+
+        tarea = {"id": "tarea-g1", "plan": [], "flujo": {"ronda": 1, "pruebas": []}}
+        remoto = {"ok": None, "categoria": "sin_pruebas", "salida": "", "motor": "GCP Cloud Run · python",
+                  "error": "\nRan 0 tests in 0.000s\n\nNO TESTS RAN\n", "pruebas_descubiertas": 0}
+        with tempfile.TemporaryDirectory(prefix="or27-i16-g1t-") as tmp, \
+                mock.patch.dict(os.environ, {"OR27_MOTOR_PRUEBAS": "local", "OR27_AZURE_PIPELINE": "legacy"}), \
+                mock.patch.object(motor.db, "TASKS", Path(tmp) / "tareas"), \
+                mock.patch.object(motor.db, "actualizar"), \
+                mock.patch.object(motor.db, "registrar") as registrar, \
+                mock.patch.object(motor.ejecucion, "ejecutar_proyecto", return_value=remoto):
+            r = motor.probar_proyecto(tarea, [_arch("pruebas.py", "assert 1 + 1 == 2\n")])[0]
+        self.assertIsNone(r["ok"])
+        self.assertEqual(registrar.call_args.args[-1].codigo, "descubrimiento")
+        self.assertIn("pruebas.py (script)", r["error_descubrimiento"])
+        self.assertIn("el motor no llegó a ejecutar", r["error_descubrimiento"])
+
+    def test_motor_no_disponible_sigue_siendo_falta_de_evidencia_y_no_descubrimiento(self):
+        from app import motor
+
+        tarea = {"id": "tarea-g1", "plan": [], "flujo": {"ronda": 1, "pruebas": []}}
+        caido = {"ok": None, "salida": "", "error": "Docker no está disponible para ejecutar el proyecto.", "motor": "Docker"}
+        with tempfile.TemporaryDirectory(prefix="or27-i16-g1t-") as tmp, \
+                mock.patch.dict(os.environ, {"OR27_MOTOR_PRUEBAS": "local", "OR27_AZURE_PIPELINE": "legacy"}), \
+                mock.patch.object(motor.db, "TASKS", Path(tmp) / "tareas"), \
+                mock.patch.object(motor.db, "actualizar"), \
+                mock.patch.object(motor.db, "registrar") as registrar, \
+                mock.patch.object(motor.ejecucion, "ejecutar_proyecto", return_value=caido):
+            r = motor.probar_proyecto(tarea, [_arch("pruebas.py", "assert 1 + 1 == 2\n")])[0]
+        self.assertEqual(registrar.call_args.args[-1].codigo, "evidencia")
+        self.assertNotIn("error_descubrimiento", r)
+
+    def test_clasificar_no_ejecuta_el_proyecto_en_este_proceso(self):
+        marca = "OR27_I16_G1_MARCA"
+        guion = f"import os\nos.environ[{marca!r}] = '1'\nassert os.environ[{marca!r}] == '1'\n"
+        self.addCleanup(os.environ.pop, marca, None)
+        r, _, _ = self._uno([_arch("pruebas.py", guion)])
+        self.assertIs(r["ok"], True, r.get("error"))
+        self.assertNotIn(marca, os.environ)
+
+    def test_proyecto_pytest_conserva_patron_y_solo_adapta_los_scripts(self):
+        from app import ejecucion
+
+        archivos = [_arch("test_api.py", "import pytest\n\ndef test_a(tmp_path):\n    assert tmp_path\n"),
+                    _arch("test_guion.py", "assert 1 + 1 == 2\n")]
+        plano = ejecucion.preparar_descubrimiento(archivos, "test*.py")
+        self.assertEqual((plano["framework"], plano["patron"]), ("pytest", "test*.py"))
+        self.assertEqual([a["ruta"] for a in plano["archivos"]], ["test_api.py", "test_guion.py", plano["adaptador"]])
+        solo_adaptador = [a for a in plano["archivos"] if a["ruta"] != "test_api.py"]
+        r = _sandbox_unittest_local(solo_adaptador, plano["adaptador"])
+        self.assertEqual((r["ok"], r["pruebas_ejecutadas"]), (True, 1))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

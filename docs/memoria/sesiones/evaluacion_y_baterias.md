@@ -266,6 +266,8 @@ Coste histórico de inferencia conocido de las ejecuciones seleccionadas: **47,9
 
 ## Resultado Empírico Batería Viva `15 × 4 × 3` sin Selección (`U-6.7` · `20261227-095007-efd1c6`) · 28 de diciembre de 2026
 
+> **Cifras corregidas el 29-dic-2026 (Iteración 16, Bloque 6, `ADR-055`).** Varias cifras de esta sección están superadas; se conservan como registro de lo que se publicó. Las vigentes están en la sección siguiente, "Recálculo de la corrida `20261227-095007-efd1c6`". En concreto: el costo es `$48.31` y no `$100.80`; participaron `18` perfiles en `8` familias y no `29` en `10`; "el doble que v4" no es una comparación válida (v4 era la última aparición por caso entre 38 corridas, con `k=1` y otros oráculos); la "precisión de aprobación `82.24 %`" no mide al juez, porque la tasa base de entregas correctas era `81 %`; la causa raíz 2 estaba mal descrita (`persistencia.py` no se perdió: el oráculo exigía la palabra `astimezone`); y faltaba una causa, la mayor: `Ran 0 tests` en `cambios`.
+
 - **Ejecución completa en GCP Cloud Run (`evaluacion/gcp_oraculos.py` + `evaluacion/ejecutar.py --concurrencia 4`):** **45 conversaciones independientes** (`15 casos × 4 turnos × k=3`, `0` reintentos manuales ni selección de intentos), `29` perfiles CLI activos en las **10 familias matemáticas**, pruebas y oráculos externos aislados en `or27-polyglot-runner` (`UID 65534`, `0 IAM`), duración **`8 h 12 m 16 s`**, costo equivalente API conocido **`\$100.8001 USD`** (`\$0.00` desembolso neto en suscripciones planas). Artefactos en [resumen.md](../../../evaluacion/resultados/20261227-095007-efd1c6/resumen.md) y [resumen.json](../../../evaluacion/resultados/20261227-095007-efd1c6/resumen.json).
 - **Métricas globales (`15` casos únicos, `45` conversaciones):**
   - **`pass@1 = 0.5333`** (`24/45` conversaciones completas de 4 turnos superaron el 100 % de los oráculos externos).
@@ -275,3 +277,42 @@ Coste histórico de inferencia conocido de las ejecuciones seleccionadas: **47,9
 - **Por categoría (`k=3`):** **Creación (`N1–N5`)** `pass@1 = 0.7333`, `pass@3 = 0.8000`, `pass^3 = 0.6000` · **Análisis (`A1–A5`)** `pass@1 = 0.6667`, `pass@3 = 0.8000`, `pass^3 = 0.4000` · **Cambios (`C1–C5`)** `pass@1 = 0.2000`, `pass@3 = 0.4000`, `pass^3 = 0.0000`.
 - **Matriz de confusión Juez Interno vs. Oráculo Externo (`148` turnos evaluados):** `TP = 88`, `TN = 9`, `FP = 19`, `FN = 32` (`20` `INCIERTO` + `12` `RECHAZADO`) → **precisión de aprobación `82.24 %` (`88/107`)** y concordancia `65.54 %` (`97/148`).
 - **3 causas raíz empíricas registradas en `MEMORIA_DISENO_OR27.md` (`#32`):** (1) bloqueo `(contrato) el corrector no admite rutas nuevas` en proyectos `cambios` sin archivo inicial de tests cuando `corregir()` intenta crear `test_*.py` (`7/11` turnos abortados); (2) pérdida de `persistencia.py` en `componentes` durante el delta incremental de `A4` Turno 2 (`3/3` repeticiones, pese a pasar `T1`, `T3` y `T4`); y (3) agotamiento del timeout cliente de `2,400 s` / desalineación de firmas en `N5` bajo 4 carriles concurrentes de Cloud Run.
+
+## Recálculo de la corrida `20261227-095007-efd1c6` y medición de los oráculos (`I16-6.1` a `I16-6.3`) · 29 de diciembre de 2026
+
+Sin repetir inferencia. Se reproduce con `python -X utf8 -B -m evaluacion.metricas evaluacion/resultados/20261227-095007-efd1c6 --ejecutar-entregas C1,N1` (escribe `metricas.json` y `metricas.md` junto a la corrida; `evaluacion/resultados/` no se versiona) y `python -X utf8 -B -m evaluacion.medir_oraculos`.
+
+### Oráculos `A1–A5`: tasa de error medida
+
+Corpus etiquetado en `evaluacion/corpus_oraculos.py`: 24 informes por caso (válidos con cinco redacciones, inglés, claves alternativas, fusionados; inválidos por relleno, diagnóstico contrario, copia del enunciado, defecto ausente, archivo equivocado…) más las nueve entradas de la revalidación. 239 evaluaciones.
+
+| Versión de los oráculos | Falsos aprobados (de 130 inválidos) | Falsos rechazos (de 109 válidos) | Entradas de la revalidación mal clasificadas |
+|---|---:|---:|---:|
+| Día de la corrida (`ac50bb4`) | 47 · IC 95 % `[0.28, 0.45]` | 55 · IC `[0.41, 0.60]` | 8 de 9 |
+| `v7.1.0` (`af05427`, "anti-placebo") | 29 · IC `[0.16, 0.30]` | 78 · IC `[0.63, 0.79]` | 9 de 9 |
+| **Actuales (rúbrica de defectos sembrados)** | **10 · IC `[0.04, 0.14]`** | **0 · IC `[0.00, 0.03]`** | **0 de 9** |
+
+- Los 10 falsos aprobados actuales son una sola clase, declarada de antemano: las palabras correctas sin formar una frase. Una rúbrica por vocabulario no puede distinguirla; hace falta un juez con modelo o una rúbrica estructurada.
+- **Límite de la medición:** el corpus lo escribió quien escribió la rúbrica, y la rúbrica se ajustó mirando los 59 informes reales de esta corrida. Las tasas son un piso optimista, no una estimación independiente. Backlog 52.
+- Cambios de criterio respecto a `v7.1.0`: ya no se exige un hallazgo por defecto ni una clave llamada `conclusion`, porque el enunciado no lo pide (eran requisitos ocultos, como el `Decimal` de `C1`).
+
+### La corrida, con ambos juegos de oráculos
+
+| Medida | Oráculos del día | Oráculos actuales |
+|---|---:|---:|
+| Turnos superados sobre 180 previstos | 120 | 136 |
+| Conversaciones completas (4 turnos) | 24/45 = 0.53 · IC por clúster `[0.31, 0.73]` | 31/45 = 0.69 · IC `[0.49, 0.87]` |
+| Por categoría, conversaciones completas | — | análisis 13/15 · cambios 6/15 · creación 12/15 |
+| Juez interno · sensibilidad | 0.73 | 0.72 |
+| Juez interno · especificidad | 0.32 (9/28) | 0.25 (3/12) |
+| Juez interno · kappa de Cohen | 0.05 | −0.01 |
+
+- **Turnos por causa (180):** superados 120 · `fallo_oraculo` 16 (`C1` 6, `N1` 4, `A3` 3, `A4` 3) · `fallo_modelo` 19 · `fallo_infra` 4 · `aborto` 21 (turnos que no llegaron a ejecutarse).
+- **El juez interno no se puede dar por bueno.** Rechazó 38 entregas correctas (25 en `cambios`, 13 en análisis) y aprobó 9 de las 12 incorrectas. Con solo 12 entregas incorrectas la especificidad tiene un intervalo muy ancho; hace falta una corrida con más negativos.
+- **Costo:** `$48.31` conocido sin doble conteo; es un piso, porque 618 de 1316 llamadas a modelo (47 %) no tienen precio (Codex, agy, Vibe, Qwen, Kimi).
+- **Perfiles:** 18 en 8 familias. Claude, Grok y Codex hacen el 84 % de las llamadas. Llamadas con error: agy 34 %, opencode 31 %, qwen 25 %, vibe 10 %; Claude, Grok y Codex por debajo del 4 %.
+- **Latencia por turno:** mediana 413 s, p95 1703 s.
+- **Las repeticiones no son independientes** (el selector pondera por historial global), por eso los intervalos remuestrean casos enteros.
+- `C1` y `N1` se recalcularon ejecutando en local las entregas guardadas; el resto de casos no analíticos conserva el veredicto guardado porque sus oráculos no cambiaron.
+- **Esta corrida es de `v7.0.0`.** Ni los arreglos de `v7.1.0` ni los de la Iteración 16 tienen todavía una corrida viva que los valide.
+

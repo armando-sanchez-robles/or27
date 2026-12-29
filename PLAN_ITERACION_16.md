@@ -1,7 +1,7 @@
 # PLAN ITERACIÓN 16 · Cierre por Rutas Completas, Auditoría Realmente Sellada, Verdad de Referencia de la Evaluación y Una Sola Base (`OR27 v7.2.0` · ADR de cierre: el siguiente libre)
 
 **Fecha:** 28 de diciembre de 2026
-**Estado (28-dic, noche):** en ejecución. **Bloques 1 a 5 completos** (`ADR-050` a `ADR-054`), con commit. Runner reconstruido y verificado en vivo. Vectores de memoria regenerados a 768 dimensiones. Siguiente: Bloque 6.
+**Estado (29-dic):** en ejecución. **Bloques 1 a 6 completos** (`ADR-050` a `ADR-055`), con commit. Runner reconstruido y verificado en vivo. Vectores de memoria regenerados a 768 dimensiones. Siguiente: Bloque 7 (cada peldaño con autorización).
 **Origen:** Cobertura de [MEJORAS_REVISION_PROFUNDA_2026-12-28.md](MEJORAS_REVISION_PROFUNDA_2026-12-28.md) (bloques `S`, `N`, `F`, `P`, `V`, `O`, `D`). Costo incremental `$0.00` salvo el Bloque 7, que consume cuota de inferencia y requiere confirmación expresa.
 
 ---
@@ -234,7 +234,7 @@ Ver la tabla "Bloque 7 reescrito" en la Sección 4. Condición de entrada: Bloqu
 - Rebajar en README, `pyproject.toml`, `mcp_servidor.py` e `index.html` los términos a lo demostrado tras esta iteración: "evidencia de manipulación con HMAC y ancla" en lugar de "infalsificable"; "aislamiento por tenant en el núcleo" en lugar de "multi-tenant transversal" mientras `#empresas` siga fuera; "Zero-Trust" solo donde haya frontera probada.
 - Memoria viva: ya partida el 28-dic (decisión 6). Aquí solo se añade el lint que la mantiene coherente.
 - `herramientas/lint_coherencia.py` en CI: hashes existentes en `main`, enlaces, versión única, número de suites.
-- ADR de cierre (siguiente libre; `ADR-052`, `ADR-053` y `ADR-054` se usaron para los Bloques 3, 4 y 5), versión `7.2.0`, compuertas completas, push y CI remoto.
+- ADR de cierre (siguiente libre; `ADR-052` a `ADR-055` se usaron para los Bloques 3 a 6), versión `7.2.0`, compuertas completas, push y CI remoto.
 
 ---
 
