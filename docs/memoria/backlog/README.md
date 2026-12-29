@@ -52,3 +52,6 @@
 | 46 | Cotas duras de peor caso en OpenAI (`max_output_tokens`) y Deepgram STT | [proveedores_y_suscripciones.md](proveedores_y_suscripciones.md) |
 | 47 | Timeouts de conectores en el catálogo y limpieza de claves sin lector | [proveedores_y_suscripciones.md](proveedores_y_suscripciones.md) |
 | 48 | Reservas de bolsa probadas contra Cloud SQL real | [proveedores_y_suscripciones.md](proveedores_y_suscripciones.md) |
+| 49 | Sincronización SQLite con GCS: generación, push periódico y cifrado de cliente (solo si SQLite vuelve a ser base de operación) | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |
+| 50 | Quitar el límite `fastapi<0.130` adaptando las dos pruebas que inspeccionan rutas | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |
+| 51 | Rebase de los PR de Dependabot, locks al día y rango de `pypdf` | [nucleo_calidad_y_remediaciones.md](nucleo_calidad_y_remediaciones.md) |

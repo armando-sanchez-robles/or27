@@ -20,13 +20,17 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import socket
 import sqlite3
 import sys
 import tempfile
+import time
 from typing import Any
+
+_LOG = logging.getLogger("or27.almacen")
 
 BASES_SQLITE_CANONICAS: tuple[str, ...] = ("orquestador.sqlite", "memoria.sqlite")
 PREFIJO_GCS_DEFECTO = "sqlite-sync"
@@ -172,6 +176,26 @@ def migrar_bases_fuera_de_onedrive(origen_datos_dir: Path, destino_datos_dir: Pa
     }
 
 
+class DirectorioDatosNoDisponible(RuntimeError):
+    """No hay dónde poner la base SQLite sin caer dentro de OneDrive."""
+
+
+# Resultado del último pull y del último push de esta ejecución, para `/api/salud`.
+ULTIMO_SYNC: dict[str, dict] = {}
+
+
+def ejecutar_registrando(operacion: str, funcion, *args) -> bool:
+    """Ejecuta un pull o un push y deja constancia del resultado en vez de tragarse el error (I16-5.2)."""
+    try:
+        funcion(*args)
+    except Exception as exc:
+        ULTIMO_SYNC[operacion] = {"ok": False, "ts": time.time(), "error": f"{type(exc).__name__}: {exc}"[:300]}
+        _LOG.error("Sincronización SQLite con GCS (%s) falló: %s: %s", operacion, type(exc).__name__, exc)
+        return False
+    ULTIMO_SYNC[operacion] = {"ok": True, "ts": time.time(), "error": ""}
+    return True
+
+
 def resolver_directorio_datos_sqlite(
     base_workdir: Path,
     *,
@@ -196,10 +220,18 @@ def resolver_directorio_datos_sqlite(
             if permitir_migracion_auto:
                 try:
                     migrar_bases_fuera_de_onedrive(base / "datos", candidato)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    # La migración es una ayuda; si falla se sigue con el destino, pero queda dicho.
+                    _LOG.warning("No se pudo migrar SQLite de %s a %s: %s: %s", base / "datos", candidato, type(exc).__name__, exc)
             return candidato
 
+    if es_ruta_onedrive(base) and os.name == "nt":
+        # I16-5.1: antes se caía en silencio a `<repo>\datos`, dentro de OneDrive, y nacía una segunda base vacía.
+        raise DirectorioDatosNoDisponible(
+            "El workspace está dentro de OneDrive y no hay un directorio de datos utilizable fuera de él "
+            "(%LOCALAPPDATA%\\OR27\\datos no existe o no se puede escribir). Define OR27_DATA_DIR con una ruta "
+            "local fuera de OneDrive."
+        )
     return base / "datos"
 
 
@@ -459,6 +491,8 @@ def estado_sqlite_gcs_sync(raiz_workspace: Path, ruta_db_activa: Path) -> dict[s
         "gcs_bucket": bucket_cfg,
         "gcs_prefix": pref,
         "gs_uri_base": f"gs://{bucket_cfg}/{pref}/" if bucket_cfg else "",
+        "ultimo_pull": dict(ULTIMO_SYNC.get("pull") or {}),
+        "ultimo_push": dict(ULTIMO_SYNC.get("push") or {}),
     }
 
 

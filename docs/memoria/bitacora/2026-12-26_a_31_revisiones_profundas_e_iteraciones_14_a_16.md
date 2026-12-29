@@ -148,3 +148,13 @@
 - **Pruebas:** Suite #57 con 71 pruebas (9 nuevas), nueva Suite #59 `verificar_iteracion_16_finops` (13 pruebas), `test_01b` en `verificar_finops`. Adaptada `verificar_iteracion_15_adversaria.test_09`, que esperaba 429 en modo por defecto con uso de Ultra.
 - **Límites y pendientes:** backlog 44 a 48 (Axion, costos que no se asientan, cotas que no son duras, timeouts fuera del catálogo, PostgreSQL real).
 
+### 2026-12-28 (Noche) · Iteración 16 · Bloque 5 cerrado: base vigente exigida, respaldo de la auditoría y dependencias con hash (`ADR-054`)
+
+- **Petición del usuario:** push del Bloque 4 (hecho: `main` en `a7bfa1a`) y continuar con el Bloque 5.
+- **`I16-5.1`:** `config_operativa.exigir_base_vigente` al inicio del `lifespan`: sin `OR27_DB_BACKEND` y con otra base declarada, el servidor no arranca. Sin directorio de datos fuera de OneDrive hay error, no base vacía. `/api/salud` expone `almacen`. Aclarada la observación anterior: `es_postgres()` daba `False` en un `python -c` suelto porque la configuración solo la aplican los puntos de entrada; el MCP sí la aplica.
+- **`I16-5.2`** (reducido por decisión del usuario): los errores de pull y push de SQLite hacia GCS se registran y se ven en salud. Generación y push periódico, al backlog 49.
+- **`I16-5.3`:** `app/respaldo_auditoria.py` exporta e importa llave, anclas, marca y spool cifrados con contraseña. No se generó ningún respaldo real: lo hace el usuario, que elige la contraseña.
+- **`I16-5.4`** (agente en paralelo, revisado): `sql-stop` en `finally` y código de salida fiel; relectura de `activationPolicy`; `requirements.lock` y `requirements-postgres.lock` generados con `uv` y con hashes, instalados en el CI con `--require-hashes`; rangos unificados; acciones fijadas por SHA. `fastapi<0.130` investigado y no cambiado (backlog 50).
+- **Pruebas:** Suite #58 con 25 pruebas (8 nuevas); `verificar_iteracion_8.test_01b`.
+- **Sin verificar:** los scripts PowerShell contra GCP real y el CI con los locks nuevos.
+

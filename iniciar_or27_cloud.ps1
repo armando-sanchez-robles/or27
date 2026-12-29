@@ -6,6 +6,7 @@
 )
 
 $ErrorActionPreference = "Stop"
+# Con "Stop", Write-Error es terminante: aborta el script (código de salida 1) y nada posterior se ejecuta.
 Set-Location -LiteralPath $PSScriptRoot
 
 $env:PYTHONUTF8 = "1"
@@ -14,7 +15,6 @@ if (-not $Backend) {
     $Backend = (python -X utf8 -B -m app.config_operativa valor --clave db_backend)
     if ($LASTEXITCODE -ne 0) {
         Write-Error "No se pudo leer la configuración operativa de OR27 (código $LASTEXITCODE)."
-        exit 1
     }
     if (-not $Backend) { $Backend = "postgres" }
 }
@@ -26,7 +26,6 @@ if ($Backend -eq "postgres") {
     python -X utf8 -B -m app.gcp_provision sql-ready
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Fallo al verificar o preparar Cloud SQL (código $LASTEXITCODE). Se aborta el arranque de Uvicorn."
-        exit $LASTEXITCODE
     }
 } else {
     if ($SqliteGcsSync -or $env:OR27_SQLITE_GCS_SYNC -eq "1") {
@@ -35,13 +34,11 @@ if ($Backend -eq "postgres") {
         python -X utf8 -B -m app.almacen.sqlite_gcs_sync pull
         if ($LASTEXITCODE -ne 0) {
             Write-Error "Fallo al sincronizar SQLite desde Google Cloud Storage (código $LASTEXITCODE). Se aborta el arranque."
-            exit $LASTEXITCODE
         }
     }
     python -X utf8 -B -m app.almacen.sqlite_gcs_sync status
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Fallo verificando estado de almacenamiento SQLite local (código $LASTEXITCODE)."
-        exit $LASTEXITCODE
     }
 }
 

@@ -57,3 +57,4 @@
 | [ADR-051](ADR-051_sesion_administrativa_positiva_y_fronteras_fail_closed.md) | Sesión administrativa solo para la página local, `#empresas` solo admin y fronteras que fallan cerrado |
 | [ADR-052](ADR-052_admision_unica_fencing_preventivo_y_veto_por_mutacion.md) | Admisión única de trabajo, fencing que previene y veto determinista por mutación |
 | [ADR-053](ADR-053_finops_tope_segun_modo_reserva_de_bolsas_y_sin_rama_de_prueba.md) | Tope diario según el modo, reserva atómica de las bolsas de dinero y producción sin rama de prueba |
+| [ADR-054](ADR-054_base_vigente_exigida_respaldo_de_auditoria_y_dependencias_con_hash.md) | Base vigente exigida al arrancar, respaldo portable de la auditoría y dependencias con hash |

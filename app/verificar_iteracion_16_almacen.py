@@ -1,4 +1,4 @@
-"""Suite #58 · Iteración 16 · Almacén: migraciones, componentes del informe y spool de eventos (I16-3.4 · I16-3.5).
+"""Suite #58 · Iteración 16 · Almacén: migraciones, componentes, spool, una sola base y respaldo de la auditoría (I16-3.4 · I16-3.5 · I16-5.1 a 5.3).
 
 Cada prueba ejerce comportamiento real: procesos reales contra un archivo SQLite con esquema antiguo, la fusión de
 informes y el spool en disco con un PostgreSQL simulado en memoria. Ninguna inspecciona texto de código fuente.
@@ -450,6 +450,205 @@ class SpoolDeEventos(unittest.TestCase):
         self.assertEqual(self._en_disco(), [1, 2])
         self.assertEqual(postgres.drenar_spool(), 2)
         self.assertEqual(self._numeros(), [1, 2])
+
+
+class UnaSolaBase(unittest.TestCase):
+    """I16-5.1 e I16-5.2 · Ningún servicio arranca en SQLite por descuido y los fallos de respaldo quedan a la vista."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="or27-i16-base-", ignore_cleanup_errors=True)
+        self.addCleanup(self._tmp.cleanup)
+        self.raiz = Path(self._tmp.name)
+        self.config = self.raiz / "operacion.json"
+
+    def _entorno(self, **extra):
+        limpio = {k: v for k, v in os.environ.items() if k not in ("OR27_DB_BACKEND", "OR27_CONFIG_OPERATIVA")}
+        limpio["OR27_CONFIG_OPERATIVA"] = str(self.config)
+        limpio.update(extra)
+        return mock.patch.dict(os.environ, limpio, clear=True)
+
+    def test_sin_variable_y_con_otra_base_declarada_el_arranque_se_detiene(self):
+        from app import config_operativa
+
+        with self._entorno():
+            self.assertEqual(config_operativa.exigir_base_vigente()["backend"], "sqlite", "sin declaración, SQLite es legítimo")
+            self.config.write_text(json.dumps({"db_backend": "postgres"}), encoding="utf-8")
+            with self.assertRaises(config_operativa.BaseVigenteNoAplicada) as ctx:
+                config_operativa.exigir_base_vigente()
+            self.assertIn("iniciar_or27_cloud.ps1", str(ctx.exception))
+            estado = config_operativa.estado_almacen()
+            self.assertEqual((estado["backend"], estado["origen"], estado["coherente"]), ("sqlite", "defecto", False))
+        with self._entorno(OR27_DB_BACKEND="sqlite"):
+            estado = config_operativa.exigir_base_vigente()
+            self.assertEqual((estado["backend"], estado["origen"]), ("sqlite", "entorno"), "una elección explícita se respeta")
+        self.config.write_text("{no es json", encoding="utf-8")
+        with self._entorno(), self.assertRaises(ValueError):
+            config_operativa.exigir_base_vigente()
+
+    def test_el_servidor_no_arranca_en_sqlite_si_la_instalacion_declara_cloud_sql(self):
+        from fastapi.testclient import TestClient
+
+        from app import config_operativa, estado as db, server
+
+        self.config.write_text(json.dumps({"db_backend": "postgres"}), encoding="utf-8")
+        base_antes = (self.raiz / "orquestador.sqlite")
+        with mock.patch.object(db, "DB", base_antes), mock.patch.object(db, "TASKS", self.raiz / "tareas"), self._entorno():
+            with self.assertRaises(config_operativa.BaseVigenteNoAplicada):
+                with TestClient(server.app, base_url="http://127.0.0.1:8765"):
+                    pass
+        self.assertFalse(base_antes.exists(), "el arranque fallido no debe crear una base vacía")
+
+    def test_salud_dice_que_base_usa_el_proceso(self):
+        from fastapi.testclient import TestClient
+
+        from app import estado as db, server
+
+        with mock.patch.object(db, "DB", self.raiz / "orquestador.sqlite"), mock.patch.object(db, "TASKS", self.raiz / "tareas"), \
+                self._entorno(OR27_DB_BACKEND="sqlite"):
+            with TestClient(server.app, base_url="http://127.0.0.1:8765") as cliente:
+                almacen = cliente.get("/api/salud", headers={"Sec-Fetch-Site": "same-origin"}).json()["almacen"]
+        self.assertEqual((almacen["backend"], almacen["origen"]), ("sqlite", "entorno"))
+        self.assertEqual(Path(almacen["directorio_sqlite"]), self.raiz)
+
+    def test_sin_directorio_fuera_de_onedrive_hay_error_y_no_base_vacia(self):
+        from app.almacen import sqlite_gcs_sync
+
+        base = self.raiz / "OneDrive" / "ws"
+        base.mkdir(parents=True)
+        limpio = {k: v for k, v in os.environ.items() if k not in ("OR27_DATA_DIR", "OR27_WORKDIR", "LOCALAPPDATA")}
+        with mock.patch.dict(os.environ, limpio, clear=True):
+            if os.name == "nt":
+                with self.assertRaises(sqlite_gcs_sync.DirectorioDatosNoDisponible) as ctx:
+                    sqlite_gcs_sync.resolver_directorio_datos_sqlite(base)
+                self.assertIn("OR27_DATA_DIR", str(ctx.exception))
+                self.assertFalse((base / "datos").exists())
+                local = self.raiz / "local"
+                with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local)}):
+                    with mock.patch.object(sqlite_gcs_sync, "migrar_bases_fuera_de_onedrive", side_effect=OSError("disco lleno")), \
+                            self.assertLogs("or27.almacen", level="WARNING") as registro:
+                        destino = sqlite_gcs_sync.resolver_directorio_datos_sqlite(base)
+                    self.assertEqual(destino, (local / "OR27" / "datos").resolve())
+                    self.assertIn("disco lleno", "\n".join(registro.output), "un fallo de migración ya no se traga")
+            else:
+                self.assertEqual(sqlite_gcs_sync.resolver_directorio_datos_sqlite(base), base.resolve() / "datos")
+
+    def test_un_respaldo_que_falla_queda_registrado(self):
+        from app.almacen import sqlite_gcs_sync
+
+        def subida_rota(_dir):
+            raise ConnectionError("sin red hacia el bucket")
+
+        sqlite_gcs_sync.ULTIMO_SYNC.clear()
+        self.addCleanup(sqlite_gcs_sync.ULTIMO_SYNC.clear)
+        with self.assertLogs("or27.almacen", level="ERROR"):
+            self.assertFalse(sqlite_gcs_sync.ejecutar_registrando("push", subida_rota, self.raiz))
+        self.assertTrue(sqlite_gcs_sync.ejecutar_registrando("pull", lambda _d: None, self.raiz))
+        estado = sqlite_gcs_sync.estado_sqlite_gcs_sync(self.raiz, self.raiz / "orquestador.sqlite")
+        self.assertFalse(estado["ultimo_push"]["ok"])
+        self.assertIn("sin red", estado["ultimo_push"]["error"])
+        self.assertTrue(estado["ultimo_pull"]["ok"])
+
+
+class RespaldoDeLaAuditoria(unittest.TestCase):
+    """I16-5.3 · La llave y las anclas se pueden llevar a otro equipo, cifradas con contraseña."""
+
+    CONTRASENA = "frase de paso de prueba 2026"
+
+    def setUp(self):
+        from app import cumplimiento, estado as db
+
+        self.cumplimiento = cumplimiento
+        self._tmp = tempfile.TemporaryDirectory(prefix="or27-i16-resp-", ignore_cleanup_errors=True)
+        self.addCleanup(self._tmp.cleanup)
+        self.raiz = Path(self._tmp.name)
+        for parche in (
+            mock.patch.object(db, "DB", self.raiz / "base" / "orquestador.sqlite"),
+            # La base de la prueba vive en un temporal; aquí interesa la custodia real en archivo, no la efímera.
+            mock.patch.object(cumplimiento, "_es_almacen_temporal_prueba", return_value=False),
+        ):
+            parche.start()
+            self.addCleanup(parche.stop)
+        self._equipo("equipo-a")
+        self.addCleanup(cumplimiento._AUDIT_KEY_CACHE.clear)
+
+    def _equipo(self, nombre):
+        """Cambia de "equipo": otro perfil local, sin llave ni anclas."""
+        if getattr(self, "_parche_equipo", None):
+            self._parche_equipo.stop()
+        perfil = self.raiz / nombre
+        perfil.mkdir(exist_ok=True)
+        entorno = {k: v for k, v in os.environ.items() if k not in ("OR27_AUDIT_HMAC_KEY", "OR27_DB_BACKEND", "OR27_DATA_DIR")}
+        entorno.update({"LOCALAPPDATA": str(perfil), "XDG_DATA_HOME": str(perfil), "OR27_AUDIT_KEY_MODE": "archivo",
+                        "OR27_DB_BACKEND": "sqlite", "OR27_DATA_DIR": str(perfil / "datos")})
+        self._parche_equipo = mock.patch.dict(os.environ, entorno, clear=True)
+        self._parche_equipo.start()
+        self.addCleanup(self._parche_equipo.stop)
+        self.cumplimiento._AUDIT_KEY_CACHE.clear()
+
+    def _sembrar_equipo_a(self):
+        llave = self.cumplimiento._obtener_clave_hmac_auditoria()
+        anclas = self.cumplimiento._ruta_anclas_auditoria()
+        anclas.parent.mkdir(parents=True, exist_ok=True)
+        anclas.write_text(json.dumps({"v": 2, "n": 7, "anclas": {"t1": {"n": 7}}}), encoding="utf-8")
+        self.cumplimiento._ruta_marca_anclas().write_text("7", encoding="utf-8")
+        return llave, anclas.read_text(encoding="utf-8")
+
+    def test_ida_y_vuelta_a_un_equipo_nuevo(self):
+        from app import respaldo_auditoria as ra
+
+        llave, anclas = self._sembrar_equipo_a()
+        archivo = self.raiz / "respaldo.bak"
+        resumen = ra.exportar(archivo, self.CONTRASENA)
+        self.assertTrue(resumen["incluye_anclas"] and resumen["incluye_marca"])
+        crudo = archivo.read_text(encoding="utf-8")
+        self.assertNotIn(llave.hex(), crudo, "la llave no puede ir en claro")
+        self.assertNotIn(self.CONTRASENA, crudo)
+        self.assertTrue(ra.comprobar(archivo, self.CONTRASENA)["misma_llave_que_este_equipo"])
+
+        self._equipo("equipo-b")
+        self.assertFalse(self.cumplimiento.ruta_llave_auditoria_persistida().is_file(), "el equipo nuevo empieza sin llave")
+        resultado = ra.importar(archivo, self.CONTRASENA)
+        self.assertEqual((resultado["llave"], resultado["anclas"], resultado["marca"]), ("instalada", "instaladas", "instalada"))
+        self.assertEqual(self.cumplimiento._obtener_clave_hmac_auditoria(), llave)
+        self.assertEqual(self.cumplimiento._ruta_anclas_auditoria().read_text(encoding="utf-8"), anclas)
+        self.assertEqual(ra.importar(archivo, self.CONTRASENA)["llave"], "sin_cambios", "importar dos veces no cambia nada")
+
+    def test_contrasena_equivocada_respaldo_alterado_y_contrasena_corta(self):
+        from app import respaldo_auditoria as ra
+
+        self._sembrar_equipo_a()
+        archivo = self.raiz / "respaldo.bak"
+        with self.assertRaises(ra.ErrorRespaldo):
+            ra.exportar(archivo, "corta")
+        ra.exportar(archivo, self.CONTRASENA)
+        with self.assertRaises(ra.ErrorRespaldo):
+            ra.comprobar(archivo, self.CONTRASENA + "x")
+        sobre = json.loads(archivo.read_text(encoding="utf-8"))
+        medio = len(sobre["cifrado"]) // 2
+        sobre["cifrado"] = sobre["cifrado"][:medio] + ("A" if sobre["cifrado"][medio] != "A" else "B") + sobre["cifrado"][medio + 1:]
+        archivo.write_text(json.dumps(sobre), encoding="utf-8")
+        with self.assertRaises(ra.ErrorRespaldo):
+            ra.comprobar(archivo, self.CONTRASENA)
+
+    def test_no_pisa_otra_llave_salvo_que_se_fuerce_y_entonces_guarda_copia(self):
+        from app import respaldo_auditoria as ra
+
+        llave_a, _ = self._sembrar_equipo_a()
+        archivo = self.raiz / "respaldo.bak"
+        ra.exportar(archivo, self.CONTRASENA)
+
+        self._equipo("equipo-c")
+        llave_c = self.cumplimiento._obtener_clave_hmac_auditoria()
+        self.assertNotEqual(llave_a, llave_c)
+        self.assertFalse(ra.comprobar(archivo, self.CONTRASENA)["misma_llave_que_este_equipo"])
+        with self.assertRaises(ra.ErrorRespaldo):
+            ra.importar(archivo, self.CONTRASENA)
+        self.assertEqual(self.cumplimiento._obtener_clave_hmac_auditoria(), llave_c, "un intento rechazado no cambia nada")
+
+        self.assertEqual(ra.importar(archivo, self.CONTRASENA, forzar=True)["llave"], "reemplazada")
+        self.assertEqual(self.cumplimiento._obtener_clave_hmac_auditoria(), llave_a)
+        ruta = self.cumplimiento.ruta_llave_auditoria_persistida()
+        self.assertEqual(len(list(ruta.parent.glob(ruta.name + ".previo-*"))), 1)
 
 
 if __name__ == "__main__":

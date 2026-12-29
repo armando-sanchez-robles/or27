@@ -44,7 +44,7 @@ class Pruebas(unittest.TestCase):
         base = Path(tmp.name)
         self.enterContext(patch.object(db, "DB", base / "test.sqlite"))
         self.enterContext(patch.object(db, "TASKS", base / "tareas"))
-        self.enterContext(patch.dict(os.environ, {k: "" for k in os.environ if k.startswith("OR27_")}))
+        self.enterContext(patch.dict(os.environ, {k: "" for k in os.environ if k.startswith("OR27_") and k != "OR27_CONFIG_OPERATIVA"}))
         for r in cli.RUTAS.values():
             self.enterContext(patch.dict(cli.RUTAS, {r.clave: cli.Ruta(**{**vars(r), "binario": ("simulado",)})}))
         self.client = self.enterContext(TestClient(app))

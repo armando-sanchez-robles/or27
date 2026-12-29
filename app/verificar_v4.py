@@ -34,7 +34,7 @@ class ChatV4(unittest.TestCase):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(db, "DB", base / "test.sqlite"))
         self.enterContext(patch.object(db, "TASKS", base / "tareas"))
-        self.enterContext(patch.dict(os.environ, {k: "" for k in os.environ if k.startswith("OR27_")}))
+        self.enterContext(patch.dict(os.environ, {k: "" for k in os.environ if k.startswith("OR27_") and k != "OR27_CONFIG_OPERATIVA"}))
         rutas = [perfil("autor", plan=1, texto=1, codigo=1, complejo=1), perfil("juez", revision=1)]
         self.enterContext(patch.dict(proveedores.RUTAS, {r.clave: r for r in rutas}, clear=True))
         self.enterContext(patch.object(server, "encolar", side_effect=lambda tid: (motor.ejecutar(tid), {"id": tid})[1]))

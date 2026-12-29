@@ -371,8 +371,20 @@ def controlar_sql(encender: bool) -> dict:
         f"--activation-policy={politica}",
         f"--project={cfg.project_id}",
     )
+    # Se informa lo observado, no lo pedido: que `patch` termine con código 0 no prueba que la política cambió.
     inst = _gcloud("sql", "instances", "describe", cfg.sql_instance, f"--project={cfg.project_id}")
-    return {"instance": cfg.sql_instance, "state": inst.get("state"), "activationPolicy": politica, "omitido_patch": False}
+    pol_observada = inst.get("settings", {}).get("activationPolicy")
+    if pol_observada != politica:
+        raise ErrorAprovisionamientoGCP(
+            f"Cloud SQL {cfg.sql_instance}: se pidió activationPolicy={politica} pero la relectura muestra "
+            f"activationPolicy={pol_observada!r} (state={inst.get('state')!r}); el cambio NO quedó aplicado."
+        )
+    return {
+        "instance": cfg.sql_instance,
+        "state": inst.get("state"),
+        "activationPolicy": pol_observada,
+        "omitido_patch": False,
+    }
 
 
 def preparar_sql_arranque(*, auto_migrar: bool = True) -> dict:

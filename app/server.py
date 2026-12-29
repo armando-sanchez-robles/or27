@@ -37,6 +37,7 @@ from . import (
     cohere_integracion,
     cola,
     compuertas,
+    config_operativa,
     cumplimiento,
     deepgram_integracion,
     e2b_integracion,
@@ -434,6 +435,7 @@ async def _iniciar_listener_preview_secundario() -> tuple[uvicorn.Server | None,
 
 @asynccontextmanager
 async def lifespan(app):
+    config_operativa.exigir_base_vigente()  # I16-5.1: nunca SQLite por descuido si la instalación declara otra base
     sync_gcs_sqlite = (
         (os.getenv("OR27_SQLITE_GCS_SYNC") or "").strip() == "1"
         and not db.es_postgres()
@@ -441,10 +443,7 @@ async def lifespan(app):
     if sync_gcs_sqlite:
         from .almacen import sqlite_gcs_sync
 
-        try:
-            await asyncio.to_thread(sqlite_gcs_sync.sincronizar_todos_desde_gcs, db.DB.parent)
-        except Exception:
-            pass
+        await asyncio.to_thread(sqlite_gcs_sync.ejecutar_registrando, "pull", sqlite_gcs_sync.sincronizar_todos_desde_gcs, db.DB.parent)
     await asyncio.to_thread(_inicializar_almacenes_startup)
     num_workers = max(1, min(16, int(os.getenv("OR27_QUEUE_WORKERS") or "2")))
     despachador = cola.DespachadorDurable(ejecutar, workers=num_workers)
@@ -475,10 +474,7 @@ async def lifespan(app):
         if sync_gcs_sqlite:
             from .almacen import sqlite_gcs_sync
 
-            try:
-                await asyncio.to_thread(sqlite_gcs_sync.respaldar_todos_a_gcs, db.DB.parent)
-            except Exception:
-                pass
+            await asyncio.to_thread(sqlite_gcs_sync.ejecutar_registrando, "push", sqlite_gcs_sync.respaldar_todos_a_gcs, db.DB.parent)
 
 
 app = FastAPI(title="OR27", version=__version__, lifespan=lifespan)

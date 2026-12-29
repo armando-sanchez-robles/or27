@@ -129,6 +129,9 @@ def _higienizar_entorno_offline(base_env: dict[str, str], sub_tmp: Path, cli_cac
     # Cada suite recibe su propio directorio de datos: ninguna escribe en la
     # carpeta de datos del repositorio ni en la de operación.
     env["OR27_DATA_DIR"] = str(sub_tmp / "datos")
+    # La configuración operativa de esta máquina (qué base es la vigente) no entra en las suites: varias
+    # quitan OR27_DB_BACKEND para probar el valor por defecto y leerían la instalación real.
+    env["OR27_CONFIG_OPERATIVA"] = str(sub_tmp / "operacion.json")
     env["OR27_DB_BACKEND"] = "sqlite"
     env["OR27_DISABLE_PREVIEW_LISTENER"] = "1"
     env["TEMP"] = str(sub_tmp)

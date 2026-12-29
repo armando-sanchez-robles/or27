@@ -144,6 +144,63 @@ class VerificarIteracion8OR27(unittest.TestCase):
             self.assertEqual(mig_esq["migradas"], ["orquestador.empresas_gemelas"])
             m_admin2.assert_called_once()
 
+    def test_01b_cloud_sql_relee_politica_tras_patch(self):
+        """I16-5.4 (O5): `controlar_sql` informa la política observada tras el patch, no la pedida."""
+        from app import gcp_provision
+
+        cfg_falsa = SimpleNamespace(project_id="or27-lab-2026", sql_instance="or27-pg-central")
+
+        def _simular(politicas_releidas: list[str]):
+            llamadas: list[tuple[str, ...]] = []
+            pendientes = list(politicas_releidas)
+
+            def _fake_gcloud(*args, **_kwargs):
+                llamadas.append(tuple(str(a) for a in args))
+                if args[:3] == ("sql", "instances", "describe"):
+                    return {"state": "RUNNABLE", "settings": {"activationPolicy": pendientes.pop(0)}}
+                return {}  # el patch "tiene éxito" (gcloud devolvió código 0)
+
+            return llamadas, _fake_gcloud
+
+        # 1) La orden de apagado "tiene éxito" pero la relectura sigue en ALWAYS -> no aplicado (la base sigue facturando)
+        llamadas, falso = _simular(["ALWAYS", "ALWAYS"])
+        with patch.object(gcp_provision, "cargar_config_gcp", return_value=cfg_falsa), patch.object(
+            gcp_provision, "_gcloud", side_effect=falso
+        ):
+            with self.assertRaises(gcp_provision.ErrorAprovisionamientoGCP) as ctx:
+                gcp_provision.controlar_sql(False)
+        self.assertIn("NEVER", str(ctx.exception))
+        self.assertIn("ALWAYS", str(ctx.exception))
+        self.assertEqual([c[2] for c in llamadas], ["describe", "patch", "describe"])
+        self.assertIn("--activation-policy=NEVER", llamadas[1])
+
+        # 2) El CLI `sql-stop` termina con código distinto de 0 (lo que detener_or27_cloud.ps1 comprueba)
+        llamadas, falso = _simular(["ALWAYS", "ALWAYS"])
+        with patch.object(gcp_provision, "cargar_config_gcp", return_value=cfg_falsa), patch.object(
+            gcp_provision, "_gcloud", side_effect=falso
+        ):
+            with self.assertRaises(SystemExit) as salida:
+                gcp_provision.main(["sql-stop"])
+        self.assertNotIn(salida.exception.code, (0, None))
+
+        # 3) Encendido que no se aplica -> tampoco se informa como aplicado
+        llamadas, falso = _simular(["NEVER", "NEVER"])
+        with patch.object(gcp_provision, "cargar_config_gcp", return_value=cfg_falsa), patch.object(
+            gcp_provision, "_gcloud", side_effect=falso
+        ):
+            with self.assertRaises(gcp_provision.ErrorAprovisionamientoGCP):
+                gcp_provision.controlar_sql(True)
+
+        # 4) Cambio confirmado por la relectura -> se devuelve la política observada
+        llamadas, falso = _simular(["ALWAYS", "NEVER"])
+        with patch.object(gcp_provision, "cargar_config_gcp", return_value=cfg_falsa), patch.object(
+            gcp_provision, "_gcloud", side_effect=falso
+        ):
+            res = gcp_provision.controlar_sql(False)
+        self.assertEqual(res["activationPolicy"], "NEVER")
+        self.assertFalse(res["omitido_patch"])
+        self.assertEqual(len(llamadas), 3)
+
     def test_02_olas_paralelas_dag_y_parches_quirurgicos_search_replace(self):
         from app import compuertas, contratos, estado as db, eventos, motor
         from app.proveedores import Fallo

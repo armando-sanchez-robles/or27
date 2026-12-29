@@ -226,7 +226,7 @@ class PuenteControlOR27:
             if self.modo_backend == "http":
                 raise ErrorServidorMCPOR27(
                     f"El servidor HTTP de OR27 no responde en {self.base_url}. "
-                    "Inícialo con `python -m uvicorn app.server:app --host 127.0.0.1 --port 8765` o usa OR27_MCP_BACKEND=auto."
+                    "Inícialo con `iniciar_or27_cloud.ps1` (aplica la base vigente de esta instalación) o usa OR27_MCP_BACKEND=auto."
                 )
         return False
 

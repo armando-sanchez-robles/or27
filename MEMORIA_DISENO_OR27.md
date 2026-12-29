@@ -28,7 +28,7 @@
 | Visión | [vision_y_metas.md](docs/memoria/vision_y_metas.md) |
 | Arquitectura | [plano_general_gcp.md](docs/memoria/arquitectura/plano_general_gcp.md) · [estado_operativo_detallado.md](docs/memoria/estado_operativo_detallado.md) |
 | Suscripciones | [claude_max](docs/memoria/arquitectura/suscripciones/claude_max.md) · [chatgpt_pro_codex](docs/memoria/arquitectura/suscripciones/chatgpt_pro_codex.md) · [kimi_allegro](docs/memoria/arquitectura/suscripciones/kimi_allegro.md) · [qwencloud](docs/memoria/arquitectura/suscripciones/qwencloud.md) · [zai_glm](docs/memoria/arquitectura/suscripciones/zai_glm.md) · [minimax](docs/memoria/arquitectura/suscripciones/minimax.md) · [xai_grok](docs/memoria/arquitectura/suscripciones/xai_grok.md) · [mistral_vibe](docs/memoria/arquitectura/suscripciones/mistral_vibe.md) |
-| Decisiones | [adr/](docs/memoria/adr/README.md): `ADR-001` a `ADR-053`, un archivo cada uno |
+| Decisiones | [adr/](docs/memoria/adr/README.md): `ADR-001` a `ADR-054`, un archivo cada uno |
 | Capacidades | [capacidades_y_sandbox.md](docs/memoria/capacidades_y_sandbox.md) |
 | Bitácora | [13–21 dic · base y migración GCP](docs/memoria/bitacora/2026-12-13_a_21_base_determinista_y_migracion_gcp.md) · [22–25 dic · federación, proveedores y #empresas](docs/memoria/bitacora/2026-12-22_a_25_federacion_proveedores_y_empresas.md) · [26–31 dic · revisiones e Iteraciones 14–16](docs/memoria/bitacora/2026-12-26_a_31_revisiones_profundas_e_iteraciones_14_a_16.md) |
 | Backlog | [núcleo y remediaciones](docs/memoria/backlog/nucleo_calidad_y_remediaciones.md) · [proveedores](docs/memoria/backlog/proveedores_y_suscripciones.md) · [#empresas](docs/memoria/backlog/empresas_gemelos_organizacionales.md) · [integraciones](docs/memoria/backlog/integraciones_y_capacidades.md) · [seguridad y alineación](docs/memoria/backlog/seguridad_y_alineacion.md) |
@@ -39,9 +39,9 @@
 
 | Qué ocurrió | Dónde va |
 |---|---|
-| Decisión técnica o arquitectónica nueva o cambiada | Archivo nuevo `docs/memoria/adr/ADR-0NN_<tema>.md` y una fila en [adr/README.md](docs/memoria/adr/README.md). Siguiente libre: **`ADR-054`**. |
+| Decisión técnica o arquitectónica nueva o cambiada | Archivo nuevo `docs/memoria/adr/ADR-0NN_<tema>.md` y una fila en [adr/README.md](docs/memoria/adr/README.md). Siguiente libre: **`ADR-055`**. |
 | Cierre de un bloque de trabajo o conversación relevante | Entrada fechada al final del archivo de bitácora del periodo vigente. Al cambiar de periodo o de tema dominante, archivo nuevo `AAAA-MM-DD_a_DD_<tema>.md` y una fila en este índice. |
-| Idea o mejora que no se implementa ahora | Ítem numerado en el archivo de backlog de su tema y una fila en [backlog/README.md](docs/memoria/backlog/README.md). Siguiente libre: **49**. |
+| Idea o mejora que no se implementa ahora | Ítem numerado en el archivo de backlog de su tema y una fila en [backlog/README.md](docs/memoria/backlog/README.md). Siguiente libre: **52**. |
 | Cambia el estado general (versión, compuertas, siguiente paso) | [RECORDATORIO_SESION.md](RECORDATORIO_SESION.md) y las tres primeras líneas de este índice. |
 | Cambia un proveedor, cuota o CLI | Su archivo en `arquitectura/suscripciones/`. |
 

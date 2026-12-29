@@ -150,6 +150,46 @@ def _obtener_clave_hmac_auditoria() -> bytes:
             raise RuntimeError("No se pudo persistir la llave de auditoría en archivo.") from exc
 
 
+def ruta_llave_auditoria_persistida() -> Path | None:
+    """Archivo donde este proceso custodia la llave, o `None` si viene del entorno o de una base temporal."""
+    modo = proteccion_llave_auditoria()
+    if modo == "dpapi":
+        return Path(os.environ["LOCALAPPDATA"]) / "OR27" / "seguridad" / "audit-hmac.dpapi"
+    if modo == "archivo":
+        return Path(os.getenv("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "or27" / "seguridad" / "audit-hmac.key"
+    return None
+
+
+def instalar_llave_auditoria(llave: bytes) -> Path:
+    """Guarda una llave restaurada de un respaldo con la misma custodia que usa `_obtener_clave_hmac_auditoria` (I16-5.3).
+
+    No decide si se debe reemplazar una llave existente: eso lo comprueba quien llama.
+    """
+    if len(llave) < 16:
+        raise ValueError("La llave de auditoría restaurada es demasiado corta.")
+    ruta = ruta_llave_auditoria_persistida()
+    if ruta is None:
+        raise RuntimeError("Este proceso no custodia la llave de auditoría en archivo.")
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    if proteccion_llave_auditoria() == "dpapi":
+        from .seguridad_azure import proteger, restringir_acl
+
+        restringir_acl(ruta.parent)
+        ruta.write_bytes(proteger(llave))
+        restringir_acl(ruta)
+    else:
+        if (os.getenv("OR27_AUDIT_KEY_MODE") or "").strip().casefold() != "archivo":
+            raise RuntimeError("Fuera de Windows la llave en archivo exige OR27_AUDIT_KEY_MODE=archivo.")
+        ruta.write_text(llave.hex(), encoding="ascii")
+        try:
+            os.chmod(ruta, 0o600)
+        except OSError:
+            pass
+    with _AUDIT_KEY_LOCK:
+        _AUDIT_KEY_CACHE.clear()
+    return ruta
+
+
 def proteccion_llave_auditoria() -> str:
     """Cómo se custodia la llave en este proceso, para exponerlo en salud: entorno, dpapi, archivo o temporal."""
     if (os.getenv("OR27_AUDIT_HMAC_KEY") or "").strip():

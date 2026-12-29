@@ -15,6 +15,7 @@ from .. import (
     blender_estudio,
     cerebras_integracion,
     code_agent,
+    config_operativa,
     cohere_integracion,
     deepgram_integracion,
     e2b_integracion,
@@ -101,6 +102,7 @@ def salud():
     return {
         **observabilidad.panel_salud(),
         "auditoria": _salud_auditoria(),
+        "almacen": {**config_operativa.estado_almacen(), "directorio_sqlite": "" if db.es_postgres() else str(db.DB.parent)},
         "estrategias": estrategias.REGISTRO.listar(),
         "carriles_canonicos": list(CARRILES_CANONICOS),
         "etiquetas_carriles_ui": dict(ETIQUETAS_CARRILES_UI),

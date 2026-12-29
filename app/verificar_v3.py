@@ -29,7 +29,7 @@ class FlujosV3(unittest.TestCase):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(db, "DB", base / "tareas.sqlite"))
         self.enterContext(patch.object(db, "TASKS", base / "tareas"))
-        self.enterContext(patch.dict(os.environ, {k: "" for k in os.environ if k.startswith("OR27_")}))
+        self.enterContext(patch.dict(os.environ, {k: "" for k in os.environ if k.startswith("OR27_") and k != "OR27_CONFIG_OPERATIVA"}))
         perfiles = [perfil("normal", texto=1, codigo=1, complejo=1), perfil("reserva"),
                     perfil("juez", revision=1)]
         self.enterContext(patch.dict(proveedores.RUTAS, {r.clave: r for r in perfiles}, clear=True))
